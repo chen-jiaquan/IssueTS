@@ -9,11 +9,13 @@ import { pool } from '../db/pool.js'
 import { ok } from '../utils/resp.js'
 import {
   issueExportLimitRules, defaultUserPasswordRules, todoDueDaysRules, todoStatusesRules,
+  codeRulesRules, codeRuleFieldsRules,
 } from '../schemas/config.js'
 import {
   getIssueExportLimit, setIssueExportLimit, getDefaultUserPassword, setDefaultUserPassword,
   getTodoDueDays, setTodoDueDays, getTodoStatuses, setTodoStatuses,
   getPlanExportLimit, setPlanExportLimit, getReportExportLimit, setReportExportLimit,
+  getCodeRuleConfigs, listCodeRuleFields, setCodeRules,
 } from '../services/settings.js'
 
 const router = Router()
@@ -38,6 +40,7 @@ const STAT_DIMS = [
 // COLS（22 列）/ FIELDS（20 表单字段）—— 与原型一一对应
 const COLS = [
   { key: 'seq', label: '序号', noFilter: true, virtual: true },
+  { key: 'code', label: '编码' },
   { key: 'ops', label: '操作', noFilter: true, virtual: true },
   { key: 'logs', label: '修改日志', noFilter: true, virtual: true },
   { key: 'project', label: '项目' }, { key: 'stage', label: '阶段' }, { key: 'type', label: '类型' },
@@ -97,6 +100,17 @@ router.put('/settings/default-user-password', loadProfile, attachScope, hasPerm(
   defaultUserPasswordRules, validate,
   asyncHandler(async (req, res) => ok(res,
     await setDefaultUserPassword(req.body.value, { projects: req.body.projects, id: req.body.id, req }))))
+
+// 系统设置：项目/人员/问题跟踪编码规则
+router.get('/settings/code-rule-fields', loadProfile, attachScope, hasPerm(SETTINGS_PERMS),
+  codeRuleFieldsRules, validate,
+  asyncHandler(async (req, res) => ok(res, await listCodeRuleFields(req.query.type))))
+router.get('/settings/code-rules', loadProfile, attachScope, hasPerm(SETTINGS_PERMS),
+  asyncHandler(async (req, res) => ok(res, await getCodeRuleConfigs(req.query.project, req.scope, req))))
+router.put('/settings/code-rules', loadProfile, attachScope, hasPerm(SETTINGS_PERMS),
+  codeRulesRules, validate,
+  asyncHandler(async (req, res) => ok(res,
+    await setCodeRules(req.body, { projects: req.body.projects, req }))))
 
 // 系统设置：待办清单生成规则（完成时间窗口 + 状态白名单）
 router.get('/settings/todo-due-days', loadProfile, attachScope, hasPerm(SETTINGS_PERMS),
@@ -172,7 +186,7 @@ router.get('/feature-doc', loadProfile, asyncHandler(async (_req, res) => {
       { key: 'archives', label: '基础档案设置', perm: 'ARCHIVE_TAB_PROJECTS' },
       { key: 'security', label: '用户与权限', perm: 'SECURITY_TAB_USERS' },
     ],
-    permsModule: '见 permissions 表（32 项权限位）',
+    permsModule: '见 permissions 表（51 项权限位）',
     counts: counts.rows[0],
   })
 }))

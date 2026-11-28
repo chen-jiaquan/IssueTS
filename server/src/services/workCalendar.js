@@ -20,51 +20,155 @@ const toUTC = (s) => {
   return new Date(Date.UTC(y, m - 1, d))
 }
 const iso = (d) => d.toISOString().slice(0, 10)
+export const GLOBAL_CALENDAR_PROJECT = 'ALL'
+const normProject = (v) => (v === undefined || v === null || String(v).trim() === ''
+  ? GLOBAL_CALENDAR_PROJECT : String(v).trim())
 const out = (r) => ({
+  project: normProject(r.project),
   year: Number(r.year),
   holidays: (r.holidays || []).map(normDate).filter(Boolean).sort(),
   workdays: (r.workdays || []).map(normDate).filter(Boolean).sort(),
   hours_per_day: Number(r.hours_per_day ?? DEFAULT_HOURS),
 })
 
-export async function listCalendars() {
-  const { rows } = await pool.query('SELECT * FROM work_calendars ORDER BY year')
+async function listRows(projects = null) {
+  if (projects === null) {
+    const { rows } = await pool.query('SELECT * FROM work_calendars ORDER BY project, year')
+    return rows.map(out)
+  }
+  const allowed = Array.isArray(projects) ? projects.filter(Boolean) : []
+  const { rows } = await pool.query(
+    `SELECT * FROM work_calendars
+      WHERE project = $1::text OR project = ANY($2::text[])
+      ORDER BY project, year`,
+    [GLOBAL_CALENDAR_PROJECT, allowed])
   return rows.map(out)
 }
 
-export async function getCalendarMap() {
-  const rows = await listCalendars()
-  return new Map(rows.map((c) => [c.year, c]))
+export async function listCalendars(projects = null) {
+  return listRows(projects)
 }
 
-export async function saveCalendar(year, body) {
+function buildMap(rows, project) {
+  const map = new Map()
+  for (const c of rows) if (c.project === GLOBAL_CALENDAR_PROJECT) map.set(c.year, c)
+  if (project !== GLOBAL_CALENDAR_PROJECT) {
+    for (const c of rows) if (c.project === project) map.set(c.year, c)
+  }
+  return map
+}
+
+// 无参调用返回全局日历（按年索引）；传入项目时返回该项目覆盖后的日历（仍按年索引）。
+export async function getCalendarMap(project) {
+  return buildMap(await listRows(), normProject(project))
+}
+
+// 多项目批量解析：返回 Map<project, Map<year, calendar>>，始终包含全局配置。
+export async function getCalendarMaps(projects = []) {
+  const rows = await listRows()
+  const codes = [GLOBAL_CALENDAR_PROJECT, ...new Set(projects.filter(Boolean).map(normProject))]
+  return new Map(codes.map((code) => [code, buildMap(rows, code)]))
+}
+
+// 兼容按年索引的旧 Map；优先项目覆盖，其次全局配置。
+export function calendarFor(maps, project, year) {
+  const y = Number(year)
+  return maps?.get(normProject(project))?.get(y)
+    || maps?.get(GLOBAL_CALENDAR_PROJECT)?.get(y)
+    || maps?.get(y)
+    || null
+}
+
+async function assertCalendarProject(project) {
+  if (project === GLOBAL_CALENDAR_PROJECT) return project
+  const { rows } = await pool.query(
+    "SELECT code FROM projects WHERE code=$1 AND status='已生效'", [project])
+  if (!rows.length) {
+    throw new HttpError(400, ERR.VALIDATION, '项目编码不存在或已失效', [{ field: 'project' }])
+  }
+  return project
+}
+
+const assertCalendarYear = (year) => {
   const y = Number(year)
   if (!Number.isInteger(y) || y < 2000 || y > 2100) {
     throw new HttpError(400, ERR.VALIDATION, '年份非法', [{ field: 'year' }])
   }
-  const dates = (value, field) => {
-    const list = Array.isArray(value) ? value : []
-    const bad = list.find((d) => {
-      const s = normDate(d)
-      return !s || Number(s.slice(0, 4)) !== y
-    })
-    if (bad) throw new HttpError(400, ERR.VALIDATION, `${field} 只能填写 ${y} 年的日期`, [{ field }])
-    return [...new Set(list.map(normDate))].sort()
-  }
-  const holidays = dates(body?.holidays, 'holidays')
-  const workdays = dates(body?.workdays, 'workdays')
-  const hours = Number(body?.hours_per_day ?? DEFAULT_HOURS)
+  return y
+}
+
+const calendarDates = (value, field, y) => {
+  const list = Array.isArray(value) ? value : []
+  const bad = list.find((d) => {
+    const s = normDate(d)
+    return !s || Number(s.slice(0, 4)) !== y
+  })
+  if (bad) throw new HttpError(400, ERR.VALIDATION, `${field} 只能填写 ${y} 年的日期`, [{ field }])
+  return [...new Set(list.map(normDate))].sort()
+}
+
+const calendarHours = (value) => {
+  const hours = Number(value ?? DEFAULT_HOURS)
   if (!Number.isFinite(hours) || hours <= 0 || hours > 24) {
     throw new HttpError(400, ERR.VALIDATION, '每日工时须在 0~24 之间', [{ field: 'hours_per_day' }])
   }
+  return hours
+}
+
+export async function saveCalendar(year, body) {
+  const y = assertCalendarYear(year)
+  const project = await assertCalendarProject(normProject(body?.project))
+  const holidays = calendarDates(body?.holidays, 'holidays', y)
+  const workdays = calendarDates(body?.workdays, 'workdays', y)
+  const hours = calendarHours(body?.hours_per_day)
   const { rows } = await pool.query(
-    `INSERT INTO work_calendars(year, holidays, workdays, hours_per_day)
-     VALUES ($1,$2::date[],$3::date[],$4)
-     ON CONFLICT (year) DO UPDATE SET holidays=EXCLUDED.holidays, workdays=EXCLUDED.workdays,
+    `INSERT INTO work_calendars(project, year, holidays, workdays, hours_per_day)
+     VALUES ($1,$2,$3::date[],$4::date[],$5)
+     ON CONFLICT (project, year) DO UPDATE SET holidays=EXCLUDED.holidays, workdays=EXCLUDED.workdays,
        hours_per_day=EXCLUDED.hours_per_day, updated_at=now()
      RETURNING *`,
-    [y, holidays, workdays, hours])
+    [project, y, holidays, workdays, hours])
   return out(rows[0])
+}
+
+export async function deleteCalendar(project, year) {
+  const target = normProject(project)
+  if (target === GLOBAL_CALENDAR_PROJECT) {
+    throw new HttpError(400, ERR.VALIDATION, '请使用全局日历删除接口', [{ field: 'project' }])
+  }
+  const y = assertCalendarYear(year)
+  await assertCalendarProject(target)
+  await pool.query('DELETE FROM work_calendars WHERE project=$1 AND year=$2', [target, y])
+  return { project: target, year: y, deleted: true }
+}
+
+// 全局年份被项目计划日期或项目专属日历引用时禁止删除，避免历史计算口径丢失。
+async function assertGlobalYearUnreferenced(year) {
+  const { rows } = await pool.query(
+    `SELECT
+       (SELECT count(*)::int FROM project_plans
+         WHERE EXTRACT(YEAR FROM start_date)=$1
+            OR EXTRACT(YEAR FROM end_date)=$1
+            OR EXTRACT(YEAR FROM actual_start_date)=$1
+            OR EXTRACT(YEAR FROM actual_end_date)=$1) AS plan_count,
+       (SELECT count(*)::int FROM work_calendars
+         WHERE year=$1 AND project <> $2) AS override_count`,
+    [year, GLOBAL_CALENDAR_PROJECT])
+  const { plan_count: planCount, override_count: overrideCount } = rows[0]
+  if (planCount || overrideCount) {
+    throw new HttpError(409, ERR.CONFLICT,
+      `${year} 年已被项目计划或项目专属日历引用，不能删除`,
+      [{ field: 'year', planCount, overrideCount }])
+  }
+}
+
+export async function deleteGlobalCalendar(year) {
+  const y = assertCalendarYear(year)
+  await assertGlobalYearUnreferenced(y)
+  const { rowCount } = await pool.query(
+    'DELETE FROM work_calendars WHERE project=$1 AND year=$2', [GLOBAL_CALENDAR_PROJECT, y])
+  if (!rowCount) throw new HttpError(404, ERR.NOT_FOUND, `${y} 年全局日历不存在`)
+  return { project: GLOBAL_CALENDAR_PROJECT, year: y, deleted: true }
 }
 
 // 中国政府网年度节假日安排通知（公开页面）
@@ -154,7 +258,7 @@ export async function fetchGovCalendar(year) {
 }
 
 // 起止日期闭区间内的工作日数；工作日=周一至周五且非节假日，或显式配置的调休补班日。
-export function calcPlanMetrics(start, end, calendarMap = new Map()) {
+export function calcPlanMetrics(start, end, calendarMap = new Map(), project = null) {
   const s = normDate(start)
   const e = normDate(end)
   if (!s || !e || e < s) return { work_days: 0, man_days: 0, hours: 0 }
@@ -164,7 +268,9 @@ export function calcPlanMetrics(start, end, calendarMap = new Map()) {
   let hours = 0
   while (cur <= last) {
     const key = iso(cur)
-    const cal = calendarMap.get(Number(key.slice(0, 4))) || { holidays: [], workdays: [], hours_per_day: DEFAULT_HOURS }
+    const year = Number(key.slice(0, 4))
+    const cal = (project ? calendarFor(calendarMap, project, year) : calendarMap.get(year))
+      || { holidays: [], workdays: [], hours_per_day: DEFAULT_HOURS }
     const isWorkday = !cal.holidays.includes(key) && (cal.workdays.includes(key) || cur.getUTCDay() !== 0 && cur.getUTCDay() !== 6)
     if (isWorkday) {
       workDays += 1

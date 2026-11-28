@@ -86,10 +86,15 @@ export async function refreshSession(refreshJti, accessJti) {
   const { rows } = await pool.query(
     `UPDATE user_sessions SET access_jti=$2, last_seen_at=now()
      WHERE refresh_jti=$1 AND ended_at IS NULL AND expires_at > now()
-     RETURNING id`,
+     RETURNING id, login_project`,
     [refreshJti, accessJti],
   )
   return rows[0] || null
+}
+export async function getSessionLoginProject(sid) {
+  if (!sid) return null
+  const { rows } = await pool.query('SELECT login_project FROM user_sessions WHERE id=$1', [sid])
+  return rows[0]?.login_project || null
 }
 
 export async function listActiveSessions(userId) {
@@ -174,7 +179,8 @@ export async function kickSession(id) {
   }
 }
 
-export async function getOnlineSessions() {
+export async function getOnlineSessions(projects) {
+  const targets = projects?.length ? projects : null
   const [sessions, byProject] = await Promise.all([
     pool.query(
       `SELECT s.id, s.user_id, s.username, u.person, r.name AS role,
@@ -187,7 +193,9 @@ export async function getOnlineSessions() {
        LEFT JOIN roles r ON r.code = u.role_code
        LEFT JOIN projects p ON p.code = s.login_project
        WHERE s.ended_at IS NULL AND s.expires_at > now()
+         AND ($1::text[] IS NULL OR COALESCE(s.login_project, 'ALL') = ANY($1::text[]))
        ORDER BY s.login_at DESC`,
+      [targets],
     ),
     pool.query(
       `SELECT COALESCE(s.login_project, 'ALL') AS project_code,
@@ -196,8 +204,10 @@ export async function getOnlineSessions() {
        FROM user_sessions s
        LEFT JOIN projects p ON p.code = s.login_project
        WHERE s.ended_at IS NULL AND s.expires_at > now()
+         AND ($1::text[] IS NULL OR COALESCE(s.login_project, 'ALL') = ANY($1::text[]))
        GROUP BY COALESCE(s.login_project, 'ALL'), COALESCE(p.name, '全部项目')
        ORDER BY count DESC, project_code`,
+      [targets],
     ),
   ])
   return { total: sessions.rows.length, by_project: byProject.rows, sessions: sessions.rows }

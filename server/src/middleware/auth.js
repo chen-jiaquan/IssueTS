@@ -5,7 +5,7 @@ import { config } from '../config/index.js'
 import { fail, ERR } from '../utils/resp.js'
 import { pool } from '../db/pool.js'
 import { findUserById, profileOf } from '../services/auth.js'
-import { getIdleTimeoutMinutes } from '../services/sessions.js'
+import { getIdleTimeoutMinutes, getSessionLoginProject } from '../services/sessions.js'
 
 export function signAccess(payload, jti = crypto.randomUUID()) {
   return jwt.sign({ ...payload, typ: 'access' }, config.jwt.secret,
@@ -62,7 +62,7 @@ export async function loadProfile(req, res, next) {
     const user = await findUserById(req.auth.uid)
     if (!user) return fail(res, 401, ERR.UNAUTHORIZED, '账号不存在')
     if (user.status !== '启用') return fail(res, 403, ERR.FORBIDDEN, '账号已停用')
-    req.profile = await profileOf(user)
+    req.profile = await profileOf(user, await getSessionLoginProject(req.auth?.sid))
     next()
   } catch (err) {
     next(err)

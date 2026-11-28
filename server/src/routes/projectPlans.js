@@ -7,28 +7,39 @@ import { hasPerm } from '../middleware/rbac.js'
 import { attachScope } from '../middleware/scope.js'
 import { ok } from '../utils/resp.js'
 import { uploadSingle, readHeaders } from '../services/excel.js'
-import { planBody, planIdParam, batchPlanBody, calendarYearParam, calendarBody } from '../schemas/projectPlans.js'
+import {
+  planBody, planIdParam, batchPlanBody,
+  columnSettingsQuery, columnSettingsBody,
+} from '../schemas/projectPlans.js'
 import * as P from '../services/projectPlans.js'
 import * as C from '../services/workCalendar.js'
+import * as CS from '../services/planColumnSettings.js'
 
 const router = Router()
 router.use(authRequired, loadProfile, attachScope)
 
-router.get('/', hasPerm('ISSUE_VIEW'),
+router.get('/', hasPerm('PLAN_VIEW'),
   asyncHandler(async (req, res) => {
     const project = typeof req.query.project === 'string' ? req.query.project : null
     ok(res, await P.listPlans(req.scope, project))
   }))
 
+router.get('/columns', hasPerm('PLAN_VIEW'), columnSettingsQuery, validate,
+  asyncHandler(async (req, res) => ok(res, await CS.getColumnSettings(req.profile.id, req.query.project))))
+
+router.put('/columns', hasPerm('PLAN_VIEW'), columnSettingsBody, validate,
+  asyncHandler(async (req, res) => ok(res,
+    await CS.saveColumnSettings(req.profile.id, req.body.project, req.body.visible_keys))))
+
 // 导入：先读表头供前端字段对照，再按 mapping 导入（失败行生成清单文件）
-router.get('/import/fields', hasPerm('ISSUE_IMPORT'),
+router.get('/import/fields', hasPerm('PLAN_IMPORT'),
   asyncHandler(async (_req, res) => ok(res, P.planImportFields())))
-router.post('/import/headers', hasPerm('ISSUE_IMPORT'), uploadSingle,
+router.post('/import/headers', hasPerm('PLAN_IMPORT'), uploadSingle,
   asyncHandler(async (req, res) => {
     if (!req.file) throw new Error('请选择 Excel 文件')
     ok(res, { headers: await readHeaders(req.file.buffer) })
   }))
-router.post('/import', hasPerm('ISSUE_IMPORT'), uploadSingle,
+router.post('/import', hasPerm('PLAN_IMPORT'), uploadSingle,
   asyncHandler(async (req, res) => {
     if (!req.file) throw new Error('请选择 Excel 文件')
     let mapping = req.body?.mapping
@@ -55,14 +66,8 @@ router.get('/export', hasPerm('DATA_EXPORT'),
     res.send(buf)
   }))
 
-router.get('/calendars', hasPerm('ISSUE_VIEW'),
-  asyncHandler(async (_req, res) => ok(res, await C.listCalendars())))
-
-router.get('/calendars/gov/:year', hasPerm('ISSUE_CREATE'), calendarYearParam, validate,
-  asyncHandler(async (req, res) => ok(res, await C.fetchGovCalendar(req.params.year))))
-
-router.put('/calendars/:year', hasPerm('ISSUE_CREATE'), calendarYearParam, calendarBody, validate,
-  asyncHandler(async (req, res) => ok(res, await C.saveCalendar(req.params.year, req.body))))
+router.get('/calendars', hasPerm('PLAN_VIEW'),
+  asyncHandler(async (req, res) => ok(res, await C.listCalendars(req.scope))))
 
 router.post('/batch', hasPerm('ISSUE_CREATE'), batchPlanBody, validate,
   asyncHandler(async (req, res) => ok(res, await P.batchSavePlans(req.body.rows, req.profile, req.scope))))
@@ -70,7 +75,7 @@ router.post('/batch', hasPerm('ISSUE_CREATE'), batchPlanBody, validate,
 router.post('/', hasPerm('ISSUE_CREATE'), planBody, validate,
   asyncHandler(async (req, res) => ok(res, await P.createPlan(req.body, req.profile, req.scope))))
 
-router.get('/:id/logs', hasPerm('ISSUE_VIEW'), planIdParam, validate,
+router.get('/:id/logs', hasPerm('PLAN_VIEW'), planIdParam, validate,
   asyncHandler(async (req, res) => ok(res, await P.logsOfPlan(req.params.id, req.scope))))
 
 router.put('/:id', hasPerm('ISSUE_CREATE'), planIdParam, planBody, validate,

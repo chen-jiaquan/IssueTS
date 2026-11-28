@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { useAuthStore } from '@/store/auth'
 
 // axios 实例：baseURL 来自环境变量（.env: VITE_API_BASE，默认走 Vite 代理）
 const http = axios.create({
@@ -9,6 +10,11 @@ const http = axios.create({
 export const tokens = {
   get access() { return sessionStorage.getItem('access_token') },
   get refresh() { return sessionStorage.getItem('refresh_token') },
+  get loginProject() { return sessionStorage.getItem('login_project') || null },
+  saveLoginProject(project) {
+    if (project) sessionStorage.setItem('login_project', project)
+    else sessionStorage.removeItem('login_project')
+  },
   save(access, refresh) {
     sessionStorage.setItem('access_token', access)
     if (refresh) sessionStorage.setItem('refresh_token', refresh)
@@ -16,6 +22,7 @@ export const tokens = {
   clear() {
     sessionStorage.removeItem('access_token')
     sessionStorage.removeItem('refresh_token')
+    sessionStorage.removeItem('login_project')
   },
 }
 
@@ -49,6 +56,8 @@ http.interceptors.response.use(
           )
           if (data.code === 0) {
             tokens.save(data.data.accessToken)
+            tokens.saveLoginProject(data.data.loginProject)
+            if (data.data.user) useAuthStore().setUser(data.data.user)
             return http(cfg)
           }
         } catch { /* 刷新失败走清退流程 */ }

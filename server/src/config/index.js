@@ -19,6 +19,7 @@ const bool = (v, d = false) => (v === undefined ? d : ['1', 'true', 'yes'].inclu
 
 export const config = {
   env: process.env.NODE_ENV || 'development',
+  projectRoot: path.resolve(__dirname, '../../..'),
   port: num(process.env.APP_PORT, 3000),
   db: {
     host: process.env.POSTGRES_HOST || 'localhost',
@@ -41,6 +42,8 @@ export const config = {
   },
   uploadDir: process.env.UPLOAD_DIR || path.resolve(__dirname, '../../../uploads'),
   publicDir: path.resolve(__dirname, '../../../public'),
+  backupDir: process.env.BACKUP_DIR || path.resolve(__dirname, '../../../backups'),
+  postgresContainer: process.env.POSTGRES_CONTAINER || 'issuests-postgres',
 }
 
 // 实际读取的环境文件路径，供系统设置类接口持久化端口配置。

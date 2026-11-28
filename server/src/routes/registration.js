@@ -6,13 +6,22 @@ import { validate } from '../middleware/validate.js'
 import { authRequired, loadProfile } from '../middleware/auth.js'
 import { registrationReviewerOnly } from '../middleware/rbac.js'
 import { ok } from '../utils/resp.js'
-import { registrationOptions, registerUser, reviewRegistration } from '../services/registration.js'
-import { registrationRules, registrationReviewRules } from '../schemas/registration.js'
+import {
+  registrationOptions, registerUser, reviewRegistration, checkPersonnelDuplicate,
+} from '../services/registration.js'
+import {
+  registrationRules, registrationReviewRules, personnelDuplicateRules,
+} from '../schemas/registration.js'
 
 const router = Router()
 
 // GET /api/registration/options —— 可选岗位（不含管理员）与已生效项目
 router.get('/options', asyncHandler(async (_req, res) => ok(res, await registrationOptions())))
+
+// GET /api/registration/duplicate —— 公开检查"公司+姓名"是否已存在
+router.get('/duplicate', personnelDuplicateRules, validate, asyncHandler(async (req, res) => {
+  ok(res, await checkPersonnelDuplicate(req.query.company_name, req.query.name))
+}))
 
 // POST /api/registration —— 写入人员档案，状态为“申请中”
 router.post('/', registrationRules, validate, asyncHandler(async (req, res) => {

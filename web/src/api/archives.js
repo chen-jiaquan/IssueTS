@@ -7,6 +7,15 @@ export const createProject = (d) => http.post('/archives/projects', d)
 export const updateProject = (code, d) => http.put(`/archives/projects/${code}`, d)
 export const deleteProject = (code) => http.delete(`/archives/projects/${code}`)
 
+export const listProjectPlanCalendars = () => http.get('/archives/project-plan-calendars')
+export const saveProjectPlanCalendar = (year, data) =>
+  http.put(`/archives/project-plan-calendars/${year}`, data)
+export const deleteProjectPlanCalendar = (project, year) =>
+  http.delete(`/archives/project-plan-calendars/${encodeURIComponent(project)}/${year}`)
+export const deleteProjectPlanCalendarYear = (year) =>
+  http.delete(`/archives/project-plan-calendars/${year}`)
+export const fetchProjectPlanCalendarGov = (year) => http.get(`/archives/project-plan-calendars/gov/${year}`)
+
 export const listProducts = () => http.get('/archives/products')
 export const createProduct = (d) => http.post('/archives/products', d)
 export const updateProduct = (code, d) => http.put(`/archives/products/${code}`, d)
@@ -71,8 +80,13 @@ export const createTodoPrio = (d) => http.post('/archives/todo-prios', d)
 export const updateTodoPrio = (code, d) => http.put(`/archives/todo-prios/${code}`, d)
 export const deleteTodoPrio = (code) => http.delete(`/archives/todo-prios/${code}`)
 
-export const listAlertRules = () => http.get('/archives/alert-rules')
+export const listAlertRuleOptions = (module) => http.get('/archives/alert-rule-options', { params: { module } })
+export const listAlertRules = (project, module) => http.get('/archives/alert-rules', {
+  params: { ...(project?.length ? { project: project.join(',') } : {}), module },
+})
+export const createAlertRule = (d) => http.post('/archives/alert-rules', d)
 export const putAlertRule = (d) => http.put('/archives/alert-rules', d)
+export const deleteAlertRule = (id) => http.delete(`/archives/alert-rules/${id}`)
 
 export const listRoles = () => http.get('/archives/roles')
 export const createRole = (d) => http.post('/archives/roles', d)

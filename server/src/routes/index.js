@@ -13,6 +13,8 @@ import projectPlans from './projectPlans.js'
 import projectApplications from './projectApplications.js'
 import registration from './registration.js'
 import monitor from './monitor.js'
+import backup from './backup.js'
+import license from './license.js'
 
 const router = Router()
 
@@ -29,6 +31,8 @@ router.use('/project-plans', projectPlans)
 router.use('/project-applications', projectApplications)
 router.use('/registration', registration)
 router.use('/monitor', monitor)
+router.use('/backup', backup)
+router.use('/license', license)
 router.use('/issues', issues)
 router.use('/stats', stats)
 router.use('/home', home)

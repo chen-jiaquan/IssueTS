@@ -1,4 +1,4 @@
-import { body, param } from 'express-validator'
+import { body, param, query } from 'express-validator'
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 
@@ -34,6 +34,15 @@ export const planBody = [
   body('custom_fields').optional({ nullable: true }).isObject().withMessage('自定义字段须为对象'),
 ]
 export const planIdParam = [param('id').isString().trim().notEmpty()]
+
+export const columnSettingsQuery = [
+  query('project').isString().trim().notEmpty().withMessage('项目必填'),
+]
+export const columnSettingsBody = [
+  body('project').isString().trim().notEmpty().withMessage('项目必填'),
+  body('visible_keys').isArray().withMessage('可见列须为数组'),
+  body('visible_keys.*').isString(),
+]
 
 const batchItemRules = [
   body('rows.*.id').optional({ nullable: true }).isString(),
@@ -74,6 +83,7 @@ export const batchPlanBody = [
 
 export const calendarYearParam = [param('year').isInt({ min: 2000, max: 2100 })]
 export const calendarBody = [
+  body('project').optional().isString().trim().notEmpty().withMessage('项目编码非法'),
   body('holidays').optional().isArray().withMessage('节假日须为数组'),
   body('holidays.*').optional().matches(DATE).withMessage('节假日日期格式非法'),
   body('workdays').optional().isArray().withMessage('调休工作日须为数组'),

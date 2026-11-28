@@ -8,6 +8,7 @@ export const ARCHIVE_TAB_PERM = {
   'notice-types': 'ARCHIVE_TAB_NOTICE_TYPES',
   'todo-prios': 'ARCHIVE_TAB_TODO_PRIOS',
   required: 'ARCHIVE_TAB_REQUIRED_FIELDS',
+  'plan-calendar': 'ARCHIVE_TAB_PLAN_CALENDAR',
 }
 
 export const SECURITY_TAB_PERM = {
@@ -15,8 +16,13 @@ export const SECURITY_TAB_PERM = {
   roles: 'SECURITY_TAB_ROLES',
   permissions: 'SECURITY_TAB_PERMISSIONS',
   matrix: 'SECURITY_TAB_MATRIX',
+  buttonData: 'SECURITY_TAB_BUTTON_DATA',
   alerts: 'SECURITY_TAB_ALERTS',
   settings: 'SECURITY_TAB_SETTINGS',
+  userMonitor: 'SECURITY_TAB_USER_MONITOR',
+  systemMonitor: 'SECURITY_TAB_SYSTEM_MONITOR',
+  backup: 'SECURITY_TAB_BACKUP',
+  license: 'SECURITY_TAB_LICENSE',
 }
 
 export const ARCHIVE_TAB_PERMS = Object.values(ARCHIVE_TAB_PERM)

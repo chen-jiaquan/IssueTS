@@ -21,7 +21,7 @@ const DIMS = [
 ]
 const GRANS = [{ key: 'day', label: '日' }, { key: 'week', label: '周' }, { key: 'month', label: '月' }]
 
-const q = reactive({ dim: 'owner', personField: 'owner', timeField: 'planEnd', granularity: 'month', project: [], stage: [], status: ['未开始', '进行中'], dateFrom: '', dateTo: '' })
+const q = reactive({ dim: 'owner', personField: 'owner', timeField: 'planEnd', granularity: 'month', project: [...auth.defaultProjects], stage: [], status: ['未开始', '进行中'], dateFrom: '', dateTo: '' })
 const data = ref(null)
 const loading = ref(false)
 const projectOptions = ref([])

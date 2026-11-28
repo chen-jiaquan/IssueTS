@@ -4,6 +4,7 @@
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import BackHome from '@/components/BackHome.vue'
+import ProjectCalendarSettings from '@/components/ProjectCalendarSettings.vue'
 import { useAuthStore } from '@/store/auth'
 import { ARCHIVE_TAB_PERM } from '@/permissionMenus'
 import * as A from '@/api/archives'
@@ -36,10 +37,11 @@ const formatLocalTime = (v) => {
   const p = (n) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
-const ARCHIVE_TAB_KEYS = ['projects', 'products', 'personnel', 'dict', 'custom', 'notice-types', 'todo-prios', 'required']
+const ARCHIVE_TAB_KEYS = ['projects', 'products', 'personnel', 'dict', 'custom', 'notice-types', 'todo-prios', 'required', 'plan-calendar']
 const canWriteTab = (key) => auth.has(ARCHIVE_TAB_PERM[key])
 const visibleTabKeys = computed(() => ARCHIVE_TAB_KEYS.filter((key) => canWriteTab(key)))
 const canWrite = computed(() => visibleTabKeys.value.length > 0)
+const calendarTabVisible = computed(() => canWriteTab('plan-calendar'))
 
 const tab = ref(visibleTabKeys.value[0] || 'projects')
 const loading = ref(false)
@@ -54,6 +56,7 @@ const dictFilter = ref('')
 const dictProjectFilter = ref([]) // 字典项按归属项目过滤（多选）：空=全部，选中=通用项+所选项目专属项
 const personnelProjectFilter = ref([]) // 人员档案按所属项目过滤（多选）：空=全部，选中=含 ALL 或任一所选项目的人员
 const archiveProjectFilter = ref([]) // 产品/自定义字段/通知类型/待办优先级的项目过滤（多选）
+let projectFiltersInitialized = false
 const customFields = ref([])
 const reqModule = ref('issue') // issue=问题跟踪，plan=项目计划
 const requiredRulesByModule = reactive({ issue: [], plan: [] })
@@ -90,6 +93,12 @@ const PLAN_FIELD_OPTIONS = [
 ]
 // 当前用户可见的项目（前端按 scope 收敛，与后端 /archives/projects 过滤一致）
 const visibleProjects = () => projects.value.filter((p) => p.enabled !== false && (!auth.scope || auth.scope.includes(p.code)))
+// 项目过滤条件默认取登录时选择的项目；未选择（如管理员）时保持“全部项目”
+const defaultProjectFilterCodes = () => {
+  if (!auth.defaultProject) return []
+  const codes = new Set(visibleProjects().map((p) => p.code))
+  return codes.has(auth.defaultProject) ? [auth.defaultProject] : []
+}
 // 项目多选选项（供各档案表单）；用户仅能选自己有权限的项目
 const projectMultiOptions = () => [
   ...(auth.scope ? [] : [{ key: 'ALL', label: '全部项目（ALL）' }]),
@@ -101,7 +110,11 @@ const projectsFormField = { key: 'projects', label: '所属项目', type: 'selec
 // 系统管理员（可见全部项目）无需指定档案项目；其余用户新增/编辑档案时项目必填
 const PROJECT_FIELD_KEYS = ['projects', 'project_code']
 const requireArchiveProject = () => auth.scope !== null
+// 公司名称：系统管理员可留空，其他角色新增/编辑项目时必填。
+const ADMIN_OPTIONAL_KEYS = ['company_name']
+const requireNonAdminField = () => !currentIsSystemAdmin.value
 const fieldRequired = (f, editingRow) => {
+  if (ADMIN_OPTIONAL_KEYS.includes(f.key)) return requireNonAdminField()
   if (PROJECT_FIELD_KEYS.includes(f.key)) return requireArchiveProject()
   return !!f.required && !editingRow
 }
@@ -128,14 +141,17 @@ watch(customFields, (list) => rebuildFieldOptions(list), { deep: true })
 async function loadAll() {
   loading.value = true
   try {
-    const [cfg, issueRules, planRules] = await Promise.all([
-      http.get('/config/fields', { params: { scope: 1 } }),
-      A.getRequiredFieldRules('issue'),
-      A.getRequiredFieldRules('plan'),
-    ])
+    const cfg = await http.get('/config/fields', { params: { scope: 1 } })
     fixedFieldDefs.value = cfg.fields || []
-    requiredRulesByModule.issue = issueRules
-    requiredRulesByModule.plan = planRules
+    // 必填字段规则只服务于“必填字段”页签，无该页签权限时不得请求受保护接口。
+    if (canWriteTab('required')) {
+      const [issueRules, planRules] = await Promise.all([
+        A.getRequiredFieldRules('issue'),
+        A.getRequiredFieldRules('plan'),
+      ])
+      requiredRulesByModule.issue = issueRules
+      requiredRulesByModule.plan = planRules
+    }
     // 登录即可读的档案
     const done = await Promise.all([
       A.listProjects(true), A.listProducts(), A.listPersonnel(), A.listDictItems(),
@@ -143,8 +159,19 @@ async function loadAll() {
     ])
     ;[projects.value, products.value, personnel.value, dictItems.value,
       customFields.value, noticeTypes.value, todoPrios.value] = done
+    if (!projectFiltersInitialized) {
+      const defaults = defaultProjectFilterCodes()
+      dictProjectFilter.value = [...defaults]
+      archiveProjectFilter.value = [...defaults]
+      personnelProjectFilter.value = [...defaults]
+      requiredProjectFilter.value = defaults[0] || ''
+      projectFiltersInitialized = true
+    }
     rebuildFieldOptions(customFields.value)
-    if (canWrite.value) roles.value = await A.listRoles()
+    // 角色列表只用于人员档案的岗位下拉，按人员页签权限加载。
+    if (canWriteTab('personnel')) {
+      try { roles.value = await A.listRoles() } catch { roles.value = [] }
+    }
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
@@ -263,25 +290,31 @@ function openDialog(tabCfg, row = null) {
 
 async function saveDialog() {
   for (const f of cfg.value.form) {
-    // 项目字段：非系统管理员新增/编辑都必须选；标记 requiredOnEdit 的字段编辑时也必填；其余仅新增校验
-    const required = PROJECT_FIELD_KEYS.includes(f.key)
-      ? requireArchiveProject()
-      : (f.required && (!editing.value || f.requiredOnEdit))
+    // 必填口径与表单星号保持一致：管理员必填字段、档案项目字段、普通新增必填字段
+    const required = fieldRequired(f, editing.value) || (!!f.requiredOnEdit && !!editing.value)
     if (required && fieldEmpty(form[f.key])) {
       return ElMessage.warning(`${f.label} 必填`)
     }
   }
   if (tab.value === 'personnel') {
     const name = String(form.name ?? '').trim()
+    const company = String(form.company_name ?? '').trim()
     const duplicate = personnel.value.find((p) =>
-      p.code !== editing.value?.code && String(p.name ?? '').trim().toLowerCase() === name.toLowerCase())
-    if (duplicate) return ElMessage.warning(`姓名「${name}」已存在，不允许重复`)
+      p.code !== editing.value?.code
+      && String(p.name ?? '').trim().toLowerCase() === name.toLowerCase()
+      && String(p.company_name ?? '').trim().toLowerCase() === company.toLowerCase())
+    if (duplicate) {
+      return ElMessage.warning(`所属公司「${company}」下姓名「${name}」已存在，不允许重复`)
+    }
     if (!currentIsSystemAdmin.value && (form.role === 'R01' || form.role === '管理员')) {
       return ElMessage.warning('仅管理员角色可将人员岗位设为管理员')
     }
   }
   const payload = {}
-  for (const f of cfg.value.form) payload[f.key] = (form[f.key] === '' && !f.keepEmpty) ? null : form[f.key]
+  for (const f of cfg.value.form) {
+    if (f.autoGenerate || (f.key === 'preset' && !currentIsSystemAdmin.value)) continue
+    payload[f.key] = (form[f.key] === '' && !f.keepEmpty) ? null : form[f.key]
+  }
   saving.value = true
   try {
     if (editing.value) await cfg.value.api.update(editing.value, payload)
@@ -336,6 +369,11 @@ const presetCol = {
   key: 'preset', label: '系统预置', width: 100,
   render: (row) => ({ text: row.preset ? '是' : '否' }),
 }
+const dictPresetCol = {
+  ...presetCol,
+  filters: [{ text: '是', value: true }, { text: '否', value: false }],
+  filterMethod: (value, row) => !!row.preset === value,
+}
 const enabledForm = { key: 'enabled', label: '启用', type: 'switch', default: true }
 const presetForm = { key: 'preset', label: '系统预置', type: 'switch', default: false }
 
@@ -344,6 +382,7 @@ const projectCfg = computed(() => ({
   rows: projects.value, reload: async () => { projects.value = await A.listProjects(true) },
   cols: [
     { key: 'code', label: '编码', width: 130 }, { key: 'name', label: '名称', width: 200 },
+    { key: 'company_name', label: '公司名称', width: 180 },
     { key: 'status', label: '申请状态', width: 110, render: (row) => statusTag(row.status) },
     { key: 'applicant', label: '申请人', width: 110 },
     { key: 'applied_at', label: '申请时间', width: 165,
@@ -354,8 +393,9 @@ const projectCfg = computed(() => ({
     colorCell('color'), enabledCol, presetCol,
   ],
   form: [
-    { key: 'code', label: '编码', required: true, disabledOnEdit: true },
-    { key: 'name', label: '名称' }, { key: 'note', label: '备注', type: 'textarea' },
+    { key: 'code', label: '编码', disabled: true, placeholder: '保存后自动生成', autoGenerate: true },
+    { key: 'name', label: '名称' }, { key: 'company_name', label: '公司名称' },
+    { key: 'note', label: '备注', type: 'textarea' },
     { key: 'contract_man_days', label: '合同人天', type: 'number', precision: 2, default: 0 },
     { key: 'color', label: '颜色', type: 'color' }, enabledForm, presetForm,
   ],
@@ -389,6 +429,8 @@ const personnelCfg = computed(() => ({
   cols: [
     { key: 'code', label: '编码', width: 110 }, { key: 'name', label: '姓名', width: 130 },
     { key: 'role', label: '岗位', width: 130, render: (row) => ({ text: roleLabel(row.role, row) }) }, { key: 'group', label: '所属组' },
+    { key: 'company_name', label: '所属公司', width: 160 },
+    { key: 'phone', label: '手机', width: 140 }, { key: 'email', label: '邮箱', width: 180 },
     { key: 'projects', label: '所属项目', minWidth: 200,
       render: (row) => ({ text: (row.projects || []).map(projectLabel).join('、') || '—' }) },
     { key: 'day_rate', label: '个人天单价', width: 120,
@@ -399,7 +441,7 @@ const personnelCfg = computed(() => ({
     enabledCol, presetCol,
   ],
   form: [
-    { key: 'code', label: '编码', required: true, disabledOnEdit: true },
+    { key: 'code', label: '编码', disabled: true, placeholder: '保存后自动生成', autoGenerate: true },
     { key: 'name', label: '姓名', required: true },
     { key: 'role', label: '岗位', type: 'select', required: true, requiredOnEdit: true,
       options: () => {
@@ -415,6 +457,9 @@ const personnelCfg = computed(() => ({
         return opts
       } },
     { key: 'group', label: '所属组' },
+    { key: 'company_name', label: '所属公司', required: true },
+    { key: 'phone', label: '手机', required: true, requiredOnEdit: true },
+    { key: 'email', label: '邮箱', required: true, requiredOnEdit: true },
     { key: 'day_rate', label: '个人天单价', type: 'number', precision: 2, default: 0 },
     { key: 'projects', label: '所属项目', type: 'select', multiple: true, default: [], options: projectMultiOptions },
     enabledForm, presetForm,
@@ -437,7 +482,7 @@ const dictCfg = computed(() => ({
     { key: 'product_code', label: '所属产品', width: 110 },
     { key: 'project_code', label: '归属项目', width: 120,
       render: (row) => ({ text: row.project_code ? projectLabel(row.project_code) : '全部项目' }) },
-    { key: 'note', label: '备注' }, { key: 'sort', label: '排序', width: 70 }, colorCell('color'), enabledCol, presetCol,
+    { key: 'note', label: '备注' }, { key: 'sort', label: '排序', width: 70 }, colorCell('color'), enabledCol, dictPresetCol,
   ],
   form: [
     { key: 'dict_key', label: '字典', type: 'select', options: DICT_KEYS, required: true, disabledOnEdit: true },
@@ -728,7 +773,8 @@ watch(reqModule, () => { reqDirty.value = false })
           </template>
         </div>
         <el-table :data="c.rows" size="small" border stripe max-height="calc(100vh - 230px)">
-          <el-table-column v-for="col in c.cols" :key="col.key" :prop="col.key" :label="col.label" :width="col.width" :min-width="col.minWidth">
+          <el-table-column v-for="col in c.cols" :key="col.key" :prop="col.key" :label="col.label" :width="col.width" :min-width="col.minWidth"
+            :filters="col.filters" :filter-method="col.filterMethod">
             <template #default="{ row }">
               <el-tag v-if="col.render && col.render(row)?.color" size="small"
                 :style="{ color: col.render(row).color, borderColor: col.render(row).color, backgroundColor: col.render(row).color + '22' }">
@@ -801,6 +847,11 @@ watch(reqModule, () => { reqDirty.value = false })
           </section>
         </div>
       </el-tab-pane>
+
+      <!-- 项目计划日历（由 ARCHIVE_TAB_PLAN_CALENDAR 控制） -->
+      <el-tab-pane v-if="calendarTabVisible" label="项目计划日历" name="calendar">
+        <ProjectCalendarSettings :projects="visibleProjects()" :can-manage-global="currentIsSystemAdmin" />
+      </el-tab-pane>
     </el-tabs>
 
     <!-- 通用编辑对话框 -->
@@ -808,9 +859,10 @@ watch(reqModule, () => { reqDirty.value = false })
       <el-form label-width="90px">
         <template v-for="f in cfg?.form ?? []" :key="f.key">
           <el-form-item v-if="!f.showIf || f.showIf(f)" :label="f.label"
-            :required="PROJECT_FIELD_KEYS.includes(f.key) ? requireArchiveProject() : (f.required && (!editing || f.requiredOnEdit))">
+            :required="fieldRequired(f, editing) || (!!f.requiredOnEdit && !!editing)">
             <el-color-picker v-if="f.type === 'color'" v-model="form[f.key]" />
-            <el-switch v-else-if="f.type === 'switch'" v-model="form[f.key]" />
+            <el-switch v-else-if="f.type === 'switch'" v-model="form[f.key]"
+              :disabled="f.key === 'preset' && !currentIsSystemAdmin" />
             <el-input-number v-else-if="f.type === 'number'" v-model="form[f.key]" style="width:100%"
               :min="0" :precision="f.precision" :step="f.precision ? 0.5 : 1" />
             <el-select v-else-if="f.type === 'select'" v-model="form[f.key]" style="width:100%" :multiple="!!f.multiple"
@@ -818,7 +870,8 @@ watch(reqModule, () => { reqDirty.value = false })
               <el-option v-for="o in (typeof f.options === 'function' ? f.options() : f.options)" :key="o.key" :value="o.key" :label="o.label" />
             </el-select>
             <el-input v-else-if="f.type === 'textarea'" v-model="form[f.key]" type="textarea" :rows="2" :disabled="!!f.disabled" />
-            <el-input v-else v-model="form[f.key]" :disabled="!!f.disabled || (f.disabledOnEdit && !!editing)" />
+            <el-input v-else v-model="form[f.key]" :placeholder="f.placeholder"
+              :disabled="!!f.disabled || (f.disabledOnEdit && !!editing)" />
           </el-form-item>
         </template>
       </el-form>

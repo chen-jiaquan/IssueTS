@@ -16,8 +16,19 @@ export const listRoles = (project) => http.get('/archives/roles', projectParams(
 export const listPermissions = () => http.get('/archives/permissions')
 export const updatePermission = (code, data) => http.put(`/archives/permissions/${code}`, data)
 export const getRolePerms = (project) => http.get('/archives/role-permissions', projectParams(project))
-export const putRolePerms = (roleCode, permCodes) =>
-  http.put('/archives/role-permissions', { role_code: roleCode, perm_codes: permCodes })
+export const putRolePerms = (roleCode, permCodes, project) =>
+  http.put('/archives/role-permissions', { role_code: roleCode, perm_codes: permCodes, project })
+
+// 按钮权限（SECURITY_TAB_BUTTON_DATA）
+export const getRoleButtonPerms = (roleCode, project) =>
+  http.get('/archives/role-button-permissions', { params: { role_code: roleCode, project } })
+export const putRoleButtonPerms = (roleCode, permCodes, project) =>
+  http.put('/archives/role-button-permissions', { role_code: roleCode, perm_codes: permCodes, project })
+
+export const getRoleActionPerms = (roleCodes = [], projectCodes = []) => http.get('/archives/role-action-permissions', {
+  params: { role_codes: roleCodes.join(','), project_codes: projectCodes.join(',') },
+})
+export const putRoleActionPerms = (data) => http.put('/archives/role-action-permissions', data)
 
 // 系统设置（SECURITY_TAB_SETTINGS）
 export const getIssueExportLimit = (project) => http.get('/config/settings/issue-export-limit', projectParams(project))
@@ -32,6 +43,10 @@ export const putReportExportLimit = (value, projects) =>
 export const getDefaultUserPassword = (project) => http.get('/config/settings/default-user-password', projectParams(project))
 export const putDefaultUserPassword = (value, projects) =>
   http.put('/config/settings/default-user-password', { value, projects })
+export const getCodeRuleFields = (type) =>
+  http.get('/config/settings/code-rule-fields', { params: { type } })
+export const getCodeRules = (project) => http.get('/config/settings/code-rules', projectParams(project))
+export const putCodeRules = (data) => http.put('/config/settings/code-rules', data)
 export const getTodoDueDays = (project) => http.get('/config/settings/todo-due-days', projectParams(project))
 export const putTodoDueDays = (value, projects) =>
   http.put('/config/settings/todo-due-days', { value, projects })

@@ -2,9 +2,10 @@
 import ExcelJS from 'exceljs'
 import { pool } from '../db/pool.js'
 import { HttpError, ERR } from '../utils/resp.js'
-import { getCalendarMap, calcPlanMetrics } from './workCalendar.js'
+import { getCalendarMaps, calcPlanMetrics } from './workCalendar.js'
 import { readHeaders, buildFailFile, structuralFail, cellValue } from './excel.js'
 import { getPlanExportLimit } from './settings.js'
+import { parseProjectFilter } from '../utils/projectFilter.js'
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const dateStr = (v) => {
@@ -79,6 +80,8 @@ const statusWithActual = (status, actualStart, actualEnd) => {
 }
 const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100
 const calcAmount = (rate, manDays) => round2(round2(rate) * Number(manDays || 0))
+// 项目日历优先，未配置时回退全局日历；calendarMaps 来自 getCalendarMaps()。
+const calendarMapOf = (maps, project) => maps?.get(String(project || 'ALL')) || maps?.get('ALL') || new Map()
 // 实际金额 = 人天单价 × 实际工时 / 日历每日工时（未配置的年份按 8 小时）
 function hoursPerDayOf(date, calendarMap) {
   const year = Number(String(dateStr(date) || todayStr()).slice(0, 4))
@@ -110,7 +113,7 @@ function calcCompletion(totalHours, actualHours, adjustedHours) {
   return { rate: Math.min(100, round2(raw)), over: raw > 100 + 1e-9, raw: round2(raw) }
 }
 // 派生字段：实际工时/调整工时由末级累加、上级汇总；完成率按整体计划工时重算
-function enrichRows(rows, calendarMap) {
+function enrichRows(rows, calendarMaps) {
   const byParent = new Map()
   for (const r of rows) {
     if (!r.parent_id) continue
@@ -127,9 +130,10 @@ function enrichRows(rows, calendarMap) {
     seen.add(id)
     const kids = byParent.get(id) || []
     for (const kid of kids) collect(kid, seen)
+    const rowCalendar = calendarMapOf(calendarMaps, row.project)
     const actual = kids.length
       ? kids.reduce((sum, k) => sum + (actualById.get(String(k.id)) || 0), 0)
-      : calcActualHours(row, calendarMap)
+      : calcActualHours(row, rowCalendar)
     const adjusted = kids.length
       ? kids.reduce((sum, k) => sum + (adjustedById.get(String(k.id)) || 0), 0)
       : round2(row.adjusted_hours)
@@ -137,7 +141,7 @@ function enrichRows(rows, calendarMap) {
     adjustedById.set(id, round2(adjusted))
     const actualAmount = kids.length
       ? kids.reduce((sum, k) => sum + (actualAmountById.get(String(k.id)) || 0), 0)
-      : calcActualAmount(row.day_rate, actual, adjusted, row.actual_start_date || todayStr(), calendarMap)
+      : calcActualAmount(row.day_rate, actual, adjusted, row.actual_start_date || todayStr(), rowCalendar)
     actualAmountById.set(id, round2(actualAmount))
   }
   for (const r of rows) collect(r, new Set())
@@ -151,11 +155,11 @@ function enrichRows(rows, calendarMap) {
       completion_rate: c.rate, over_run: c.over, raw_completion_rate: c.raw }
   })
 }
-async function enrichedRow(client, row, calendarMap) {
+async function enrichedRow(client, row, calendarMaps) {
   if (!row) return row
   const { rows: kids } = await client.query('SELECT * FROM project_plans WHERE parent_id=$1', [row.id])
-  return enrichRows([row, ...kids], calendarMap || await getCalendarMap())
-    .find((r) => r.id === row.id)
+  const maps = calendarMaps || await getCalendarMaps([row.project, ...kids.map((k) => k.project)])
+  return enrichRows([row, ...kids], maps).find((r) => r.id === row.id)
 }
 const predecessorStr = (v) => (Array.isArray(v) ? v.join(',') : (v ? String(v) : null))
 const mapPredecessor = (v, idMap) => {
@@ -166,12 +170,12 @@ const mapPredecessor = (v, idMap) => {
     return idMap.get(key) || key
   }).filter(Boolean).join(',') || null
 }
-function planMetrics(start, end, calendarMap, hours, manDays) {
+function planMetrics(start, end, calendarMap, hours) {
   const metrics = calcPlanMetrics(start, end, calendarMap)
   const hasRange = !!(start && end)
   return {
     hours: hasRange ? metrics.hours : Number(hours || 0),
-    man_days: hasRange ? metrics.man_days : Number(manDays || 0),
+    man_days: hasRange ? metrics.man_days : 0,
   }
 }
 
@@ -261,14 +265,15 @@ async function descendants(client, id) {
 }
 
 export async function listPlans(scope, project) {
+  const codes = parseProjectFilter(project)
   const { rows } = await pool.query(
     `SELECT p.*, EXISTS(SELECT 1 FROM project_plans c WHERE c.parent_id=p.id) AS has_children,
        (SELECT count(*) FROM project_plan_logs l WHERE l.plan_id=p.id) AS logs_count
      FROM project_plans p
      WHERE ($1::text[] IS NULL OR p.project = ANY($1::text[]))
-       AND ($2::text IS NULL OR p.project = $2)
-     ORDER BY p.project, p.sort, p.created_at, p.id`, [scope || null, project || null])
-  return enrichRows(rows, await getCalendarMap())
+       AND ($2::text[] IS NULL OR p.project = ANY($2::text[]))
+     ORDER BY p.project, p.sort, p.created_at, p.id`, [scope || null, codes.length ? codes : null])
+  return enrichRows(rows, await getCalendarMaps(rows.map((r) => r.project)))
 }
 
 export async function logsOfPlan(id, scope) {
@@ -289,8 +294,9 @@ export async function createPlan(body, user, scope) {
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    const calendarMap = await getCalendarMap()
-    const metrics = planMetrics(body.start_date, body.end_date, calendarMap, body.hours, body.man_days)
+    const calendarMaps = await getCalendarMaps([body.project])
+    const calendarMap = calendarMapOf(calendarMaps, body.project)
+    const metrics = planMetrics(body.start_date, body.end_date, calendarMap, body.hours)
     const id = `p${await nextId(client)}`
     const parentId = await assertParent(client, body.parent_id || null, body.project)
     const actualStart = dateStr(body.actual_start_date)
@@ -318,7 +324,7 @@ export async function createPlan(body, user, scope) {
     await writePlanLogs(client, id, user, [['__create__', '', '创建计划']])
     await rollup(client, parentId)
     await client.query('COMMIT')
-    return enrichedRow(client, await getRow(client, id), calendarMap)
+    return enrichedRow(client, await getRow(client, id), calendarMaps)
   } catch (e) {
     await client.query('ROLLBACK')
     throw e
@@ -327,16 +333,17 @@ export async function createPlan(body, user, scope) {
   }
 }
 
-async function updateFieldsInTx(client, id, current, body, calendarMap, user, idMap = new Map()) {
+async function updateFieldsInTx(client, id, current, body, calendarMaps, user, idMap = new Map()) {
   // 有下级的汇总任务禁止直接修改，字段由下级汇总产生
   if (current.has_children && !Object.keys(body).every((k) => ['id', 'project', 'seq_no'].includes(k))) return
   const project = body.project || current.project
   if (project !== current.project && (current.parent_id || current.has_children)) {
     throw new HttpError(400, ERR.VALIDATION, '有上下级关系的计划不能修改项目')
   }
+  const calendarMap = calendarMapOf(calendarMaps, project)
   const start = body.start_date ?? current.start_date
   const end = body.end_date ?? current.end_date
-  const metrics = planMetrics(start, end, calendarMap, body.hours ?? current.hours, body.man_days ?? current.man_days ?? 0)
+  const metrics = planMetrics(start, end, calendarMap, body.hours ?? current.hours)
   const assistant1 = body.assistant1 === undefined ? (current.assistant1 || '') : (body.assistant1 || '')
   const assistant2 = body.assistant2 === undefined ? (current.assistant2 || '') : (body.assistant2 || '')
   // 有下级的汇总任务不允许直接填写实际日期，由下级汇总产生
@@ -401,8 +408,8 @@ export async function updatePlan(id, body, scope, user) {
     await assertVisible(scope, project)
     const parentId = await assertParent(client,
       body.parent_id === undefined ? current.parent_id : (body.parent_id || null), project, id)
-    const calendarMap = await getCalendarMap()
-    await updateFieldsInTx(client, id, current, body, calendarMap, user)
+    const calendarMaps = await getCalendarMaps([project])
+    await updateFieldsInTx(client, id, current, body, calendarMaps, user)
     await client.query('UPDATE project_plans SET parent_id=$2 WHERE id=$1', [id, parentId])
     if (current.parent_id !== parentId) {
       await writePlanLogs(client, id, user, [['parent_id', current.parent_id, parentId]])
@@ -410,7 +417,7 @@ export async function updatePlan(id, body, scope, user) {
     await rollup(client, id)
     if (current.parent_id && current.parent_id !== parentId) await rollup(client, current.parent_id)
     await client.query('COMMIT')
-    return enrichedRow(client, await getRow(client, id), calendarMap)
+    return enrichedRow(client, await getRow(client, id), calendarMaps)
   } catch (e) {
     await client.query('ROLLBACK')
     throw e
@@ -424,7 +431,6 @@ export async function batchSavePlans(rows, user, scope) {
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    const calendarMap = await getCalendarMap()
     let seq = await nextId(client)
     const assigned = rows.map((row) => {
       const isNew = !row.id || String(row.id).startsWith('tmp-')
@@ -432,11 +438,19 @@ export async function batchSavePlans(rows, user, scope) {
     })
     const tempMap = new Map(assigned.filter((a) => a.isNew && a.row.id)
       .map((a) => [String(a.row.id), a.id]))
+    const existingIds = assigned.filter((a) => !a.isNew).map((a) => a.id)
+    const { rows: existingProjects } = existingIds.length
+      ? await client.query('SELECT id, project FROM project_plans WHERE id = ANY($1)', [existingIds])
+      : { rows: [] }
+    const projectById = new Map(existingProjects.map((r) => [String(r.id), r.project]))
+    const calendarMaps = await getCalendarMaps(
+      assigned.map((a) => a.row.project || projectById.get(a.id)))
 
     for (const a of assigned.filter((x) => x.isNew)) {
       const b = a.row
       await assertVisible(scope, b.project)
-      const metrics = planMetrics(b.start_date, b.end_date, calendarMap, b.hours, b.man_days)
+      const calendarMap = calendarMapOf(calendarMaps, b.project)
+      const metrics = planMetrics(b.start_date, b.end_date, calendarMap, b.hours)
       const actualStart = dateStr(b.actual_start_date)
       const actualEnd = dateStr(b.actual_end_date)
       const status = statusWithActual(b.status, actualStart, actualEnd)
@@ -472,7 +486,7 @@ export async function batchSavePlans(rows, user, scope) {
       if (a.isNew) {
         if (parentId) await client.query('UPDATE project_plans SET parent_id=$2 WHERE id=$1', [a.id, parentId])
       } else {
-        await updateFieldsInTx(client, a.id, current, b, calendarMap, user, tempMap)
+        await updateFieldsInTx(client, a.id, current, b, calendarMaps, user, tempMap)
         if (current.parent_id !== parentId) {
           await client.query('UPDATE project_plans SET parent_id=$2 WHERE id=$1', [a.id, parentId])
           await writePlanLogs(client, a.id, user, [['parent_id', current.parent_id, parentId]])
@@ -634,9 +648,9 @@ export async function importPlans(buffer, user, scope, mapping) {
 
   const errors = []
   const allRows = []
-  const calendarMap = await getCalendarMap()
   const { rows: projectRows } = await pool.query('SELECT code FROM projects')
   const projectCodes = new Set(projectRows.map((row) => row.code))
+  const calendarMaps = await getCalendarMaps(projectCodes)
   for (let r = 2; r <= ws.rowCount; r += 1) {
     const vals = ws.getRow(r).values
     const obj = { row: r }
@@ -698,6 +712,7 @@ export async function importPlans(buffer, user, scope, mapping) {
     if (obj.sort && !Number.isInteger(Number(obj.sort))) {
       errors.push({ row: r, field: '排序', message: '须为整数' })
     }
+    const calendarMap = calendarMapOf(calendarMaps, obj.project)
     const metrics = calcPlanMetrics(start_date, end_date, calendarMap)
     const hasRange = !!(start_date && end_date)
     const totalHours = hasRange ? metrics.hours : hours
@@ -717,11 +732,11 @@ export async function importPlans(buffer, user, scope, mapping) {
       assistant2: obj.assistant2 ? String(obj.assistant2).trim() : null,
       start_date, end_date, actual_start_date, actual_end_date,
       completion_rate: completionRate, adjusted_hours: adjustedHours,
-      // 有起止日期时工时/人天一律按工作日历重算，忽略 Excel 中填写的数值
+      // 有起止日期时工时/人天一律按工作日历重算；无日期时人天默认 0
       hours: hasRange ? metrics.hours : hours,
-      man_days: hasRange ? metrics.man_days : manDays,
+      man_days: hasRange ? metrics.man_days : 0,
       day_rate: dayRate,
-      amount: calcAmount(dayRate, hasRange ? metrics.man_days : manDays),
+      amount: calcAmount(dayRate, hasRange ? metrics.man_days : 0),
       actual_amount: calcActualAmount(dayRate,
         calcActualHours({ actual_start_date, actual_end_date }, calendarMap),
         adjustedHours, actual_start_date, calendarMap),

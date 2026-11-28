@@ -2,6 +2,18 @@ import os from 'node:os'
 import { pool } from '../db/pool.js'
 import { config } from '../config/index.js'
 import { getOnlineSessions } from './sessions.js'
+import { parseProjectFilter } from '../utils/projectFilter.js'
+
+function monitorTargets(scope, project) {
+  const selected = parseProjectFilter(project)
+  const requested = selected.length && !selected.includes('ALL') ? selected : null
+  if (!scope) return requested
+  const scoped = scope.filter((code) => code !== 'ALL')
+  if (!scoped.length) return requested
+  if (!requested) return scoped
+  const hit = requested.filter((code) => scoped.includes(code))
+  return hit.length ? hit : ['__NONE__']
+}
 
 const round = (value, digits = 1) => {
   const factor = 10 ** digits
@@ -10,7 +22,8 @@ const round = (value, digits = 1) => {
 const toMb = (bytes) => round(Number(bytes || 0) / 1024 / 1024, 1)
 const toSeconds = (ms) => round(Number(ms || 0) / 1000, 0)
 
-export async function getMonitorStatus() {
+export async function getMonitorStatus(scope, project) {
+  const targets = monitorTargets(scope, project)
   const [dbResult, userResult, onlineResult] = await Promise.all([
     pool.query(`
       SELECT current_database() AS name,
@@ -22,13 +35,14 @@ export async function getMonitorStatus() {
     `),
     pool.query(`
       SELECT count(*)::int AS total,
-             count(*) FILTER (WHERE status = '启用')::int AS enabled,
-             count(*) FILTER (WHERE status = '停用')::int AS disabled,
-             count(*) FILTER (WHERE preset)::int AS preset,
-             count(*) FILTER (WHERE created_at >= now() - interval '30 days')::int AS recent_30d
-      FROM users
-    `),
-    getOnlineSessions(),
+             count(*) FILTER (WHERE u.status = '启用')::int AS enabled,
+             count(*) FILTER (WHERE u.status = '停用')::int AS disabled,
+             count(*) FILTER (WHERE u.preset)::int AS preset,
+             count(*) FILTER (WHERE u.created_at >= now() - interval '30 days')::int AS recent_30d
+      FROM users u
+      WHERE ($1::text[] IS NULL OR u.projects ? 'ALL' OR u.projects ?| $1::text[])
+    `, [targets]),
+    getOnlineSessions(targets),
   ])
 
   const mem = process.memoryUsage()

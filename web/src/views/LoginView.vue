@@ -1,26 +1,41 @@
 <script setup>
-import { h, reactive, ref, watch } from 'vue'
+import { computed, h, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/store/auth'
 import ThemeSwitcher from '@/components/ThemeSwitcher.vue'
 import { loginProjects } from '@/api/auth'
 import { submitProjectApplication } from '@/api/projectApplications'
-import { getRegistrationOptions, registerUser } from '@/api/registration'
+import { getRegistrationOptions, registerUser, checkPersonnelDuplicate } from '@/api/registration'
+import { getRegistrationTexts } from '@/api/license'
 
 const router = useRouter()
 const auth = useAuthStore()
 const loading = ref(false)
 const formRef = ref()
-const form = reactive({ username: '', password: '', project: '' })
+const form = reactive({ username: '', password: '', company: '', project: '' })
 const rules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
 }
 const projectOptions = ref([])
+const companyOptions = computed(() =>
+  [...new Set(projectOptions.value.map((p) => p.company_name).filter(Boolean))])
+const filteredProjectOptions = computed(() =>
+  form.company ? projectOptions.value.filter((p) => p.company_name === form.company) : projectOptions.value)
+const registrationTexts = reactive({
+  project_registration: '提交后项目档案将标记为“申请中”，管理员审核通过后生效',
+  user_registration: '名称、岗位、所属公司、手机、邮箱、所属项目必填；人员编码由系统自动生成，提交后进入人员档案待审核，通过后生成用户账号',
+})
 let lastOptionsKey = ''
 let optionsTimer = null
-// 账号密码输入后才加载项目，且只展示该账号有权限的项目。
+
+onMounted(async () => {
+  try {
+    Object.assign(registrationTexts, await getRegistrationTexts())
+  } catch { /* 使用默认说明，不影响登录页 */ }
+})
+// 账号密码输入后才加载项目与公司，且只展示该账号有权限的数据。
 async function loadProjectOptions() {
   if (!form.username || !form.password) {
     projectOptions.value = []
@@ -32,7 +47,12 @@ async function loadProjectOptions() {
   try {
     const list = await loginProjects(form.username, form.password)
     projectOptions.value = list
-    if (form.project && !list.some((p) => p.code === form.project)) form.project = ''
+    if (form.company && !companyOptions.value.includes(form.company)) form.company = ''
+    if (!form.company && form.project) {
+      const selected = list.find((p) => p.code === form.project)
+      if (selected?.company_name) form.company = selected.company_name
+    }
+    if (form.project && !filteredProjectOptions.value.some((p) => p.code === form.project)) form.project = ''
   } catch {
     projectOptions.value = []
   }
@@ -41,8 +61,11 @@ watch(() => [form.username, form.password], () => {
   clearTimeout(optionsTimer)
   optionsTimer = setTimeout(loadProjectOptions, 300)
 })
+watch(() => form.company, () => {
+  if (form.project && !filteredProjectOptions.value.some((p) => p.code === form.project)) form.project = ''
+})
 
-// 演示账号一键填充（与种子数据一致）；管理员可不选项目
+// 演示账号一键填充（与种子数据一致）；管理员可不选公司和项目
 const demo = [
   { label: '管理员', u: 'admin', p: 'Admin@2026', project: '' },
   { label: '项目经理', u: 'pm.zhang', p: 'Pm@123456', project: 'DMS-2026' },
@@ -50,10 +73,15 @@ const demo = [
   { label: '开发人员', u: 'chen.chao', p: 'Dev@2026', project: 'DMS-2026' },
   { label: '客户测试', u: 'wenqian', p: 'Test@2026', project: 'DMS-2026' },
 ]
-const fill = (d) => { form.username = d.u; form.password = d.p; form.project = d.project || '' }
+const fill = (d) => {
+  form.username = d.u
+  form.password = d.p
+  form.company = ''
+  form.project = d.project || ''
+}
 
 async function doLogin(forceLogout = false) {
-  await auth.login(form.username, form.password, form.project, forceLogout)
+  await auth.login(form.username, form.password, form.project, form.company, forceLogout)
   ElMessage.success(`欢迎，${auth.user.person || auth.user.username}`)
   router.push('/home')
 }
@@ -88,34 +116,84 @@ async function submit() {
   }
 }
 
-// ---------- 项目申请（无需登录） ----------
+// ---------- 项目申请（无需登录）：项目信息 → 负责人信息 → 确认提交 ----------
 const applyVisible = ref(false)
 const applyLoading = ref(false)
+const applyStep = ref(0)
 const applyFormRef = ref()
-const applyForm = reactive({ code: '', name: '', applicant: '', applied_at: '' })
+const managerFormRef = ref()
+const applyForm = reactive({
+  code: '', name: '', company_name: '', applied_at: '',
+  manager_name: '', manager_phone: '', manager_email: '', password: '',
+})
 const applyRules = {
-  code: [{ required: true, message: '请输入项目编码', trigger: 'blur' }],
+  code: [{ max: 32, message: '项目编码最多 32 位', trigger: 'blur' }],
   name: [{ required: true, message: '请输入项目名称', trigger: 'blur' }],
-  applicant: [{ required: true, message: '请输入申请人', trigger: 'blur' }],
+  company_name: [{ required: true, message: '请输入公司名称', trigger: 'blur' }],
   applied_at: [{ required: true, message: '请选择申请时间', trigger: 'change' }],
+}
+const managerRules = {
+  manager_name: [{ required: true, message: '请输入项目经理', trigger: 'blur' }],
+  password: [
+    { required: true, message: '请输入登录密码', trigger: 'blur' },
+    { min: 6, max: 64, message: '密码须为 6-64 位', trigger: 'blur' },
+  ],
+  manager_phone: [{ required: true, message: '请输入手机', trigger: 'blur' }],
+  manager_email: [
+    { required: true, message: '请输入邮箱', trigger: 'blur' },
+    { type: 'email', message: '请输入正确的邮箱地址', trigger: 'blur' },
+  ],
 }
 const localNow = () => {
   const d = new Date()
   const p = (n) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
+// 项目注册时"公司+姓名"重复：询问是否使用已有人员做项目经理。
+async function confirmExistingManager(companyName, name) {
+  const dup = await checkPersonnelDuplicate(companyName, name)
+  if (!dup.exists) return false
+  try {
+    await ElMessageBox.confirm(
+      `姓名「${name}」在人员档案中已存在${dup.company_name ? `（公司：${dup.company_name}）` : ''}，是否使用已有人员（编码 ${dup.code}）做项目经理？填写的密码仅用于新建账号，复用已有人员时保留原登录密码。`,
+      '姓名已存在',
+      { type: 'warning', confirmButtonText: '使用已有人员', cancelButtonText: '修改姓名' },
+    )
+    return true
+  } catch (e) {
+    if (e === 'cancel' || e === 'close') {
+      ElMessage.warning('不允许使用同名人员，请修改项目经理姓名后继续')
+      return null
+    }
+    throw e
+  }
+}
 function openApply() {
-  Object.assign(applyForm, { code: '', name: '', applicant: '', applied_at: localNow() })
+  Object.assign(applyForm, {
+    code: '', name: '', company_name: '', applied_at: localNow(),
+    manager_name: '', manager_phone: '', manager_email: '', password: '',
+  })
+  applyStep.value = 0
   applyFormRef.value?.clearValidate()
+  managerFormRef.value?.clearValidate()
   applyVisible.value = true
 }
+async function nextApplyStep() {
+  const target = applyStep.value === 0 ? applyFormRef.value : managerFormRef.value
+  if (target) await target.validate()
+  applyStep.value += 1
+}
 async function submitApply() {
-  await applyFormRef.value.validate()
-  applyLoading.value = true
   try {
-    await submitProjectApplication({ ...applyForm })
+    const updateExisting = await confirmExistingManager(applyForm.company_name, applyForm.manager_name)
+    if (updateExisting === null) {
+      applyStep.value = 1
+      return
+    }
+    applyLoading.value = true
+    const data = await submitProjectApplication({ ...applyForm, update_existing: updateExisting })
     applyVisible.value = false
-    ElMessage.success('申请已提交，待管理员审核通过后生效')
+    ElMessage.success(`申请已提交，项目经理编码：${data.manager_code}`)
   } catch (err) {
     ElMessage.error(err.message || '提交失败')
   } finally {
@@ -127,19 +205,25 @@ async function submitApply() {
 const registerVisible = ref(false)
 const registerLoading = ref(false)
 const registerFormRef = ref()
-const registerForm = reactive({ code: '', name: '', role: '', group: '', projects: [] })
+const registerForm = reactive({ name: '', password: '', role: '', company_name: '', group: '', phone: '', email: '', projects: [] })
 const registerOptions = reactive({ roles: [], projects: [] })
 const registerRules = {
-  code: [
-    { required: true, message: '请输入编码', trigger: 'blur' },
-    { pattern: /^[A-Za-z0-9_.-]+$/, message: '编码仅允许字母、数字及 . _ -', trigger: 'blur' },
-  ],
   name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
+  password: [
+    { required: true, message: '请输入登录密码', trigger: 'blur' },
+    { min: 6, max: 64, message: '密码须为 6-64 位', trigger: 'blur' },
+  ],
   role: [{ required: true, message: '请选择岗位', trigger: 'change' }],
+  company_name: [{ required: true, message: '请输入所属公司', trigger: 'blur' }],
+  phone: [{ required: true, message: '请输入手机', trigger: 'blur' }],
+  email: [
+    { required: true, message: '请输入邮箱', trigger: 'blur' },
+    { type: 'email', message: '请输入正确的邮箱地址', trigger: 'blur' },
+  ],
   projects: [{ type: 'array', required: true, min: 1, message: '请选择所属项目', trigger: 'change' }],
 }
 async function openRegister() {
-  Object.assign(registerForm, { code: '', name: '', role: '', group: '', projects: [] })
+  Object.assign(registerForm, { name: '', password: '', role: '', company_name: '', group: '', phone: '', email: '', projects: [] })
   registerFormRef.value?.clearValidate()
   registerVisible.value = true
   try {
@@ -152,16 +236,19 @@ async function openRegister() {
 }
 async function submitRegister() {
   await registerFormRef.value.validate()
-  registerLoading.value = true
   try {
+    registerLoading.value = true
     const data = await registerUser({ ...registerForm })
     registerVisible.value = false
+    const lines = [
+      h('div', null, `注册编码：${data.code}`),
+      h('div', null, `登录账号：${data.username}`),
+      h('div', null, '注册信息已同步至人员档案，当前状态为“申请中”。'),
+      h('div', null, '登录密码已设置，待账号生成后即可使用。'),
+      h('div', { style: 'color:#e6a23c' }, '待项目经理或管理员审核通过后，才会生成用户账号并生效。'),
+    ]
     await ElMessageBox.alert(
-      h('div', { style: 'line-height:1.8' }, [
-        h('div', null, `注册编码：${data.code}`),
-        h('div', null, '注册信息已同步至人员档案，当前状态为“申请中”。'),
-        h('div', { style: 'color:#e6a23c' }, '待项目经理或管理员审核通过后，才会生成用户账号并生效。'),
-      ]),
+      h('div', { style: 'line-height:1.8' }, lines),
       '提交成功', { confirmButtonText: '知道了', type: 'success' },
     )
   } catch (err) {
@@ -184,11 +271,18 @@ async function submitRegister() {
         <el-form-item label="密码" prop="password">
           <el-input v-model="form.password" type="password" placeholder="password" show-password />
         </el-form-item>
+        <el-form-item label="公司">
+          <el-select v-model="form.company" clearable filterable style="width:100%"
+            :disabled="!form.username || !form.password"
+            placeholder="输入账号密码后选择公司（管理员可不选）">
+            <el-option v-for="name in companyOptions" :key="name" :value="name" :label="name" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="项目">
           <el-select v-model="form.project" clearable filterable style="width:100%"
             :disabled="!form.username || !form.password"
             placeholder="输入账号密码后选择项目（管理员可不选）">
-            <el-option v-for="p in projectOptions" :key="p.code" :value="p.code" :label="`${p.code} ${p.name}`" />
+            <el-option v-for="p in filteredProjectOptions" :key="p.code" :value="p.code" :label="`${p.code} ${p.name}`" />
           </el-select>
         </el-form-item>
         <el-button type="primary" style="width:100%" :loading="loading" @click="submit">登 录</el-button>
@@ -205,47 +299,95 @@ async function submitRegister() {
       </div>
     </el-card>
 
-    <el-dialog v-model="applyVisible" title="项目申请" width="460px" destroy-on-close>
+    <el-dialog v-model="applyVisible" title="项目申请" width="540px" destroy-on-close>
       <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-        title="提交后项目档案将标记为“申请中”，管理员审核通过后生效" />
-      <el-form ref="applyFormRef" :model="applyForm" :rules="applyRules" label-width="90px">
+        :title="registrationTexts.project_registration" />
+      <el-steps class="apply-steps" :active="applyStep" align-center simple finish-status="success" style="margin-bottom:16px">
+        <el-step title="项目信息" />
+        <el-step title="负责人信息" />
+        <el-step title="确认提交" />
+      </el-steps>
+
+      <el-form v-if="applyStep === 0" ref="applyFormRef" :model="applyForm" :rules="applyRules" label-width="90px">
         <el-form-item label="项目编码" prop="code">
-          <el-input v-model="applyForm.code" maxlength="32" placeholder="如 PRJ-2026-001" />
+          <el-input v-model="applyForm.code" maxlength="32" placeholder="留空则按系统编码规则自动生成" />
         </el-form-item>
         <el-form-item label="项目名称" prop="name">
           <el-input v-model="applyForm.name" maxlength="128" placeholder="请输入项目名称" />
         </el-form-item>
-        <el-form-item label="申请人" prop="applicant">
-          <el-input v-model="applyForm.applicant" maxlength="64" placeholder="请输入申请人" />
+        <el-form-item label="公司名称" prop="company_name">
+          <el-input v-model="applyForm.company_name" maxlength="128" placeholder="请输入公司名称" />
         </el-form-item>
         <el-form-item label="申请时间" prop="applied_at">
           <el-date-picker v-model="applyForm.applied_at" type="datetime" style="width:100%"
             format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" placeholder="选择申请时间" />
         </el-form-item>
       </el-form>
+
+      <el-form v-else-if="applyStep === 1" ref="managerFormRef" :model="applyForm" :rules="managerRules" label-width="90px">
+        <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
+          title="请填写项目负责人信息，人员编码由系统自动生成" />
+        <el-form-item label="项目经理" prop="manager_name">
+          <el-input v-model="applyForm.manager_name" maxlength="64" placeholder="请输入项目经理姓名" />
+        </el-form-item>
+        <el-form-item label="登录密码" prop="password">
+          <el-input v-model="applyForm.password" type="password" maxlength="64" show-password
+            placeholder="请输入登录密码（6-64 位）" />
+        </el-form-item>
+        <el-form-item label="手机" prop="manager_phone">
+          <el-input v-model="applyForm.manager_phone" maxlength="32" placeholder="请输入手机" />
+        </el-form-item>
+        <el-form-item label="邮箱" prop="manager_email">
+          <el-input v-model="applyForm.manager_email" maxlength="128" placeholder="请输入邮箱" />
+        </el-form-item>
+      </el-form>
+
+      <el-descriptions v-else :column="1" border size="small">
+        <el-descriptions-item label="项目编码">{{ applyForm.code || '提交后自动生成' }}</el-descriptions-item>
+        <el-descriptions-item label="项目名称">{{ applyForm.name }}</el-descriptions-item>
+        <el-descriptions-item label="公司名称">{{ applyForm.company_name }}</el-descriptions-item>
+        <el-descriptions-item label="申请时间">{{ applyForm.applied_at }}</el-descriptions-item>
+        <el-descriptions-item label="项目经理">{{ applyForm.manager_name }}（编码由系统自动生成）</el-descriptions-item>
+        <el-descriptions-item label="登录密码">已设置</el-descriptions-item>
+        <el-descriptions-item label="手机">{{ applyForm.manager_phone }}</el-descriptions-item>
+        <el-descriptions-item label="邮箱">{{ applyForm.manager_email }}</el-descriptions-item>
+      </el-descriptions>
+
       <template #footer>
         <el-button @click="applyVisible = false">取消</el-button>
-        <el-button type="primary" :loading="applyLoading" @click="submitApply">提交申请</el-button>
+        <el-button v-if="applyStep > 0" @click="applyStep--">上一步</el-button>
+        <el-button v-if="applyStep < 2" type="primary" @click="nextApplyStep">下一步</el-button>
+        <el-button v-else type="primary" :loading="applyLoading" @click="submitApply">提交</el-button>
       </template>
     </el-dialog>
 
     <el-dialog v-model="registerVisible" title="用户注册" width="480px" destroy-on-close>
       <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-        title="编码、名称、岗位、所属项目必填；提交后进入人员档案待审核，通过后生成用户账号" />
+        :title="registrationTexts.user_registration" />
       <el-form ref="registerFormRef" :model="registerForm" :rules="registerRules" label-width="90px">
-        <el-form-item label="编码" prop="code">
-          <el-input v-model="registerForm.code" maxlength="16" placeholder="登录账号，如 zhang.san" />
-        </el-form-item>
         <el-form-item label="名称" prop="name">
           <el-input v-model="registerForm.name" maxlength="64" placeholder="请输入姓名" />
+        </el-form-item>
+        <el-form-item label="登录密码" prop="password">
+          <el-input v-model="registerForm.password" type="password" maxlength="64" show-password
+            placeholder="请输入登录密码（6-64 位）" />
         </el-form-item>
         <el-form-item label="岗位" prop="role">
           <el-select v-model="registerForm.role" placeholder="请选择岗位" style="width:100%">
             <el-option v-for="r in registerOptions.roles" :key="r.code" :value="r.code" :label="r.name" />
           </el-select>
         </el-form-item>
+        <el-form-item label="所属公司" prop="company_name">
+          <el-input v-model="registerForm.company_name" maxlength="128" placeholder="请输入所属公司" />
+        </el-form-item>
         <el-form-item label="所属组">
           <el-input v-model="registerForm.group" maxlength="64" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="手机" prop="phone">
+          <el-input v-model="registerForm.phone" maxlength="32" placeholder="请输入手机" />
+        </el-form-item>
+        <el-form-item label="邮箱" prop="email">
+          <el-input v-model="registerForm.email" maxlength="128" placeholder="请输入邮箱" />
         </el-form-item>
         <el-form-item label="所属项目" prop="projects">
           <el-select v-model="registerForm.projects" multiple collapse-tags placeholder="请选择所属项目" style="width:100%">
@@ -269,4 +411,5 @@ async function submitRegister() {
 .login-card h2 { margin: 4px 0 16px; text-align: center; }
 .entry-links { display: flex; justify-content: space-between; margin-top: 8px; }
 .demo { margin-top: 14px; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
+.apply-steps :deep(.el-step__title) { white-space: nowrap; }
 </style>

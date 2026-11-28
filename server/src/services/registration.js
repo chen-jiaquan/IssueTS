@@ -1,9 +1,13 @@
-// 用户注册：公开填写编码/名称/岗位/所属组/所属项目，先写入人员档案（申请中）。
+// 用户注册：公开填写名称/岗位/所属公司/所属组/所属项目，人员编码由系统生成，先写入人员档案（申请中）。
 // 项目经理或管理员审核通过后，才生成/同步用户账号并置为已生效。
+import bcrypt from 'bcryptjs'
 import { pool } from '../db/pool.js'
 import { HttpError, ERR } from '../utils/resp.js'
 import { isSystemAdminRole } from '../middleware/scope.js'
-import { createPersonnel, activatePersonnel, PERSONNEL_COLS } from './archives.js'
+import {
+  createPersonnel, activatePersonnel, PERSONNEL_COLS, assertRegistrationPassword,
+  generatePersonnelCode, findPersonnelByCompanyName,
+} from './archives.js'
 
 export async function registrationOptions() {
   const [roles, projects] = await Promise.all([
@@ -13,6 +17,17 @@ export async function registrationOptions() {
   return {
     roles: roles.rows.filter((r) => !isSystemAdminRole(r.code, r.name)),
     projects: projects.rows,
+  }
+}
+
+// 项目注册提交前供前端判断"公司+姓名"是否已存在，用于询问是否使用已有人员做项目经理。
+export async function checkPersonnelDuplicate(companyName, name) {
+  const person = await findPersonnelByCompanyName(companyName, name)
+  return {
+    exists: !!person,
+    code: person?.code || null,
+    name: person?.name || null,
+    company_name: person?.company_name || null,
   }
 }
 
@@ -28,22 +43,43 @@ export async function registerUser(b) {
   }
 
   const projects = [...new Set(b.projects.map((p) => String(p).trim()).filter(Boolean))]
-  const username = b.code.toLowerCase()
-  // 提前拦截与存量登录账号同名的编码，避免审核时覆盖已有账号资料。
-  const exists = await pool.query('SELECT 1 FROM users WHERE username = $1', [username])
-  if (exists.rowCount) throw new HttpError(409, ERR.CONFLICT, '登录账号已存在，请更换编码', [{ field: 'code' }])
+  const companyName = String(b.company_name || '').trim()
+  const name = String(b.name || '').trim()
+  const password = assertRegistrationPassword(b.password)
+  const existing = await findPersonnelByCompanyName(companyName, name)
+  if (existing) {
+    throw new HttpError(409, ERR.CONFLICT,
+      `姓名「${name}」在人员档案中已存在，不允许重复注册，请修改姓名后继续`, [{ field: 'name' }])
+  }
+
+  let code = null
+  let username = null
+  for (let i = 0; i < 20; i += 1) {
+    const candidate = await generatePersonnelCode(projects, b)
+    const candidateUsername = candidate.toLowerCase()
+    const { rowCount } = await pool.query('SELECT 1 FROM users WHERE username=$1', [candidateUsername])
+    if (!rowCount) {
+      code = candidate
+      username = candidateUsername
+      break
+    }
+  }
+  if (!code) throw new HttpError(409, ERR.CONFLICT, '登录账号生成失败，请重试')
 
   const person = await createPersonnel({
-    code: b.code,
+    code,
     name: b.name,
     role: role.code,
     group: b.group || null,
+    company_name: b.company_name,
+    phone: b.phone,
+    email: b.email,
     projects,
     enabled: false,
     preset: false,
     status: '申请中',
     applied_at: new Date(),
-  }, null, { skipUserSync: true })
+  }, null, { skipUserSync: true, passwordHash: bcrypt.hashSync(password, 10) })
 
   return {
     code: person.code,
@@ -51,6 +87,9 @@ export async function registerUser(b) {
     name: person.name,
     role: role.name,
     group: person.group,
+    company_name: person.company_name,
+    phone: person.phone,
+    email: person.email,
     projects: person.projects,
     status: person.status,
     applied_at: person.applied_at,

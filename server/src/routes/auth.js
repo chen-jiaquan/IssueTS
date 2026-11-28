@@ -6,11 +6,14 @@ import { asyncHandler } from '../middleware/error.js'
 import { validate } from '../middleware/validate.js'
 import { loginRules, refreshRules } from '../schemas/auth.js'
 import { authRequired, loadProfile, signAccess, signRefresh, verifyToken } from '../middleware/auth.js'
-import { verifyLogin, findUserById, profileOf, assertLoginProject, listLoginProjects } from '../services/auth.js'
+import {
+  verifyLogin, findUserById, profileOf, assertLoginProject, assertLoginCompany, listLoginProjects,
+} from '../services/auth.js'
 import {
   createTokenIds, createSession, refreshSession, endSession, endSessionByRefreshJti,
-  getIdleTimeoutMinutes, expireIdleSessions, listActiveSessions, endAllUserSessions,
+  getSessionLoginProject, getIdleTimeoutMinutes, expireIdleSessions, listActiveSessions, endAllUserSessions,
 } from '../services/sessions.js'
+import { getProjectCompanyName, assertOnlineUserLimit } from '../services/license.js'
 
 const router = Router()
 
@@ -22,8 +25,9 @@ router.post('/login-projects', loginRules, validate, asyncHandler(async (req, re
 
 // POST /api/auth/login —— 无鉴权
 router.post('/login', loginRules, validate, asyncHandler(async (req, res) => {
-  const { username, password, project, forceLogout } = req.body
+  const { username, password, project, company, forceLogout } = req.body
   const user = await verifyLogin(username, password)
+  await assertLoginCompany(user, company, project)
   await assertLoginProject(user, project)
   const idleMinutes = await getIdleTimeoutMinutes()
   await expireIdleSessions(user.id, idleMinutes)
@@ -40,7 +44,8 @@ router.post('/login', loginRules, validate, asyncHandler(async (req, res) => {
     })
   }
   if (activeSessions.length) await endAllUserSessions(user.id, 'kicked')
-  const profile = await profileOf(user)
+  await assertOnlineUserLimit(String(company || '').trim() || await getProjectCompanyName(project))
+  const profile = await profileOf(user, project || null)
   const { accessJti, refreshJti } = createTokenIds()
   const session = await createSession({
     userId: user.id,
@@ -52,6 +57,7 @@ router.post('/login', loginRules, validate, asyncHandler(async (req, res) => {
   ok(res, {
     accessToken: signAccess({ sub: String(user.id), username: user.username, sid: String(session.id) }, accessJti),
     refreshToken: signRefresh({ sub: String(user.id), username: user.username }, refreshJti),
+    loginProject: project || null,
     user: profile,
   })
 }))
@@ -76,7 +82,8 @@ router.post('/refresh', refreshRules, validate, asyncHandler(async (req, res) =>
   if (!session) return fail(res, 401, ERR.UNAUTHORIZED, '会话已失效，请重新登录')
   ok(res, {
     accessToken: signAccess({ sub: String(user.id), username: user.username, sid: String(session.id) }, accessJti),
-    user: await profileOf(user),
+    loginProject: session.login_project || null,
+    user: await profileOf(user, session.login_project || null),
   })
 }))
 
@@ -101,8 +108,8 @@ router.post('/logout', authRequired, asyncHandler(async (req, res) => {
 }))
 
 // GET /api/auth/me —— 当前用户/角色/权限位/可见项目
-router.get('/me', authRequired, loadProfile, (req, res) => {
-  ok(res, req.profile)
-})
+router.get('/me', authRequired, loadProfile, asyncHandler(async (req, res) => {
+  ok(res, { ...req.profile, loginProject: await getSessionLoginProject(req.auth?.sid) })
+}))
 
 export default router

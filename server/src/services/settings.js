@@ -2,6 +2,11 @@ import crypto from 'node:crypto'
 import { pool } from '../db/pool.js'
 import { HttpError, ERR } from '../utils/resp.js'
 import { isSystemAdminRole } from '../middleware/scope.js'
+import {
+  CODE_RULE_FIELD_OPTIONS, CODE_RULE_FIELD_TOKENS, CODE_RULE_FIELD_TOKENS_BY_TYPE,
+  CODE_RULE_GLOBAL_LOCKED_TOKENS, DEFAULT_CODE_RULE_CONFIGS, DEFAULT_CODE_RULES,
+  codeRuleConfigToPattern, codeRulePatternToConfig,
+} from '../constants/codeRules.js'
 
 // 系统设置：兼容历史 app_meta 全局值；新增项目维度设置存 system_settings。
 // 读取优先级：匹配项目 > ALL > 全局(空数组) > app_meta > 默认值。
@@ -17,6 +22,19 @@ export const TODO_DUE_DAYS_KEY = 'todo_due_days'
 export const DEFAULT_TODO_DUE_DAYS = 7 // 待办完成时间窗口：不晚于今天 + N 天（含逾期）
 export const TODO_STATUSES_KEY = 'todo_statuses'
 export const DEFAULT_TODO_STATUSES = ['未开始', '进行中', '暂停'] // 进入待办清单的状态白名单
+export const PROJECT_REGISTRATION_TEXT_KEY = 'project_registration_text'
+export const DEFAULT_PROJECT_REGISTRATION_TEXT = '提交后项目档案将标记为“申请中”，管理员审核通过后生效'
+export const USER_REGISTRATION_TEXT_KEY = 'user_registration_text'
+export const DEFAULT_USER_REGISTRATION_TEXT = '名称、岗位、所属公司、手机、邮箱、所属项目必填；人员编码由系统自动生成，提交后进入人员档案待审核，通过后生成用户账号'
+
+// 编码规则：结构化配置（前缀 + 字段 + 流水号位数），内部仍转换为规则串供生成器使用。
+export { DEFAULT_CODE_RULES, DEFAULT_CODE_RULE_CONFIGS }
+
+export const CODE_RULE_KEYS = {
+  project: 'code_rule_project',
+  personnel: 'code_rule_personnel',
+  issue: 'code_rule_issue',
+}
 
 const SETTING_COLS = 'id, setting_key AS key, projects, value'
 const normalizeCodes = (v) => {
@@ -122,6 +140,103 @@ function parseTodoStatuses(raw) {
     }
   } catch { /* 回退默认值 */ }
   return [...DEFAULT_TODO_STATUSES]
+}
+
+function parseText(raw, fallback) {
+  return typeof raw === 'string' && raw.trim() ? raw : fallback
+}
+
+export const listCodeRuleFields = (type) => CODE_RULE_FIELD_OPTIONS[type] || []
+
+// 结构化规则校验：开头字母 + 当前单据可选字段 + 流水号位数。
+export function assertCodeRuleConfig(raw, label = '编码规则', type = null) {
+  const config = typeof raw === 'string' ? codeRulePatternToConfig(raw) : raw
+  if (!config) throw new HttpError(400, ERR.VALIDATION, `${label}格式非法`, [{ field: label }])
+  const prefix = String(config.prefix || '').trim().toUpperCase()
+  if (!/^[A-Z]{1,8}$/.test(prefix)) {
+    throw new HttpError(400, ERR.VALIDATION, `${label}的开头字母须为 1~8 位字母`, [{ field: label }])
+  }
+  const fields = Array.isArray(config.fields) ? [...new Set(config.fields)] : []
+  if (!fields.length || fields.length > 5) {
+    throw new HttpError(400, ERR.VALIDATION, `${label}请选择 1~5 个字段`, [{ field: label }])
+  }
+  const allowed = CODE_RULE_FIELD_TOKENS_BY_TYPE[type] || CODE_RULE_FIELD_TOKENS
+  if (fields.some((f) => !allowed.includes(f))) {
+    throw new HttpError(400, ERR.VALIDATION, `${label}含当前单据不可选字段`, [{ field: label }])
+  }
+  const seqLength = Number(config.seqLength)
+  if (!Number.isInteger(seqLength) || seqLength < 1 || seqLength > 10) {
+    throw new HttpError(400, ERR.VALIDATION, `${label}的流水号位数须为 1~10`, [{ field: label }])
+  }
+  return { prefix, fields, seqLength }
+}
+
+// 兼容历史字符串规则；新配置以 JSON 存储，读取时统一转成生成器可用的规则串。
+function parseCodeRule(raw, fallback, type) {
+  try {
+    if (raw && typeof raw === 'object') return codeRuleConfigToPattern(assertCodeRuleConfig(raw, '编码规则', type))
+    if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+      return codeRuleConfigToPattern(assertCodeRuleConfig(JSON.parse(raw), '编码规则', type))
+    }
+    return codeRuleConfigToPattern(assertCodeRuleConfig(raw, '编码规则', type))
+  } catch { return fallback }
+}
+
+export async function getCodeRule(type, projects = [], scope = null, req = null, fallback = DEFAULT_CODE_RULES[type]) {
+  const key = CODE_RULE_KEYS[type]
+  if (!key) throw new HttpError(400, ERR.VALIDATION, `未知编码类型：${type}`)
+  return resolveValue(key, projects, fallback, (raw) => parseCodeRule(raw, fallback, type), scope, req)
+}
+
+export async function getCodeRuleConfig(type, projects = [], scope = null, req = null) {
+  const fallback = DEFAULT_CODE_RULES[type]
+  const pattern = await getCodeRule(type, projects, scope, req, fallback)
+  return codeRulePatternToConfig(pattern) || DEFAULT_CODE_RULE_CONFIGS[type]
+}
+
+export async function getCodeRuleConfigs(projects = [], scope = null, req = null) {
+  const [project, personnel, issue] = await Promise.all([
+    getCodeRuleConfig('project', projects, scope, req),
+    getCodeRuleConfig('personnel', projects, scope, req),
+    getCodeRuleConfig('issue', projects, scope, req),
+  ])
+  return { project, personnel, issue }
+}
+
+export async function setCodeRules(payload = {}, { projects, req } = {}) {
+  const labels = { project: '项目编码规则', personnel: '人员编码规则', issue: '问题跟踪编码规则' }
+  const targetProjects = normalizeProjects(projects)
+  const entries = Object.entries(CODE_RULE_KEYS).map(([type, key]) => {
+    const config = assertCodeRuleConfig(payload[type], labels[type], type)
+    if (!targetProjects.length) {
+      const locked = CODE_RULE_GLOBAL_LOCKED_TOKENS[type] || []
+      const missing = locked.filter((token) => !config.fields.includes(token))
+      if (missing.length) {
+        throw new HttpError(400, ERR.VALIDATION,
+          `${labels[type]}全局默认必须包含项目字段，不能移除`, [{ field: labels[type] }])
+      }
+      config.fields = [...config.fields, ...locked.filter((token) => !config.fields.includes(token))]
+    }
+    return [key, JSON.stringify(config)]
+  })
+  await Promise.all(entries.map(([key, value]) => upsertSetting(req, key, value, targetProjects, null)))
+  return getCodeRuleConfigs(targetProjects, null, req)
+}
+
+export async function getRegistrationTexts() {
+  const [project_registration, user_registration] = await Promise.all([
+    resolveValue(PROJECT_REGISTRATION_TEXT_KEY, [], DEFAULT_PROJECT_REGISTRATION_TEXT, parseText, null, null),
+    resolveValue(USER_REGISTRATION_TEXT_KEY, [], DEFAULT_USER_REGISTRATION_TEXT, parseText, null, null),
+  ])
+  return { project_registration, user_registration }
+}
+
+export async function setRegistrationTexts(payload = {}, req) {
+  await Promise.all([
+    upsertSetting(req, PROJECT_REGISTRATION_TEXT_KEY, payload.project_registration ?? '', [], null),
+    upsertSetting(req, USER_REGISTRATION_TEXT_KEY, payload.user_registration ?? '', [], null),
+  ])
+  return getRegistrationTexts()
 }
 
 export async function getIssueExportLimit(projects, scope, req) {

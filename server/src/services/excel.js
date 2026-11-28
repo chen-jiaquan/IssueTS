@@ -12,6 +12,7 @@ import { pool } from '../db/pool.js'
 import { config } from '../config/index.js'
 import { HttpError, ERR } from '../utils/resp.js'
 import { createPersonnel, updatePersonnel } from './archives.js'
+import { generateBusinessCode } from './codeGenerator.js'
 
 // ---------- multer ----------
 const imageUpload = multer({
@@ -235,10 +236,13 @@ export async function importExcel(buffer, req, mapping) {
       seq += 1
       const cols = ['seq', ...Object.keys(row).filter((k) => k !== 'row' && row[k] !== '')]
       const vals = cols.map((k) => (k === 'seq' ? seq : row[k]))
+      const code = await generateBusinessCode('issue', { project: row.project, fields: row })
+      const allCols = ['code', ...cols]
+      const allVals = [code, ...vals]
       const { rows: [issue] } = await client.query(
-        `INSERT INTO issues(${cols.map((c) => (c === 'desc' ? '"desc"' : c)).join(', ')}, created_by)
-         VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}, $${cols.length + 1}) RETURNING id`,
-        [...vals, req.profile.username])
+        `INSERT INTO issues(${allCols.map((c) => (c === 'desc' ? '"desc"' : c)).join(', ')}, created_by)
+         VALUES (${allCols.map((_, i) => `$${i + 1}`).join(', ')}, $${allCols.length + 1}) RETURNING id`,
+        [...allVals, req.profile.username])
       await client.query(
         'INSERT INTO issue_logs(issue_id, issue_seq, changed_by, field_key, field_label, before_value, after_value) VALUES ($1,$2,$3,$4,$5,$6,$7)',
         [issue.id, seq, req.profile.username, '__import__', '导入', '', String(seq)])
@@ -259,15 +263,15 @@ export async function importExcel(buffer, req, mapping) {
 }
 
 // ---------- 人员档案导入/导出 ----------
-const PERSONNEL_EXPORT_KEYS = ['code', 'name', 'role', 'group', 'projects', 'color', 'enabled', 'preset']
+const PERSONNEL_EXPORT_KEYS = ['code', 'name', 'role', 'group', 'projects', 'color', 'phone', 'email', 'enabled', 'preset']
 const PERSONNEL_LABELS = {
   code: '人员编码', name: '姓名', role: '岗位', group: '所属组',
-  projects: '所属项目', color: '颜色', enabled: '启用', preset: '系统预置',
+  projects: '所属项目', color: '颜色', phone: '手机', email: '邮箱', enabled: '启用', preset: '系统预置',
 }
 const PERSONNEL_HEADER_TO_KEY = Object.fromEntries(
   Object.entries(PERSONNEL_LABELS).map(([k, v]) => [v, k]))
-const PERSONNEL_REQUIRED = ['code', 'name']
-const PERSONNEL_MAX_LEN = { code: 16, name: 64, role: 32, group: 64, color: 32 }
+const PERSONNEL_REQUIRED = ['code', 'name', 'phone', 'email']
+const PERSONNEL_MAX_LEN = { code: 16, name: 64, role: 32, group: 64, color: 32, phone: 32, email: 128 }
 
 export const personnelImportFields = () =>
   PERSONNEL_EXPORT_KEYS.map((k) => ({ key: k, label: PERSONNEL_LABELS[k] }))
@@ -287,7 +291,7 @@ export async function exportPersonnelExcel() {
     header: PERSONNEL_LABELS[k], key: k, width: ['name', 'projects', 'group'].includes(k) ? 22 : 14,
   }))
   const { rows } = await pool.query(
-    `SELECT p.code, p.name, r.name AS role, p."group", p.projects, p.color, p.enabled, p.preset
+    `SELECT p.code, p.name, r.name AS role, p."group", p.projects, p.color, p.phone, p.email, p.enabled, p.preset
      FROM personnel p LEFT JOIN roles r ON r.code = p.role ORDER BY p.code`)
   for (const row of rows) {
     ws.addRow({
@@ -409,8 +413,11 @@ export async function importPersonnelExcel(buffer, req, mapping) {
       if (value === null) errors.push({ row: row.row, field: PERSONNEL_LABELS[f], message: '请填 是/否' })
       else row._data[f] = value
     }
-    for (const f of ['code', 'name', 'group', 'color']) {
+    for (const f of ['code', 'name', 'group', 'color', 'phone', 'email']) {
       if (colMap[f]) row._data[f] = row[f] || ''
+    }
+    if (row.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email)) {
+      errors.push({ row: row.row, field: PERSONNEL_LABELS.email, message: '邮箱格式非法' })
     }
     if (errors.length === before) valid.push(row)
   })

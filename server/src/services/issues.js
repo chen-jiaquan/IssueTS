@@ -2,11 +2,12 @@
 import { pool } from '../db/pool.js'
 import { HttpError, ERR } from '../utils/resp.js'
 import { ISSUE_FIELDS } from '../schemas/issues.js'
+import { generateBusinessCode } from './codeGenerator.js'
 import { invalidatePivotCache } from './stats.js'
 
 // 字段中文名（issue_logs.field_label / 导出表头），与原型 COLS 对应
 export const FIELD_LABELS = {
-  project: '项目', stage: '阶段', type: '类型', module: '模块', desc: '需求描述',
+  code: '编码', project: '项目', stage: '阶段', type: '类型', module: '模块', desc: '需求描述',
   priority: '优先级', impact: '影响程度', reporter: '提出人', reported_at: '提出日期',
   owner: '负责人', plan_start: '预计开始', plan_end: '预计完成',
   developer: '开发人员', solution: '开发方案', track: '跟踪记录',
@@ -233,8 +234,9 @@ export async function createIssue(body, user) {
   await assertIssueArchivesEnabled(body)
   const seqRow = await pool.query('SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM issues')
   const seq = seqRow.rows[0].next
-  const cols = ISSUE_FIELDS.filter((k) => body[k] !== undefined)
-  const vals = cols.map((k) => (['track', 'custom_fields'].includes(k) ? JSON.stringify(body[k] ?? null) : body[k]))
+  const code = await generateBusinessCode('issue', { project: body.project, fields: body })
+  const cols = ['code', ...ISSUE_FIELDS.filter((k) => body[k] !== undefined)]
+  const vals = [code, ...cols.slice(1).map((k) => (['track', 'custom_fields'].includes(k) ? JSON.stringify(body[k] ?? null) : body[k]))]
   const { rows } = await pool.query(
     `INSERT INTO issues(seq, ${cols.map((c) => c === 'desc' ? '"desc"' : c).join(', ')}, created_by)
      VALUES ($1, ${cols.map((_, i) => `$${i + 2}`).join(', ')}, $${cols.length + 2})

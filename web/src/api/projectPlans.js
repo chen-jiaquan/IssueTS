@@ -7,9 +7,12 @@ export const deletePlan = (id) => http.delete(`/project-plans/${id}`)
 export const batchSavePlans = (rows) => http.post('/project-plans/batch', { rows })
 export const planLogs = (id) => http.get(`/project-plans/${id}/logs`)
 
+export const getPlanColumnSettings = (project) => http.get('/project-plans/columns', { params: { project } })
+export const savePlanColumnSettings = (project, visibleKeys) =>
+  http.put('/project-plans/columns', { project, visible_keys: visibleKeys })
+
 export const listCalendars = () => http.get('/project-plans/calendars')
-export const saveCalendar = (year, data) => http.put(`/project-plans/calendars/${year}`, data)
-export const fetchGovCalendar = (year) => http.get(`/project-plans/calendars/gov/${year}`)
+export const fetchGovCalendar = (year) => http.get(`/archives/project-plan-calendars/gov/${year}`)
 
 // 导入/导出用原生 fetch（需要原生 FormData/blob 响应）
 const authHeader = () => {

@@ -36,6 +36,26 @@ function buildWhere(scope, filters = {}, alias = 'i', profile = null) {
   }
 }
 
+// 项目计划预警过滤：可见项目 + 所选项目 + 本人负责/配合的计划。
+function buildPlanWhere(scope, filters = {}, profile = null) {
+  const clauses = []
+  const params = []
+  if (scope) {
+    params.push(scope)
+    clauses.push(`p.project = ANY($${params.length})`)
+  }
+  const projects = csvValues(filters.project)
+  if (projects.length) {
+    params.push(projects)
+    clauses.push(`p.project = ANY($${params.length})`)
+  }
+  if (isPersonScoped(profile, scope)) {
+    const idx = params.push(profile.person)
+    clauses.push(`(p.owner = $${idx} OR p.assistant1 = $${idx} OR p.assistant2 = $${idx})`)
+  }
+  return { sql: clauses.length ? clauses.join(' AND ') : 'TRUE', params }
+}
+
 // ---------- KPI ----------
 export async function summary(scope, filters = {}, profile = null) {
   const w = buildWhere(scope, filters, 'i', profile)
@@ -73,46 +93,167 @@ const ymd = (v) => (v instanceof Date
   ? `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`
   : String(v).slice(0, 10))
 
-// ---------- 预警（按 alert_rules 启用状态计算） ----------
+// ---------- 预警（按 alert_rules 的项目级配置计算，具体项目覆盖全局 ALL） ----------
 export async function alerts(scope, filters = {}, profile = null) {
-  const rules = (await pool.query('SELECT key, days, enabled FROM alert_rules')).rows
-  const on = Object.fromEntries(rules.map((r) => [r.key, r]))
+  const [{ rows: rules }, { rows: projectRows }] = await Promise.all([
+    pool.query('SELECT id, key, days, enabled, projects FROM alert_rules'),
+    pool.query('SELECT code FROM projects'),
+  ])
+  const allProjects = projectRows.map((r) => r.code)
+  // 每个项目取一条生效规则：项目级规则（含关闭）覆盖全局 ALL 规则。
+  const effectiveRules = (key) => {
+    const list = rules.filter((r) => r.key === key)
+    const allOn = list.find((r) => r.enabled && (r.projects || []).includes('ALL'))
+    const byProject = new Map()
+    if (allOn) for (const p of allProjects) byProject.set(p, allOn)
+    for (const rule of list) {
+      for (const p of (rule.projects || []).filter((x) => x !== 'ALL')) {
+        if (rule.enabled) byProject.set(p, rule)
+        else byProject.delete(p)
+      }
+    }
+    const groups = new Map()
+    for (const [project, rule] of byProject) {
+      const k = `${rule.id}:${rule.days ?? ''}`
+      if (!groups.has(k)) groups.set(k, { rule, projects: [] })
+      groups.get(k).projects.push(project)
+    }
+    return [...groups.values()]
+  }
+
   const out = []
   const w = buildWhere(scope, filters, 'i', profile)
+  const projectClause = (group) => {
+    const idx = w.params.length + 1
+    return { sql: `i.project = ANY($${idx}::text[])`, param: group.projects, dayIdx: idx + 1 }
+  }
 
-  if (on.overdue?.enabled) {
+  for (const group of effectiveRules('overdue')) {
+    const c = projectClause(group)
     const { rows } = await pool.query(
       `SELECT seq, "desc", plan_end FROM issues i
-       WHERE ${w.sql} AND i.plan_end < CURRENT_DATE AND i.status NOT IN ('已解决','关闭')
-       ORDER BY i.plan_end`, w.params)
+       WHERE ${w.sql} AND ${c.sql} AND i.plan_end < CURRENT_DATE AND i.status NOT IN ('已解决','关闭')
+       ORDER BY i.plan_end`, [...w.params, c.param])
     for (const r of rows) {
       out.push({ type: 'overdue', level: 'high',
         text: `问题 #${r.seq} 预计完成 ${ymd(r.plan_end)} 已过期且未关闭`, issueSeq: r.seq })
     }
   }
-  if (on.highPause?.enabled) {
+
+  for (const group of effectiveRules('highPause')) {
+    const c = projectClause(group)
     const { rows } = await pool.query(
       `SELECT seq, "desc", priority, status FROM issues i
-       WHERE ${w.sql} AND i.priority IN ('C','H') AND i.status IN ('未开始','暂停')
-       ORDER BY i.seq`, w.params)
+       WHERE ${w.sql} AND ${c.sql} AND i.priority IN ('C','H') AND i.status IN ('未开始','暂停')
+       ORDER BY i.seq`, [...w.params, c.param])
     for (const r of rows) {
       out.push({ type: 'highPause', level: 'mid',
         text: `问题 #${r.seq} ${r.desc}：高优先级（${r.priority}）且状态为「${r.status}」，长期未推进`, issueSeq: r.seq })
     }
   }
-  if (on.custTest?.enabled) {
-    const days = on.custTest.days || 7
-    const params = [...w.params, days]
+
+  for (const group of effectiveRules('custTest')) {
+    const c = projectClause(group)
+    const days = group.rule.days || 7
     const { rows } = await pool.query(
       `SELECT seq, "desc" FROM issues i
-       WHERE ${w.sql} AND i.customer_test = '是' AND i.status = '已解决'
+       WHERE ${w.sql} AND ${c.sql} AND i.customer_test = '是' AND i.status = '已解决'
          AND i.customer_test_done IS NULL
-         AND i.resolved_at <= CURRENT_DATE - $${params.length}::int
-       ORDER BY i.resolved_at`, params)
+         AND i.resolved_at <= CURRENT_DATE - $${c.dayIdx}::int
+       ORDER BY i.resolved_at`, [...w.params, c.param, days])
     for (const r of rows) {
       out.push({ type: 'custTest', level: 'low', text: `问题 #${r.seq} ${r.desc}：已解决但客户测试超 ${days} 天未完成`, issueSeq: r.seq })
     }
   }
+
+  for (const group of effectiveRules('unresolvedHigh')) {
+    const c = projectClause(group)
+    const days = group.rule.days || 14
+    const { rows } = await pool.query(
+      `SELECT seq, "desc", priority FROM issues i
+       WHERE ${w.sql} AND ${c.sql} AND i.priority IN ('C','H') AND i.status NOT IN ('已解决','关闭')
+         AND i.reported_at <= CURRENT_DATE - $${c.dayIdx}::int
+       ORDER BY i.reported_at`, [...w.params, c.param, days])
+    for (const r of rows) {
+      out.push({ type: 'unresolvedHigh', level: 'high',
+        text: `问题 #${r.seq} ${r.desc}：高优先级（${r.priority}）已登记超 ${days} 天仍未解决`, issueSeq: r.seq })
+    }
+  }
+
+  for (const group of effectiveRules('noOwner')) {
+    const c = projectClause(group)
+    const days = group.rule.days || 7
+    const { rows } = await pool.query(
+      `SELECT seq, "desc" FROM issues i
+       WHERE ${w.sql} AND ${c.sql} AND (i.owner IS NULL OR btrim(i.owner) = '')
+         AND i.reported_at <= CURRENT_DATE - $${c.dayIdx}::int
+       ORDER BY i.reported_at`, [...w.params, c.param, days])
+    for (const r of rows) {
+      out.push({ type: 'noOwner', level: 'mid',
+        text: `问题 #${r.seq} ${r.desc}：已登记超 ${days} 天仍未指定负责人`, issueSeq: r.seq })
+    }
+  }
+
+  // 项目计划预警：与问题规则共用项目级覆盖逻辑，按 key 前缀区分单据类型。
+  const pw = buildPlanWhere(scope, filters, profile)
+  const planClause = (group) => {
+    const idx = pw.params.length + 1
+    return { sql: `p.project = ANY($${idx}::text[])`, param: group.projects, dayIdx: idx + 1 }
+  }
+  for (const group of effectiveRules('planOverdue')) {
+    const c = planClause(group)
+    const { rows } = await pool.query(
+      `SELECT id, title, end_date FROM project_plans p
+       WHERE ${pw.sql} AND ${c.sql} AND p.end_date < CURRENT_DATE AND p.actual_end_date IS NULL
+       ORDER BY p.end_date`, [...pw.params, c.param])
+    for (const r of rows) {
+      out.push({ type: 'planOverdue', module: 'plan', level: 'high',
+        text: `计划「${r.title}」预计完成 ${ymd(r.end_date)} 已过期且未完成`, planId: r.id })
+    }
+  }
+
+  for (const group of effectiveRules('planNoOwner')) {
+    const c = planClause(group)
+    const days = group.rule.days || 7
+    const { rows } = await pool.query(
+      `SELECT id, title FROM project_plans p
+       WHERE ${pw.sql} AND ${c.sql} AND (p.owner IS NULL OR btrim(p.owner) = '')
+         AND COALESCE(p.start_date, p.created_at::date) <= CURRENT_DATE - $${c.dayIdx}::int
+       ORDER BY p.created_at`, [...pw.params, c.param, days])
+    for (const r of rows) {
+      out.push({ type: 'planNoOwner', module: 'plan', level: 'mid',
+        text: `计划「${r.title}」已超过 ${days} 天仍未指定负责人`, planId: r.id })
+    }
+  }
+
+  for (const group of effectiveRules('planNotStarted')) {
+    const c = planClause(group)
+    const { rows } = await pool.query(
+      `SELECT id, title, start_date FROM project_plans p
+       WHERE ${pw.sql} AND ${c.sql} AND p.start_date <= CURRENT_DATE
+         AND p.actual_start_date IS NULL AND p.status = '未开始'
+       ORDER BY p.start_date`, [...pw.params, c.param])
+    for (const r of rows) {
+      out.push({ type: 'planNotStarted', module: 'plan', level: 'mid',
+        text: `计划「${r.title}」计划开始 ${ymd(r.start_date)} 但仍未开始`, planId: r.id })
+    }
+  }
+
+  for (const group of effectiveRules('planStalled')) {
+    const c = planClause(group)
+    const days = group.rule.days || 7
+    const { rows } = await pool.query(
+      `SELECT id, title, completion_rate FROM project_plans p
+       WHERE ${pw.sql} AND ${c.sql} AND p.actual_start_date IS NOT NULL AND p.actual_end_date IS NULL
+         AND p.actual_start_date <= CURRENT_DATE - $${c.dayIdx}::int
+         AND COALESCE(p.completion_rate, 0) < 50
+       ORDER BY p.actual_start_date`, [...pw.params, c.param, days])
+    for (const r of rows) {
+      out.push({ type: 'planStalled', module: 'plan', level: 'low',
+        text: `计划「${r.title}」已开始超 ${days} 天，完成率仅 ${Number(r.completion_rate || 0)}%`, planId: r.id })
+    }
+  }
+
   return out
 }
 
@@ -224,12 +365,15 @@ export async function listAggregatedTodos(scope, filters = {}, profile = null) {
   const owner = filters.owner || null
   const type = filters.type || null
   const project = filters.project || null
+  const projectCodes = project
+    ? [...new Set(String(project).split(',').map((s) => s.trim()).filter(Boolean))]
+    : []
   // 项目经理/ALL 角色看项目内全部人员；其他人员只看与自己相关的记录
   const person = isPersonScoped(profile, scope) ? profile.person : null
-  const codes = project ? [project]
+  const codes = projectCodes.length ? projectCodes
     : (scope || (await pool.query('SELECT code FROM projects')).rows.map((r) => r.code))
   const rules = await getTodoRulesMap(codes)
-  const params = [scope, owner, type, project, person,
+  const params = [scope, owner, type, projectCodes, person,
     JSON.stringify(rules.days), JSON.stringify(rules.statuses)]
   const { rows } = await pool.query(`
     WITH agg AS (
@@ -244,7 +388,7 @@ export async function listAggregatedTodos(scope, filters = {}, profile = null) {
       ) cfg
       WHERE ($1::text[] IS NULL OR i.project = ANY($1::text[]))
         AND ($2::text IS NULL OR i.owner = $2)
-        AND ($4::text IS NULL OR i.project = $4)
+        AND (cardinality($4::text[]) = 0 OR i.project = ANY($4::text[]))
         AND ($5::text IS NULL OR i.owner = $5 OR i.developer = $5 OR i.reporter = $5)
         AND i.plan_end IS NOT NULL AND i.plan_end <= CURRENT_DATE + cfg.days
         AND i.status = ANY (SELECT jsonb_array_elements_text(cfg.statuses))
@@ -261,7 +405,7 @@ export async function listAggregatedTodos(scope, filters = {}, profile = null) {
       ) cfg
       WHERE ($1::text[] IS NULL OR p.project = ANY($1::text[]))
         AND ($2::text IS NULL OR p.owner = $2)
-        AND ($4::text IS NULL OR p.project = $4)
+        AND (cardinality($4::text[]) = 0 OR p.project = ANY($4::text[]))
         AND ($5::text IS NULL OR p.owner = $5)
         AND p.end_date IS NOT NULL AND p.end_date <= CURRENT_DATE + cfg.days
         AND COALESCE(p.status, '未开始') = ANY (SELECT jsonb_array_elements_text(cfg.statuses))
@@ -279,7 +423,7 @@ export async function listAggregatedTodos(scope, filters = {}, profile = null) {
       ) cfg
       WHERE ($1::text[] IS NULL OR cardinality(t.projects) = 0 OR t.projects && $1::text[])
         AND ($2::text IS NULL OR t.owner = $2)
-        AND ($4::text IS NULL OR cardinality(t.projects) = 0 OR $4 = ANY(t.projects))
+        AND (cardinality($4::text[]) = 0 OR cardinality(t.projects) = 0 OR t.projects && $4::text[])
         AND ($5::text IS NULL OR t.owner = $5 OR t.owner IS NULL)
         AND (
           (

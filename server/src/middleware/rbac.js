@@ -1,4 +1,4 @@
-// RBAC：权限位校验（数据模型 20 项权限位，见 docs/数据模型.md）
+// RBAC：权限位校验（当前 51 项权限位，见 seed.js 与 permissions 表）
 import { fail, ERR } from '../utils/resp.js'
 import { isSystemAdminRole } from './scope.js'
 

@@ -15,7 +15,7 @@ router.use(authRequired, loadProfile)
 router.get('/pivot', hasPerm('ISSUE_VIEW'), pivotRules, validate, attachScope,
   asyncHandler(async (req, res) => ok(res, await pivot(req.query, req.scope))))
 
-router.get('/load-matrix', hasPerm('ISSUE_VIEW'), loadMatrixRules, validate, attachScope,
+router.get('/load-matrix', hasPerm('LOAD_MATRIX_VIEW'), loadMatrixRules, validate, attachScope,
   asyncHandler(async (req, res) => ok(res, await loadMatrix(req.query, req.scope))))
 
 router.post('/export', hasPerm('DATA_EXPORT'), exportPivotBody, validate, attachScope,

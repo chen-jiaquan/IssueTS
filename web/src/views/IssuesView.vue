@@ -69,6 +69,7 @@ const FILTER_KEYS = [
 ]
 const blankFilters = () => Object.fromEntries(FILTER_KEYS.map((k) => [k, []]))
 const query = reactive({ page: 1, pageSize: 50, q: '', ...blankFilters() })
+query.project = [...auth.defaultProjects]
 // 下钻提示（值已并入 query，extra 仅用于展示提示条）
 const extra = reactive({ developer: '', module: '', type: '', overdue: '', drill: '', person: '' })
 const selected = ref([])
@@ -947,6 +948,7 @@ onMounted(async () => {
       @cell-click="onCellClick" @cell-dblclick="onCellDblclick">
       <el-table-column type="selection" width="40" :fixed="leftFixed" />
       <el-table-column prop="seq" label="序号" width="60" :fixed="leftFixed" />
+      <el-table-column prop="code" label="编码" width="160" :fixed="leftFixed" />
       <template v-for="(c, i) in columns" :key="c.key">
         <!-- 项目列：无筛选漏斗（过滤在工具栏），锁定行列时左侧固定 -->
         <el-table-column v-if="c.key === 'project'" :prop="c.key" :label="fieldLabel(c.key)"
@@ -1016,7 +1018,7 @@ onMounted(async () => {
           <span v-else class="tip">—</span>
         </template>
       </el-table-column>
-      <el-table-column label="修改日志" width="90">
+      <el-table-column v-if="auth.has('ISSUE_LOG')" label="修改日志" width="90">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click="openLogs(row)">日志{{ row.logs_count }}</el-button>
         </template>

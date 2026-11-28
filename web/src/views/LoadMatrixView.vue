@@ -1,24 +1,18 @@
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import BackHome from '@/components/BackHome.vue'
 import http from '@/api/http'
+import { useAuthStore } from '@/store/auth'
 import { getLoadMatrix } from '@/api/stats'
-const pad = (n) => String(n).padStart(2, '0')
-const monthStart = (offset = 0) => {
-  const d = new Date()
-  const m = d.getMonth() + offset
-  return `${d.getFullYear() + Math.floor(m / 12)}-${pad((m % 12) + 1)}-01`
-}
-const monthEnd = (offset = 0) => {
-  const d = new Date()
-  const m = d.getMonth() + offset
-  const y = d.getFullYear() + Math.floor(m / 12)
-  const mm = (m % 12) + 1
-  return `${y}-${pad(mm)}-${pad(new Date(y, mm, 0).getDate())}`
-}
-const q = reactive({ from: monthStart(0), to: monthEnd(4), granularity: 'month', project: '' })
-const range = ref([q.from, q.to])
+import { listPlans } from '@/api/projectPlans'
+const route = useRoute()
+const auth = useAuthStore()
+const todayStr = () => new Date().toLocaleDateString('sv-SE')
+const q = reactive({ from: '', to: '', granularity: 'month', projects: [...auth.defaultProjects] })
+const parseProjectCodes = (v) => [...new Set(String(v || '').split(',').map((s) => s.trim()).filter(Boolean))]
+const projectParam = () => q.projects.join(',')
 const data = ref(null)
 const loading = ref(false)
 const projectOptions = ref([])
@@ -38,15 +32,24 @@ function cellText(cell) {
   return `${cell.hours}h · ${cell.rate}%`
 }
 
+async function applyDefaultRange() {
+  try {
+    const plans = await listPlans(projectParam() ? { project: projectParam() } : {})
+    const starts = plans.map((p) => p.start_date).filter(Boolean).sort()
+    const ends = plans.map((p) => p.end_date).filter(Boolean).sort()
+    q.from = starts[0] || todayStr()
+    q.to = ends.at(-1) || todayStr()
+  } catch { /* 读取计划失败时保留当前周期 */ }
+}
+
 async function load() {
-  if (!Array.isArray(range.value) || range.value.length !== 2) {
-    return ElMessage.warning('请选择统计周期')
-  }
-  q.from = range.value[0]
-  q.to = range.value[1]
+  if (!q.from || !q.to) return ElMessage.warning('请选择统计周期')
+  if (q.from > q.to) return ElMessage.warning('开始日期不能晚于结束日期')
   loading.value = true
   try {
-    data.value = await getLoadMatrix({ ...q })
+    data.value = await getLoadMatrix({
+      from: q.from, to: q.to, granularity: q.granularity, project: projectParam(),
+    })
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
@@ -54,12 +57,26 @@ async function load() {
   }
 }
 
+async function onProjectChange() {
+  await applyDefaultRange()
+  await load()
+}
+
 onMounted(async () => {
   try {
     const cfg = await http.get('/config/fields', { params: { scope: 1 } })
     projectOptions.value = (cfg.projects || []).map((p) => ({ code: p.code, name: p.name || p.code }))
   } catch { /* 项目下拉失败不影响查询 */ }
-  load()
+  const fromRoute = parseProjectCodes(route.query.project)
+  q.projects = fromRoute.length ? fromRoute : [...auth.defaultProjects]
+  await applyDefaultRange()
+  await load()
+})
+watch(() => route.query.project, async (value) => {
+  const next = parseProjectCodes(value)
+  if (next.join(',') === q.projects.join(',')) return
+  q.projects = next
+  await onProjectChange()
 })
 </script>
 
@@ -68,21 +85,23 @@ onMounted(async () => {
     <div class="topbar">
       <BackHome />
       <span class="brand">人员负载矩阵</span>
+      <el-select v-model="q.projects" multiple collapse-tags collapse-tags-tooltip clearable
+        placeholder="全部项目" style="width: 240px" @change="onProjectChange">
+        <el-option v-for="p in projectOptions" :key="p.code" :value="p.code" :label="p.name" />
+      </el-select>
       <span class="ops-label">周期</span>
-      <el-date-picker v-model="range" type="daterange" value-format="YYYY-MM-DD"
-        start-placeholder="开始日期" end-placeholder="结束日期" style="width: 250px" />
+      <el-date-picker v-model="q.from" type="date" value-format="YYYY-MM-DD"
+        placeholder="开始日期" style="width: 140px" @change="load" />
+      <span class="ops-label">至</span>
+      <el-date-picker v-model="q.to" type="date" value-format="YYYY-MM-DD"
+        placeholder="结束日期" style="width: 140px" @change="load" />
       <span class="ops-label">粒度</span>
       <el-radio-group v-model="q.granularity" @change="load">
         <el-radio-button value="day">日</el-radio-button>
         <el-radio-button value="week">周</el-radio-button>
         <el-radio-button value="month">月</el-radio-button>
       </el-radio-group>
-      <el-select v-model="q.project" clearable placeholder="全部项目" style="width: 180px" @change="load">
-        <el-option v-for="p in projectOptions" :key="p.code" :value="p.code" :label="p.name" />
-      </el-select>
-      <div class="ops">
-        <el-button type="primary" size="small" @click="load">查询</el-button>
-      </div>
+      <el-button type="primary" size="small" @click="load">查询</el-button>
     </div>
 
     <el-card shadow="never">
@@ -137,7 +156,6 @@ onMounted(async () => {
 .load-page { padding: 12px; }
 .topbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .brand { font-size: 18px; font-weight: 700; }
-.ops { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; align-items: center; }
 .ops-label { font-size: 12px; color: var(--el-text-color-secondary); }
 .hd { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .hint { font-size: 12px; color: var(--el-text-color-secondary); }

@@ -19,6 +19,7 @@ public/
 pgdata/
 runtime/
 uploads/
+backups/
 logs/
 *.log
 npm-debug.log*

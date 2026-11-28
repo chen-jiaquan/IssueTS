@@ -1,0 +1,11 @@
+-- 问题跟踪按钮权限项文案与页面按钮保持一致。
+UPDATE permissions
+SET name = CASE code
+  WHEN 'ISSUE_CREATE' THEN '登记问题'
+  WHEN 'ISSUE_EDIT' THEN '编辑'
+  WHEN 'ISSUE_DELETE' THEN '删除/批量删除'
+  WHEN 'ISSUE_BATCH' THEN '批量修改'
+  WHEN 'ISSUE_LOG' THEN '修改日志'
+  WHEN 'DATA_EXPORT' THEN '导出 Excel'
+END
+WHERE code IN ('ISSUE_CREATE', 'ISSUE_EDIT', 'ISSUE_DELETE', 'ISSUE_BATCH', 'ISSUE_LOG', 'DATA_EXPORT');

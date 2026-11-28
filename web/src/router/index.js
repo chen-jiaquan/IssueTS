@@ -16,7 +16,7 @@ const routes = [
   },
   {
     path: '/plan', name: 'plan', component: () => import('@/views/PlanView.vue'),
-    meta: { perms: ['ISSUE_VIEW'] },
+    meta: { perms: ['PLAN_VIEW'] },
   },
   {
     path: '/issues', name: 'issues', component: () => import('@/views/IssuesView.vue'),
@@ -28,7 +28,7 @@ const routes = [
   },
   {
     path: '/load-matrix', name: 'load-matrix', component: () => import('@/views/LoadMatrixView.vue'),
-    meta: { perms: ['ISSUE_VIEW'] },
+    meta: { perms: ['LOAD_MATRIX_VIEW'] },
   },
   {
     path: '/security', name: 'security', component: () => import('@/views/SecurityView.vue'),

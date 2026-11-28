@@ -1,7 +1,7 @@
 <script setup>
 // 项目计划：Excel 式清单（批量新增 / 行内编辑 / 双击卡片编辑）+ 甘特条 + 工作日历
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Warning, WarningFilled } from '@element-plus/icons-vue'
 import BackHome from '@/components/BackHome.vue'
@@ -11,26 +11,34 @@ import http from '@/api/http'
 import {
   listPlans, deletePlan, batchSavePlans, planLogs,
   importPlans, planImportFields as fetchPlanImportFields, readPlanImportHeaders, exportPlans,
-  listCalendars, saveCalendar, fetchGovCalendar,
+  listCalendars,
+  getPlanColumnSettings, savePlanColumnSettings,
 } from '@/api/projectPlans'
-import { calendarData } from '@/utils/statutoryHolidays'
+import {
+  buildCalendarMaps, calendarFor, calendarDateKey, hoursPerDayFor, calcCalendarMetrics,
+} from '@/utils/workCalendar'
 
 const auth = useAuthStore()
 const route = useRoute()
-const filter = reactive({ project: '' })
+const router = useRouter()
+const filter = reactive({ projects: [], project: '' })
+// filter.projects 为多选过滤条件；filter.project 保留首选项目，供新增行等单项目语义使用。
+watch(() => filter.projects, (codes) => { filter.project = codes[0] || '' })
 const projectMeta = ref([])
 const statusOptions = ref([])
 const personnelMeta = ref([])
 const personKeys = ['owner', 'assistant1', 'assistant2']
 const multiPersonKeys = ['assistant1', 'assistant2']
-const personOptions = computed(() => [...new Set((personnelMeta.value || []).map((p) => p.name).filter(Boolean))])
+const personOptionsFor = (project) => [...new Set((personnelMeta.value || [])
+  .filter((p) => !project || (p.projects || []).includes('ALL') || (p.projects || []).includes(project))
+  .map((p) => p.name).filter(Boolean))]
 const personList = (v) => [...new Set(
   (Array.isArray(v) ? v : String(v || '').split(/[,，、]/)).map((s) => String(s || '').trim()).filter(Boolean),
 )]
 const personJoin = (v) => personList(v).join(',')
 const personLabel = (v) => personList(v).join('、') || '—'
-function personOptionsWith(value) {
-  return [...new Set([...personList(value), ...personOptions.value])]
+function personOptionsWith(value, project) {
+  return [...new Set([...personList(value), ...personOptionsFor(project)])]
 }
 const plans = ref([])
 const rows = ref([])
@@ -72,12 +80,12 @@ const COL_DEFS = [
   { key: 'project_name', label: '项目名称', width: 130, field: 'project_name' },
   { key: 'wbs', label: 'WBS', width: 86, field: 'wbs', sortable: true },
   { key: 'category', label: '分类', width: 132, field: 'category' },
+  { key: 'is_leaf', label: '是否末级任务', width: 120, field: 'is_leaf' },
   { key: 'parent_id', label: '上级任务', width: 170, field: 'parent_id' },
   { key: 'title', label: '任务名称', minWidth: 250, field: 'title' },
   { key: 'owner', label: '负责人', width: 116, field: 'owner' },
   { key: 'assistant1', label: '配合人1', width: 116, field: 'assistant1' },
   { key: 'assistant2', label: '配合人2', width: 116, field: 'assistant2' },
-  { key: 'duration', label: '工期', width: 116, field: 'duration' },
   { key: 'start_date', label: '开始时间', width: 130, field: 'start_date' },
   { key: 'end_date', label: '完成时间', width: 130, field: 'end_date' },
   { key: 'predecessor', label: '前置任务', width: 180, field: 'predecessor' },
@@ -98,7 +106,7 @@ const COL_DEFS = [
   { key: 'planned_amount', label: '计划金额', width: 120, field: 'planned_amount' },
   { key: 'actual_amount', label: '实际金额', width: 120, field: 'actual_amount' },
 ]
-const HIDDEN_COLUMNS = ['project', 'hours', 'man_days', 'day_rate', 'planned_amount', 'actual_amount']
+const HIDDEN_COLUMNS = ['project', 'hours', 'day_rate', 'planned_amount', 'actual_amount']
 const allColumnDefs = () => [
   ...COL_DEFS.filter((c) => c.key !== 'logs'),
   ...planCustomFields.value.map((f) => ({
@@ -155,6 +163,29 @@ const shownColumnKeys = computed({
   get: () => columns.value.filter((c) => c.visible).map((c) => c.key),
   set: (keys) => columns.value.forEach((c) => { c.visible = keys.includes(c.key) }),
 })
+const columnSettingSaving = ref(false)
+const columnSettingsProject = computed(() => filter.projects.length === 1 ? filter.projects[0] : '__ALL__')
+function applyColumnVisibility(keys) {
+  const visible = new Set(keys || [])
+  columns.value.forEach((c) => { c.visible = visible.has(c.key) })
+}
+async function loadColumnSettings() {
+  try {
+    const settings = await getPlanColumnSettings(columnSettingsProject.value)
+    if (settings) applyColumnVisibility(settings.visible_keys)
+  } catch { /* 读取失败时保留当前列设置 */ }
+}
+async function saveColumnSettingsNow() {
+  columnSettingSaving.value = true
+  try {
+    await savePlanColumnSettings(columnSettingsProject.value, shownColumnKeys.value)
+    ElMessage.success('列设置已保存，下次打开该项目自动生效')
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    columnSettingSaving.value = false
+  }
+}
 const dragColKey = ref('')
 function projectName(code) {
   const meta = projectMeta.value.find((p) => p.code === code)
@@ -165,10 +196,10 @@ function fieldValue(row, key) {
     case 'project_name': return projectName(row.project)
     case 'title': return shortTaskTitle(row.title)
     case 'parent_id': return parentLabel(row)
+    case 'is_leaf': return row.has_children ? '否' : '是'
     case 'predecessor': return predecessorLabel(row)
     case 'status': return statusLabel(row.status)
     case 'track': return lastTrack(row)?.date || ''
-    case 'duration': return `${row.duration || 0} 个工作日`
     case 'logs': return `日志${row.logs_count || 0}`
     default: {
       const custom = row.custom_fields
@@ -240,6 +271,13 @@ function applyTitleFilter() {
   else delete activeFilters.title
 }
 function noopFilter() { return true }
+function applyQueryFilters(q) {
+  for (const key of ['status', 'category']) {
+    const v = String(q[key] || '').trim()
+    if (v) activeFilters[key] = [v]
+    else delete activeFilters[key]
+  }
+}
 function onFilterChange(filters) {
   for (const key of Object.keys(activeFilters)) if (key !== 'title') delete activeFilters[key]
   const columnsById = new Map()
@@ -356,6 +394,18 @@ function bindColumnDrag() {
 }
 watch(columns, bindColumnDrag, { deep: true })
 const editingCell = ref('')
+// 系统计算字段与由 V55 固定为只读的字段，默认灰显且不可编辑。
+const READONLY_PLAN_FIELDS = new Set([
+  'project_name', 'wbs', 'is_leaf', 'hours', 'man_days', 'actual_hours',
+  'completion_rate', 'planned_amount', 'actual_amount', 'status', 'track', 'logs',
+])
+const canEditPlanField = (field) => !READONLY_PLAN_FIELDS.has(field) && auth.canEditField('plan', field)
+const cellEditable = (row, field) => canEditPlanField(field) && !row.has_children
+const planCellClass = (row, field) => (cellEditable(row, field) ? '' : 'cell-readonly')
+const tableCellClass = ({ row, column }) => {
+  const key = columns.value.find((c) => c.field === column.property)?.key || column.property
+  return planCellClass(row, key)
+}
 const titleDrafts = reactive({})
 const dialog = ref(false)
 const editing = ref(null)
@@ -371,13 +421,7 @@ const logDialog = ref(false)
 const logList = ref([])
 const logTitle = ref('')
 const calendars = ref([])
-const calendarDialog = ref(false)
-const calendarYear = ref(new Date().getFullYear())
-const calendarMonths = Array.from({ length: 12 }, (_, i) => i + 1)
-const calendarDirty = ref(false)
-const calendarForm = reactive({ holidays: [], workdays: [], hours_per_day: 8 })
-const govNames = ref({})
-const weekNames = ['一', '二', '三', '四', '五', '六', '日']
+const calendarMaps = computed(() => buildCalendarMaps(calendars.value))
 
 // ---------- Excel 导入/导出 ----------
 const exportBusy = ref(false)
@@ -390,11 +434,11 @@ const planImportMapping = reactive({})
 const planImportResult = ref(null)
 
 const projectOptions = computed(() => projectMeta.value.map((p) => ({ value: p.code, label: p.name || p.code })))
-const categoryOptions = computed(() => {
-  const set = new Set(['需求', '设计', '开发', '测试', '交付', '管理'])
-  rows.value.forEach((r) => { if (r.category) set.add(r.category) })
-  return [...set]
-})
+const parseProjectCodes = (v) => [...new Set(String(v || '').split(',').map((s) => s.trim()).filter(Boolean))]
+function defaultProjectCode() {
+  const codes = new Set(projectMeta.value.map((p) => p.code))
+  return auth.defaultProject && codes.has(auth.defaultProject) ? auth.defaultProject : ''
+}
 const statusLabel = (v) => statusOptions.value.find((o) => o.value === v)?.label || v || '—'
 const statusTagStyle = (v) => {
   const color = statusOptions.value.find((o) => o.value === v)?.color
@@ -484,19 +528,12 @@ const emptyDraftCount = computed(() => rows.value.filter(isEmptyDraft).length)
 const rolledUp = computed(() => !!editing.value?.has_children)
 const autoCalc = computed(() => !!(form.start_date && form.end_date))
 const leafPlans = computed(() => plans.value.filter((p) => !p.has_children))
-const hoursPerDayFor = (row) => {
-  const date = String(row?.actual_start_date || todayStr())
-  const cal = calendars.value.find((c) => Number(c.year) === Number(date.slice(0, 4)))
-  return Number(cal?.hours_per_day || 8)
-}
 // 汇总卡片一律取末级任务累加，避免依赖中间汇总行或漏掉无上级的末级行
 const totalHours = computed(() => leafPlans.value.reduce((sum, p) => sum + Number(p.hours || 0), 0))
 const totalManDays = computed(() => leafPlans.value.reduce((sum, p) => sum + Number(p.man_days || 0), 0))
-const totalActualHours = computed(() => leafPlans.value.reduce((sum, p) => sum + Number(p.actual_hours || 0), 0))
-const totalActualManDays = computed(() => Math.round(leafPlans.value.reduce((sum, p) => {
-  const hpd = hoursPerDayFor(p)
-  return sum + (hpd > 0 ? Number(p.actual_hours || 0) / hpd : 0)
-}, 0) * 100) / 100)
+const totalActualHours = computed(() => leafPlans.value.reduce(
+  (sum, p) => sum + actualHoursOf(p) + adjustedHoursOf(p), 0))
+const totalActualManDays = computed(() => Math.round((totalActualHours.value / 8) * 100) / 100)
 const editingRowId = computed(() => (editingCell.value ? editingCell.value.split(':')[0] : ''))
 const rowClass = ({ row }) => {
   const classes = []
@@ -578,43 +615,23 @@ function updateGridHeight() {
   if (planGrid.value) leftPaneWidth.value = clampLeftWidth(leftPaneWidth.value)
 }
 
-// 与后端 workCalendar 使用同一规则：周末休息，节假日优先，调休工作日覆盖周末。
-function calcMetrics(start, end) {
-  if (!start || !end || end < start) return { hours: 0, manDays: 0 }
-  const byYear = new Map(calendars.value.map((c) => [Number(c.year), c]))
-  const toDate = (s) => {
-    const [y, m, d] = s.split('-').map(Number)
-    return new Date(Date.UTC(y, m - 1, d))
-  }
-  const iso = (d) => d.toISOString().slice(0, 10)
-  let cur = toDate(start)
-  const last = toDate(end)
-  let manDays = 0
-  let hours = 0
-  while (cur <= last) {
-    const key = iso(cur)
-    const cal = byYear.get(Number(key.slice(0, 4))) || { holidays: [], workdays: [], hours_per_day: 8 }
-    const holiday = (cal.holidays || []).includes(key)
-    const makeup = (cal.workdays || []).includes(key)
-    const day = cur.getUTCDay()
-    if (!holiday && (makeup || (day !== 0 && day !== 6))) {
-      manDays += 1
-      hours += Number(cal.hours_per_day || 8)
-    }
-    cur = new Date(cur.getTime() + 86400000)
-  }
-  return { hours: Math.round(hours * 100) / 100, manDays }
+// 与后端口径一致：按任务所属项目解析日历，未配置时回退全局日历。
+function calcMetrics(start, end, project = '') {
+  return calcCalendarMetrics(start, end, calendarMaps.value, project)
 }
-const workDays = (start, end) => calcMetrics(start, end).manDays
 function applyCalc() {
-  if (!autoCalc.value) return
-  const m = calcMetrics(form.start_date, form.end_date)
+  if (!autoCalc.value) {
+    form.man_days = 0
+    form.planned_amount = plannedAmountOf(form)
+    return
+  }
+  const m = calcMetrics(form.start_date, form.end_date, form.project)
   form.hours = m.hours
   form.man_days = m.manDays
   form.planned_amount = plannedAmountOf(form)
   form.actual_amount = actualAmountOf(form)
 }
-watch(() => [form.start_date, form.end_date], applyCalc)
+watch(() => [form.start_date, form.end_date, form.project], applyCalc)
 watch(() => form.parent_id, (val) => { form.parentReady = !!val })
 
 function todayStr() {
@@ -623,17 +640,17 @@ function todayStr() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 // 实际工时：实际开始 ~（实际完成或今天），按工作日历逐日累计
-function calcActualHours(start, end) {
+function calcActualHours(start, end, project = '') {
   if (!start) return 0
   const last = end || todayStr()
-  return last < start ? 0 : calcMetrics(start, last).hours
+  return last < start ? 0 : calcMetrics(start, last, project).hours
 }
 const childRows = (id) => rows.value.filter((r) => r.parent_id === id)
 function actualHoursOf(row, seen = new Set()) {
   if (!row || seen.has(row.id)) return 0
   seen.add(row.id)
   if (row.has_children) return childRows(row.id).reduce((sum, k) => sum + actualHoursOf(k, seen), 0)
-  return calcActualHours(row.actual_start_date, row.actual_end_date)
+  return calcActualHours(row.actual_start_date, row.actual_end_date, row.project)
 }
 function adjustedHoursOf(row, seen = new Set()) {
   if (!row || seen.has(row.id)) return 0
@@ -654,8 +671,7 @@ const roundMoney = (v) => Math.round((Number(v || 0) + Number.EPSILON) * 100) / 
 const plannedAmountOf = (row) => roundMoney(Number(row?.day_rate || 0) * Number(row?.man_days || 0))
 function actualAmountOf(row) {
   const date = String(row?.actual_start_date || todayStr())
-  const cal = calendars.value.find((c) => Number(c.year) === Number(date.slice(0, 4)))
-  const hoursPerDay = Number(cal?.hours_per_day || 8)
+  const hoursPerDay = hoursPerDayFor(date, calendarMaps.value, row?.project)
   const hours = roundMoney(actualHoursOf(row) + adjustedHoursOf(row))
   const manDays = hoursPerDay > 0 ? hours / hoursPerDay : 0
   return roundMoney(Number(row?.day_rate || 0) * manDays)
@@ -664,6 +680,38 @@ const fmtMoney = (v) => Number(v || 0).toLocaleString('zh-CN', {
   minimumFractionDigits: 2, maximumFractionDigits: 2,
 })
 const fmtPct = (v) => `${Math.round(Number(v || 0) * 10) / 10}%`
+
+// 表格合计行：按当前筛选后的末级任务汇总数值/金额列，不受层级折叠影响
+const SUMMARY_FIELDS = new Set([
+  'hours', 'man_days', 'actual_hours', 'adjusted_hours', 'planned_amount', 'actual_amount',
+])
+const summaryLeafRows = computed(() => rows.value.filter((r) => !r.has_children && rowMatchesFilters(r)))
+function summaryValueOf(key, row) {
+  switch (key) {
+    case 'hours': return Number(row.hours || 0)
+    case 'man_days': return Number(row.man_days || 0)
+    case 'actual_hours': return actualHoursOf(row)
+    case 'adjusted_hours': return Number(row.adjusted_hours || 0)
+    case 'planned_amount': return plannedAmountOf(row)
+    case 'actual_amount': return actualAmountOf(row)
+    default: return 0
+  }
+}
+function summaryMethod({ columns }) {
+  const leaves = summaryLeafRows.value
+  let firstData = true
+  return columns.map((col) => {
+    const key = col.property
+    if (!key) return ''
+    if (firstData) {
+      firstData = false
+      return '合计'
+    }
+    if (!SUMMARY_FIELDS.has(key)) return ''
+    const total = leaves.reduce((sum, row) => sum + summaryValueOf(key, row), 0)
+    return ['planned_amount', 'actual_amount'].includes(key) ? fmtMoney(total) : fmtHours(total)
+  })
+}
 const warnLevelOf = (ratio) => (ratio > 100 + 1e-9 ? 'danger' : (ratio >= 80 ? 'warning' : ''))
 const amountRatioOf = (row) => {
   const planned = plannedAmountOf(row)
@@ -711,7 +759,11 @@ function buildTree(source) {
     row.wbs = generated
     row._seqStale = String(row.seq_no || '') !== generated
     row.seq_no = generated
-    row.duration = workDays(row.start_date, row.end_date)
+    row.has_children = (byParent.get(row.id) || []).some((k) => k.project === row.project)
+    const metrics = calcMetrics(row.start_date, row.end_date, row.project)
+    row.man_days = metrics.manDays
+    if (row.start_date && row.end_date) row.hours = metrics.hours
+    row.planned_amount = plannedAmountOf(row)
     out.push(row)
     walk(row.id, depth + 1, generated, row.project)
   }
@@ -744,7 +796,6 @@ function buildTree(source) {
     row.end_date = dates.at(-1) || ''
     row.actual_start_date = actualStarts[0] || ''
     row.actual_end_date = actualEnds.length === kids.length ? actualEnds.at(-1) : ''
-    row.duration = workDays(row.start_date, row.end_date)
     row.hours = kids.reduce((sum, k) => sum + Number(k.hours || 0), 0)
     row.man_days = kids.reduce((sum, k) => sum + Number(k.man_days || 0), 0)
     row.planned_amount = roundMoney(kids.reduce((sum, k) => sum + plannedAmountOf(k), 0))
@@ -866,147 +917,33 @@ function ganttRange(start, end) {
 function ganttBar(row) {
   const range = ganttRange(row.start_date, row.end_date)
   if (!range) return null
-  return { ...range, days: row.duration || 0, progress: completionOf(row).rate }
+  return { ...range, days: calcMetrics(row.start_date, row.end_date, row.project).manDays, progress: completionOf(row).rate }
 }
 function ganttActualBar(row) { return ganttRange(row.actual_start_date, row.actual_end_date) }
 
 async function loadCalendars() {
   try { calendars.value = await listCalendars() } catch (e) { ElMessage.error(e.message) }
 }
-const calendarYears = computed(() => calendars.value.map((c) => Number(c.year)).sort((a, b) => a - b))
-const pad2 = (n) => String(n).padStart(2, '0')
-const dateKey = (y, m, d) => `${y}-${pad2(m)}-${pad2(d)}`
-function monthCells(m) {
-  const y = Number(calendarYear.value)
-  const lead = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7
-  const total = new Date(Date.UTC(y, m, 0)).getUTCDate()
-  const cells = Array.from({ length: lead }, () => null)
-  for (let d = 1; d <= total; d += 1) cells.push({ day: d, key: dateKey(y, m, d) })
-  while (cells.length % 7) cells.push(null)
-  return cells
-}
-const festivalNames = computed(() => ({ ...calendarData(calendarYear.value).names, ...govNames.value }))
-const dateKind = (key) => {
-  if (!key) return ''
-  if (calendarForm.holidays.includes(key)) return 'holiday'
-  if (calendarForm.workdays.includes(key)) return 'workday'
-  return ''
-}
-const planDateCellClass = (value) => {
+const planDateCellClass = (value, project = '') => {
   const date = value instanceof Date ? value : value?.date
   if (!date) return ''
-  const key = dateKey(date.getFullYear(), date.getMonth() + 1, date.getDate())
-  const cal = calendars.value.find((c) => Number(c.year) === date.getFullYear())
+  const key = calendarDateKey(date)
+  const cal = calendarFor(calendarMaps.value, project, date.getFullYear())
   if ((cal?.holidays || []).includes(key)) return 'plan-cal-holiday'
   if ((cal?.workdays || []).includes(key)) return 'plan-cal-workday'
   return ''
 }
-function toggleDate(cell) {
-  if (!cell) return
-  const key = cell.key
-  const hi = calendarForm.holidays.indexOf(key)
-  const wi = calendarForm.workdays.indexOf(key)
-  if (hi >= 0) {
-    calendarForm.holidays.splice(hi, 1)
-    calendarForm.workdays.push(key)
-  } else if (wi >= 0) {
-    calendarForm.workdays.splice(wi, 1)
-  } else {
-    calendarForm.holidays.push(key)
-  }
-  calendarForm.holidays.sort()
-  calendarForm.workdays.sort()
-  calendarDirty.value = true
-}
-function syncCalendarForm() {
-  const c = calendars.value.find((x) => Number(x.year) === Number(calendarYear.value))
-  calendarForm.holidays = c?.holidays ? [...c.holidays] : []
-  calendarForm.workdays = c?.workdays ? [...c.workdays] : []
-  calendarForm.hours_per_day = Number(c?.hours_per_day ?? 8)
-  calendarDirty.value = false
-}
-function selectCalendarYear(year) {
-  calendarYear.value = Number(year)
-  govNames.value = {}
-  syncCalendarForm()
-}
-function openCalendar() {
-  const current = new Date().getFullYear()
-  selectCalendarYear(calendarYears.value.includes(current) ? current : (calendarYears.value.at(-1) ?? current))
-  calendarDialog.value = true
-}
-async function saveCalendarSettings() {
+async function loadPlanRequired(projects = []) {
+  const codes = Array.isArray(projects) ? projects : (projects ? [projects] : [])
   try {
-    const saved = await saveCalendar(calendarYear.value, { ...calendarForm })
-    const idx = calendars.value.findIndex((c) => Number(c.year) === Number(saved.year))
-    if (idx >= 0) calendars.value.splice(idx, 1, saved)
-    else calendars.value.push(saved)
-    calendars.value.sort((a, b) => a - b)
-    syncCalendarForm()
-    ElMessage.success('日历设置已保存')
-  } catch (e) { ElMessage.error(e.message) }
-}
-async function loadOnlineCalendar(year) {
-  try {
-    const data = await fetchGovCalendar(year)
-    govNames.value = data.names || {}
-    return { ...data, online: true }
-  } catch (e) {
-    govNames.value = {}
-    ElMessage.warning(`政府网数据获取失败，已使用内置数据：${e.message}`)
-    return { ...calendarData(year), online: false }
-  }
-}
-async function addCalendarYear() {
-  try {
-    const suggestion = calendarYears.value.length ? Math.max(...calendarYears.value) + 1 : new Date().getFullYear()
-    const { value } = await ElMessageBox.prompt('请输入要新增的年份', '新增年份', {
-      inputValue: String(suggestion), inputPattern: /^20\d{2}$/,
-      inputErrorMessage: '请输入 2000-2099 之间的年份',
-    })
-    const year = Number(value)
-    if (calendarYears.value.includes(year)) throw new Error(`${year} 年已存在`)
-    const data = await loadOnlineCalendar(year)
-    const saved = await saveCalendar(year, { holidays: data.holidays, workdays: data.workdays, hours_per_day: 8 })
-    calendars.value.push(saved)
-    calendars.value.sort((a, b) => a - b)
-    calendarYear.value = year
-    syncCalendarForm()
-    ElMessage.success(`已新增 ${year} 年，同步全年 ${data.holidays.length} 天假期、${data.workdays.length} 天调休（${data.online ? '中国政府网' : '内置数据'}）`)
-  } catch (e) {
-    if (e !== 'cancel' && e !== 'close') ElMessage.error(e.message || String(e))
-  }
-}
-async function syncHolidays() {
-  const data = await loadOnlineCalendar(calendarYear.value)
-  if (!data.holidays.length) return ElMessage.warning('该年份暂无假期数据，请在月份中手动标注')
-  calendarForm.holidays = [...data.holidays]
-  for (const d of data.holidays) {
-    const wi = calendarForm.workdays.indexOf(d)
-    if (wi >= 0) calendarForm.workdays.splice(wi, 1)
-  }
-  calendarDirty.value = true
-  ElMessage.success(`已从${data.online ? '中国政府网' : '内置数据'}同步全年 ${data.holidays.length} 天假期，请保存生效`)
-}
-async function syncWorkdays() {
-  const data = await loadOnlineCalendar(calendarYear.value)
-  if (!data.workdays.length) {
-    return ElMessage.warning(data.online ? '政府网该年通知未列出调休上班日' : '该年份暂无内置调休安排，请在月份中手动标注')
-  }
-  calendarForm.workdays = [...data.workdays]
-  for (const d of data.workdays) {
-    const hi = calendarForm.holidays.indexOf(d)
-    if (hi >= 0) calendarForm.holidays.splice(hi, 1)
-  }
-  calendarDirty.value = true
-  ElMessage.success(`已从${data.online ? '中国政府网' : '内置数据'}同步全年 ${data.workdays.length} 天调休，请保存生效`)
-}
-
-async function loadPlanRequired(project = '') {
-  try {
-    planRequired.value = await http.get('/archives/required-fields', {
-      params: { module: 'plan', ...(project ? { project } : {}) },
-    })
+    if (!codes.length) {
+      planRequired.value = await http.get('/archives/required-fields', { params: { module: 'plan' } })
+      return
+    }
+    const lists = await Promise.all(codes.map((code) => http.get('/archives/required-fields', {
+      params: { module: 'plan', project: code },
+    })))
+    planRequired.value = [...new Set(lists.flat())]
   } catch { /* 保留上一次配置 */ }
 }
 async function loadMeta() {
@@ -1016,12 +953,12 @@ async function loadMeta() {
     statusOptions.value = cfg.dicts?.status || []
     personnelMeta.value = cfg.personnel || []
     applyPlanCustomFields((cfg.customFields || []).filter((f) => f.module === 'plan'))
-    await loadPlanRequired(filter.project)
   } catch (e) { ElMessage.error(e.message) }
 }
 async function onProjectChange() {
   clearTableFilters()
-  await loadPlanRequired(filter.project)
+  await loadColumnSettings()
+  await loadPlanRequired(filter.projects)
   await load()
 }
 watch(() => form.project, (project) => {
@@ -1047,7 +984,7 @@ async function load(force = false) {
   }
   loading.value = true
   try {
-    const params = filter.project ? { project: filter.project } : {}
+    const params = filter.projects.length ? { project: filter.projects.join(',') } : {}
     plans.value = await listPlans(params)
     rows.value = buildTree(plans.value)
     selection.value = []
@@ -1132,7 +1069,7 @@ function addDraftRows(count, anchor = null, mode = 'sibling') {
       owner: '', assistant1: '', assistant2: '',
       start_date: '', end_date: '', hours: 0, man_days: 0, day_rate: 0, planned_amount: 0, actual_amount: 0,
       sort: (at >= 0 ? at + 1 : rows.value.length) + i, note: '', predecessor: [], track: [], logs_count: 0,
-      has_children: false, depth: 0, wbs: '', duration: 0, _new: true, _dirty: true,
+      has_children: false, depth: 0, wbs: '', _new: true, _dirty: true,
     })
   }
   if (at >= 0) rows.value.splice(at + 1, 0, ...drafts)
@@ -1206,6 +1143,7 @@ function cancelPendingEdit(keepSnapshot = false) {
   if (!keepSnapshot) editSnapshot = null
 }
 function startEdit(row, field) {
+  if (!canEditPlanField(field)) return
   if (row.has_children) return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
   if (!auth.has('ISSUE_CREATE')) return
   if (field === 'title' && row._new && !row.parentReady) {
@@ -1237,10 +1175,9 @@ function applyPredecessorReference(row) {
   if (!prev) return false
   if (!hasPred) row.predecessor = [prev.id]
   if (!row.start_date) row.start_date = prev.end_date
-  const m = calcMetrics(row.start_date, row.end_date)
+  const m = calcMetrics(row.start_date, row.end_date, row.project)
   row.hours = m.hours
   row.man_days = m.manDays
-  row.duration = workDays(row.start_date, row.end_date)
   return true
 }
 function commitTitleEdit(row) {
@@ -1272,6 +1209,7 @@ function onGlobalKeydown(e) {
   else editingCell.value = ''
 }
 function commitCell(row, field, value) {
+  if (!canEditPlanField(field)) return
   if (row.has_children) return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
   if (!auth.has('ISSUE_CREATE')) return
   cancelPendingEdit()
@@ -1290,6 +1228,7 @@ function commitCell(row, field, value) {
   else if (field === 'adjusted_hours') row.completion_rate = completionOf(row).rate
 }
 function startCustomEdit(row, key) {
+  if (!canEditPlanField(key)) return
   if (row.has_children) return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
   if (!auth.has('ISSUE_CREATE')) return
   cancelPendingEdit()
@@ -1302,6 +1241,7 @@ function startCustomEdit(row, key) {
   editTimer = setTimeout(() => { editingCell.value = target; editTimer = null }, 180)
 }
 function commitCustomCell(row, key, value) {
+  if (!canEditPlanField(key)) return
   if (row.has_children) return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
   if (!auth.has('ISSUE_CREATE')) return
   cancelPendingEdit()
@@ -1393,7 +1333,7 @@ async function saveAll() {
 // ---------- 批量修改（参考问题清单） ----------
 const batchDialog = ref(false)
 const batchSaving = ref(false)
-const batchField = ref('status')
+const batchField = ref('category')
 const batchValue = ref('')
 const batchFields = [
   { key: 'category', label: '分类' },
@@ -1408,11 +1348,12 @@ const batchFields = [
   { key: 'adjusted_hours', label: '调整工时' },
   { key: 'note', label: '备注' },
 ]
+const batchEditableFields = computed(() => batchFields.filter((f) => canEditPlanField(f.key)))
 const batchOptions = computed(() => {
   switch (batchField.value) {
-    case 'category': return categoryOptions.value
     case 'status': return statusOptions.value.map((s) => s.value)
-    case 'owner': case 'assistant1': case 'assistant2': return personOptions.value
+    case 'owner': case 'assistant1': case 'assistant2':
+      return [...new Set(selection.value.flatMap((r) => personOptionsFor(r.project)))]
     default: return []
   }
 })
@@ -1490,8 +1431,6 @@ async function saveCard() {
     rebuild()
     const saved = rows.value.find((r) => r.id === editing.value?.id)
     if (saved) saved._dirty = true
-  } else {
-    editing.value.duration = workDays(editing.value.start_date, editing.value.end_date)
   }
   await saveAll()
 }
@@ -1572,7 +1511,7 @@ function clearEmptyDrafts() {
 async function doExport() {
   exportBusy.value = true
   try {
-    const blob = await exportPlans({ project: filter.project })
+    const blob = await exportPlans(filter.projects.length ? { project: filter.projects.join(',') } : {})
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
     a.download = `项目计划-${new Date().toISOString().slice(0, 10)}.xlsx`
@@ -1645,18 +1584,25 @@ onMounted(async () => {
   window.addEventListener('resize', updateGridHeight)
   window.addEventListener('keydown', onGlobalKeydown)
   await Promise.all([loadMeta(), loadCalendars()])
-  if (route.query.project) filter.project = String(route.query.project)
+  const fromRoute = parseProjectCodes(route.query.project)
+  const fallback = defaultProjectCode()
+  filter.projects = fromRoute.length ? fromRoute : (fallback ? [fallback] : [])
+  await loadPlanRequired(filter.projects)
+  await loadColumnSettings()
   await load()
+  applyQueryFilters(route.query)
   bindColumnDrag()
   await locatePlanRow()
 })
 watch(() => route.query, async (q) => {
-  if (!q.wbs && !q.id) return
-  const nextProject = String(q.project || '')
-  if (nextProject && nextProject !== filter.project) {
-    filter.project = nextProject
+  const nextProjects = parseProjectCodes(q.project)
+  if (nextProjects.length && nextProjects.join(',') !== filter.projects.join(',')) {
+    filter.projects = nextProjects
+    await loadColumnSettings()
     await load()
   }
+  applyQueryFilters(q)
+  if (!q.wbs && !q.id) return
   await locatePlanRow()
 })
 onUnmounted(() => {
@@ -1672,8 +1618,8 @@ onUnmounted(() => {
     <div class="topbar">
       <BackHome />
       <span class="brand">项目计划</span>
-      <el-select v-model="filter.project" clearable filterable placeholder="全部项目" style="width:240px"
-        @change="onProjectChange">
+      <el-select v-model="filter.projects" multiple collapse-tags collapse-tags-tooltip clearable filterable
+        placeholder="全部项目" style="width:280px" @change="onProjectChange">
         <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
       </el-select>
       <span class="ops-label">WBS 层级</span>
@@ -1719,15 +1665,16 @@ onUnmounted(() => {
         <el-button size="small" @click="toggleGantt">
           {{ ganttVisible ? '隐藏甘特图' : '显示甘特图' }}
         </el-button>
-        <el-button v-if="auth.has('ISSUE_CREATE')" size="small" @click="openCalendar">日历设置</el-button>
-        <el-button v-if="auth.has('ISSUE_IMPORT')" size="small" @click="openPlanImport">导入 Excel</el-button>
+        <el-button v-if="auth.has('LOAD_MATRIX_VIEW')" size="small"
+          @click="router.push({ path: '/load-matrix', query: filter.projects.length ? { project: filter.projects.join(',') } : {} })">负载矩阵</el-button>
+        <el-button v-if="auth.has('PLAN_IMPORT')" size="small" @click="openPlanImport">导入 Excel</el-button>
         <el-button v-if="auth.has('DATA_EXPORT')" size="small" :loading="exportBusy"
           :disabled="exportBusy" @click="doExport">导出 Excel</el-button>
       </div>
     </div>
 
     <div class="kpis">
-      <div class="kpi"><div class="num">{{ plans.length }}</div><div class="lbl">计划条目</div></div>
+      <div class="kpi"><div class="num">{{ leafPlans.length }}</div><div class="lbl">计划条目（末级）</div></div>
       <div class="kpi"><div class="num">{{ totalHours }}</div><div class="lbl">总工时（h）</div></div>
       <div class="kpi"><div class="num">{{ totalManDays }}</div><div class="lbl">总人天</div></div>
       <div class="kpi"><div class="num">{{ fmtHours(totalActualHours) }}</div><div class="lbl">实际工时（h）</div></div>
@@ -1745,8 +1692,10 @@ onUnmounted(() => {
         <div v-if="tableVisible" class="list-pane"
           :style="ganttVisible ? { width: `${leftPaneWidth}px` } : { flex: 1, width: '100%' }">
           <el-table ref="leftTable" class="plan-table" :data="filteredRows" row-key="id" border stripe size="small"
-            height="100%" :row-class-name="rowClass" @row-dblclick="openCard"
-            @selection-change="onSelectionChange" @scroll="onLeftScroll" @filter-change="onFilterChange">
+            height="100%" show-summary :summary-method="summaryMethod" :row-class-name="rowClass"
+            :cell-class-name="tableCellClass"
+            @row-dblclick="openCard" @selection-change="onSelectionChange" @scroll="onLeftScroll"
+            @filter-change="onFilterChange">
             <el-table-column v-if="auth.has('ISSUE_CREATE')" type="selection" width="46" :fixed="leftFixed"
               :selectable="(row) => !row.has_children" />
         <el-table-column v-for="(col, i) in visibleColumns" :key="col.key" :prop="col.field" :label="col.label"
@@ -1767,15 +1716,14 @@ onUnmounted(() => {
                 @click.stop="expandNextLevel(row)">▸</span>{{ row.wbs }}
             </span>
 
-            <el-select v-else-if="col.key === 'category' && isEditing(row, 'category')" v-model="row.category"
-              size="small" filterable allow-create default-first-option style="width:100%"
-              @change="commitCell(row, 'category', row.category)"
-              @visible-change="(v) => !v && commitCell(row, 'category', row.category)"
-              @dblclick.stop="openCard(row)">
-              <el-option v-for="c in categoryOptions" :key="c" :value="c" :label="c" />
-            </el-select>
+            <el-input v-else-if="col.key === 'category' && isEditing(row, 'category')" v-model="row.category"
+              size="small" placeholder="请输入分类" style="width:100%"
+              @blur="commitCell(row, 'category', row.category)"
+              @keyup.enter="$event.target.blur()" @dblclick.stop="openCard(row)" />
             <div v-else-if="col.key === 'category'" class="cell" @click="startEdit(row, 'category')"
               @dblclick.stop="openCard(row)">{{ row.category || '—' }}</div>
+
+            <span v-else-if="col.key === 'is_leaf'" class="cell">{{ row.has_children ? '否' : '是' }}</span>
 
             <el-select v-else-if="col.key === 'parent_id' && isEditing(row, 'parent_id')"
               :model-value="row.parent_id || '__root__'" size="small" style="width:100%"
@@ -1816,22 +1764,21 @@ onUnmounted(() => {
                   commitCell(row, col.key, value)
                 } else cancelCell(row, col.key)
               }" @dblclick.stop="openCard(row)">
-              <el-option v-for="name in personOptionsWith(row[col.key])" :key="name" :value="name" :label="name" />
+              <el-option v-for="name in personOptionsWith(row[col.key], row.project)" :key="name" :value="name" :label="name" />
             </el-select>
             <el-select v-else-if="personKeys.includes(col.key) && isEditing(row, col.key)"
               :model-value="row[col.key] || ''" size="small" filterable clearable style="width:100%"
               @change="commitCell(row, col.key, $event || '')"
               @visible-change="(v) => !v && cancelCell(row, col.key)" @dblclick.stop="openCard(row)">
-              <el-option v-for="name in personOptionsWith(row[col.key])" :key="name" :value="name" :label="name" />
+              <el-option v-for="name in personOptionsWith(row[col.key], row.project)" :key="name" :value="name" :label="name" />
             </el-select>
             <div v-else-if="personKeys.includes(col.key)" class="cell"
               @click="startEdit(row, col.key)" @dblclick.stop="openCard(row)">{{ personLabel(row[col.key]) }}</div>
 
-            <span v-else-if="col.key === 'duration'" class="duration">{{ row.duration }} 个工作日</span>
 
             <el-date-picker v-else-if="['start_date', 'end_date'].includes(col.key) && isEditing(row, col.key)"
               v-model="row[col.key]" type="date" value-format="YYYY-MM-DD" size="small" style="width:100%"
-              :disabled="!!row.has_children" :cell-class-name="planDateCellClass"
+              :disabled="!!row.has_children" :cell-class-name="(d) => planDateCellClass(d, row.project)"
               @change="commitCell(row, col.key, row[col.key])" @dblclick.stop="openCard(row)" />
             <div v-else-if="['start_date', 'end_date'].includes(col.key)" class="cell"
               :class="{ disabled: !!row.has_children }"
@@ -2063,10 +2010,7 @@ onUnmounted(() => {
               <el-input v-model="form.seq_no" placeholder="如 1.2，自动推导上级" @change="onFormSeqChange" />
             </el-form-item>
             <el-form-item label="分类">
-              <el-select v-model="form.category" filterable allow-create default-first-option placeholder="选择或输入"
-                style="width:100%">
-                <el-option v-for="c in categoryOptions" :key="c" :value="c" :label="c" />
-              </el-select>
+              <el-input v-model="form.category" placeholder="请输入分类" />
             </el-form-item>
             <el-form-item label="状态">
               <el-select v-model="form.status" style="width:100%">
@@ -2088,7 +2032,7 @@ onUnmounted(() => {
               :label="key === 'owner' ? '负责人' : (key === 'assistant1' ? '配合人1' : '配合人2')">
               <el-select v-model="form[key]" :multiple="multiPersonKeys.includes(key)" filterable clearable
                 collapse-tags collapse-tags-tooltip placeholder="请选择人员">
-                <el-option v-for="name in personOptionsWith(form[key])" :key="name" :value="name" :label="name" />
+                <el-option v-for="name in personOptionsWith(form[key], form.project)" :key="name" :value="name" :label="name" />
               </el-select>
             </el-form-item>
             <el-form-item label="排序"><el-input-number v-model="form.sort" :min="0" style="width:100%" /></el-form-item>
@@ -2099,11 +2043,11 @@ onUnmounted(() => {
           <el-form :model="form" :disabled="rolledUp" label-width="86px" size="small">
             <el-form-item label="开始时间">
               <el-date-picker v-model="form.start_date" type="date" value-format="YYYY-MM-DD" style="width:100%"
-                :disabled="rolledUp" :cell-class-name="planDateCellClass" />
+                :disabled="rolledUp" :cell-class-name="(d) => planDateCellClass(d, form.project)" />
             </el-form-item>
             <el-form-item label="完成时间">
               <el-date-picker v-model="form.end_date" type="date" value-format="YYYY-MM-DD" style="width:100%"
-                :disabled="rolledUp" :cell-class-name="planDateCellClass" />
+                :disabled="rolledUp" :cell-class-name="(d) => planDateCellClass(d, form.project)" />
             </el-form-item>
             <el-form-item label="实际开始">
               <el-date-picker v-model="form.actual_start_date" type="date" value-format="YYYY-MM-DD"
@@ -2129,19 +2073,16 @@ onUnmounted(() => {
                 </el-tooltip>
               </div>
             </el-form-item>
-            <el-form-item label="工期">
-              <el-input :model-value="`${workDays(form.start_date, form.end_date)} 个工作日`" disabled />
-            </el-form-item>
             <el-form-item label="工时">
               <el-input-number v-model="form.hours" :min="0" :step="1" style="width:100%"
                 :disabled="rolledUp || autoCalc" />
             </el-form-item>
             <el-form-item label="人天">
-              <el-input-number v-model="form.man_days" :min="0" :step="0.5" style="width:100%"
-                :disabled="rolledUp || autoCalc" />
+              <el-input-number :model-value="form.man_days" :min="0" :step="0.5" style="width:100%" disabled />
             </el-form-item>
             <div v-if="rolledUp" class="hint">该任务有下级，时间/实际日期/工时/人天/调整工时由下级自动汇总。</div>
             <div v-else-if="autoCalc" class="hint">已按日历根据起止日期自动计算工时与人天。</div>
+            <div v-else class="hint">无起止日期时人天默认为 0。</div>
           </el-form>
         </el-card>
         <el-card v-if="planCustomFields.length" shadow="never" class="edit-card span-2">
@@ -2184,7 +2125,7 @@ onUnmounted(() => {
       <el-form label-width="90px">
         <el-form-item label="目标字段">
           <el-select v-model="batchField" style="width:100%" @change="onBatchFieldChange">
-            <el-option v-for="f in batchFields" :key="f.key" :value="f.key" :label="f.label" />
+            <el-option v-for="f in batchEditableFields" :key="f.key" :value="f.key" :label="f.label" />
           </el-select>
         </el-form-item>
         <el-form-item label="目标值">
@@ -2206,12 +2147,13 @@ onUnmounted(() => {
     </el-dialog>
 
     <el-dialog v-model="columnSettingDialog" title="列设置" width="420px">
-      <div class="tip" style="margin-bottom:10px">勾选显示的列；在表头上按住鼠标拖拽可调整列顺序。</div>
+      <div class="tip" style="margin-bottom:10px">勾选显示的列；在表头上按住鼠标拖拽可调整列顺序。按项目保存后，下次打开该项目自动生效。</div>
       <el-checkbox-group v-model="shownColumnKeys" class="column-settings">
         <el-checkbox v-for="col in columns" :key="col.key" :value="col.key">{{ col.label }}</el-checkbox>
       </el-checkbox-group>
       <template #footer>
         <el-button @click="columnSettingDialog = false">关闭</el-button>
+        <el-button type="primary" :loading="columnSettingSaving" @click="saveColumnSettingsNow">保存</el-button>
       </template>
     </el-dialog>
 
@@ -2225,60 +2167,6 @@ onUnmounted(() => {
         <el-table-column prop="after_value" label="新值" show-overflow-tooltip />
         <el-table-column prop="changed_by" label="操作人" width="110" />
       </el-table>
-    </el-dialog>
-
-    <el-dialog v-model="calendarDialog" title="日历设置" width="1100px" top="3vh" class="calendar-dialog">
-      <div class="calendar-layout">
-        <aside class="calendar-years">
-          <el-button type="primary" size="small" style="width:100%" @click="addCalendarYear">新增年份</el-button>
-          <div class="year-list">
-            <div v-for="y in calendarYears" :key="y" class="year-item"
-              :class="{ active: Number(calendarYear) === y }" @click="selectCalendarYear(y)">
-              {{ y }} 年
-            </div>
-            <div v-if="!calendarYears.length" class="year-empty">暂无年份，点击上方新增</div>
-          </div>
-        </aside>
-        <section v-if="calendarYears.length" class="calendar-main">
-          <div class="calendar-toolbar">
-            <el-button size="small" type="primary" plain @click="syncHolidays">同步假期</el-button>
-            <el-button size="small" type="success" plain @click="syncWorkdays">同步调休</el-button>
-            <span class="hint">每日工时</span>
-            <el-input-number v-model="calendarForm.hours_per_day" :min="0.5" :max="24" :step="0.5"
-              size="small" style="width:110px" @change="calendarDirty = true" />
-            <span class="hint">数据源：中国政府网公开通知（失败时回退内置数据）；同步按整年生效，点击日期可手动调整</span>
-          </div>
-          <div class="months-grid">
-            <div v-for="m in calendarMonths" :key="m" class="month-card">
-              <div class="month-title">{{ calendarYear }} 年 {{ m }} 月</div>
-              <div class="calendar-grid">
-                <div v-for="w in weekNames" :key="w" class="week-head">{{ w }}</div>
-                <div v-for="(cell, i) in monthCells(m)" :key="i" class="day-cell" :class="dateKind(cell && cell.key)"
-                  @click="toggleDate(cell)">
-                  <template v-if="cell">
-                    <span class="day-num">{{ cell.day }}</span>
-                    <span v-if="festivalNames[cell.key]" class="festival">{{ festivalNames[cell.key] }}</span>
-                    <span v-if="dateKind(cell.key)" class="day-badge" :class="dateKind(cell.key)">
-                      {{ dateKind(cell.key) === 'holiday' ? '休' : '班' }}
-                    </span>
-                  </template>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="calendar-legend">
-            <span><i class="dot holiday" />假期</span>
-            <span><i class="dot workday" />调休上班</span>
-            <span class="hint">内置安排可整年同步，个别日期可在月份中继续调整</span>
-          </div>
-        </section>
-        <section v-else class="calendar-main calendar-empty">请先新增一个年份</section>
-      </div>
-      <template #footer>
-        <el-button @click="calendarDialog = false">关闭</el-button>
-        <el-button v-if="auth.has('ISSUE_CREATE') && calendarYears.length" type="primary"
-          :disabled="!calendarDirty" @click="saveCalendarSettings">保存</el-button>
-      </template>
     </el-dialog>
 
     <!-- Excel 导入 -->
@@ -2352,9 +2240,15 @@ onUnmounted(() => {
 .empty { color: var(--el-text-color-disabled); font-size: 13px; padding: 16px 0; }
 .cell { min-height: 24px; padding: 2px 4px; cursor: text; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cell.disabled { cursor: not-allowed; color: var(--el-text-color-placeholder); }
+.plan-table .el-table__cell.cell-readonly { background: var(--el-fill-color-lighter) !important; }
+.plan-table .el-table__cell.cell-readonly > .cell,
+.plan-table .el-table__cell.cell-readonly > span,
+.plan-table .el-table__cell.cell-readonly .wbs {
+  color: var(--el-text-color-placeholder) !important;
+  cursor: not-allowed;
+}
 .title-cell { font-weight: 500; }
 .wbs { color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums; }
-.duration { font-size: 12px; color: var(--el-text-color-regular); }
 .track-cell { display: flex; flex-direction: column; line-height: 1.4; overflow: hidden; }
 .track-cell-date { color: var(--el-color-primary); font-weight: 600; font-size: 12px; }
 .track-cell-text { color: var(--el-text-color-primary); font-size: 12px; overflow: hidden;
@@ -2470,36 +2364,6 @@ onUnmounted(() => {
 .edit-card .el-form-item { margin-bottom: 12px; }
 .span-2 { grid-column: 1 / -1; }
 .card-title { font-weight: 600; }
-.calendar-layout { display: flex; gap: 16px; height: 70vh; }
-.calendar-years { width: 150px; flex-shrink: 0; border-right: 1px solid var(--el-border-color-lighter); padding-right: 12px; }
-.year-list { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
-.year-item { padding: 8px 10px; border-radius: 6px; cursor: pointer; font-size: 14px; }
-.year-item:hover { background: var(--el-fill-color-light); }
-.year-item.active { background: var(--el-color-primary-light-9); color: var(--el-color-primary); font-weight: 600; }
-.year-empty { font-size: 12px; color: var(--el-text-color-secondary); padding: 10px 4px; }
-.calendar-main { flex: 1; min-width: 0; overflow-y: auto; padding-right: 4px; }
-.calendar-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
-.months-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.month-card { border: 1px solid var(--el-border-color-lighter); border-radius: 8px; padding: 8px; }
-.month-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
-.calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
-.week-head { text-align: center; font-size: 11px; color: var(--el-text-color-secondary); padding: 2px 0; }
-.day-cell { position: relative; height: 34px; border: 1px solid var(--el-border-color-lighter); border-radius: 4px;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; cursor: pointer;
-  font-size: 12px; background: var(--el-bg-color); overflow: hidden; }
-.day-cell:hover { border-color: var(--el-color-primary); }
-.day-cell.holiday { background: #fef0f0; border-color: #fbc4c4; color: #f56c6c; }
-.day-cell.workday { background: #f0f9eb; border-color: #c2e7b0; color: #67c23a; }
-.festival { font-size: 9px; line-height: 1; color: #f56c6c; }
-.day-badge { position: absolute; top: 0; right: 0; font-size: 9px; line-height: 1.2; padding: 0 2px;
-  border-radius: 0 4px 0 4px; color: #fff; }
-.day-badge.holiday { background: #f56c6c; }
-.day-badge.workday { background: #409eff; }
-.calendar-legend { display: flex; align-items: center; gap: 14px; margin-top: 12px; font-size: 12px; }
-.calendar-legend .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
-.calendar-legend .dot.holiday { background: #f56c6c; }
-.calendar-legend .dot.workday { background: #409eff; }
-.calendar-empty { display: flex; align-items: center; justify-content: center; color: var(--el-text-color-secondary); }
 :global(.plan-cal-holiday .el-date-table-cell__text) {
   position: relative;
   color: #f56c6c !important;

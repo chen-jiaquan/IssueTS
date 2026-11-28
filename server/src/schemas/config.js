@@ -1,4 +1,5 @@
-import { body } from 'express-validator'
+import { body, query } from 'express-validator'
+import { CODE_RULE_FIELD_OPTIONS, CODE_RULE_FIELD_TOKENS_BY_TYPE } from '../constants/codeRules.js'
 
 const settingProjectsRules = [
   body('projects').optional().isArray().withMessage('所属项目须为数组'),
@@ -21,6 +22,27 @@ export const defaultUserPasswordRules = [
     .isString().trim().isLength({ min: 6, max: 64 })
     .withMessage('默认密码须为 6~64 位字符串'),
   ...settingProjectsRules,
+]
+
+// 系统设置：项目/人员/问题跟踪编码规则（开头字母 + 当前单据必填字段 + 流水号位数）
+const codeRuleObject = (field, label) => [
+  body(field).isObject().withMessage(`${label}须为对象`),
+  body(`${field}.prefix`).isString().trim().matches(/^[A-Za-z]{1,8}$/)
+    .withMessage(`${label}的开头字母须为 1~8 位字母`),
+  body(`${field}.fields`).isArray({ min: 1, max: 5 }).withMessage(`${label}请选择 1~5 个字段`),
+  body(`${field}.fields.*`).isString().isIn(CODE_RULE_FIELD_TOKENS_BY_TYPE[field])
+    .withMessage(`${label}含当前单据不可选字段`),
+  body(`${field}.seqLength`).isInt({ min: 1, max: 10 }).withMessage(`${label}的流水号位数须为 1~10`).toInt(),
+]
+export const codeRulesRules = [
+  ...codeRuleObject('project', '项目编码规则'),
+  ...codeRuleObject('personnel', '人员编码规则'),
+  ...codeRuleObject('issue', '问题跟踪编码规则'),
+  ...settingProjectsRules,
+]
+export const codeRuleFieldsRules = [
+  query('type').optional().isIn(Object.keys(CODE_RULE_FIELD_OPTIONS))
+    .withMessage('编码类型非法'),
 ]
 
 // 系统设置：待办完成时间窗口（不晚于今天 + N 天，N=0 表示仅今天及逾期）

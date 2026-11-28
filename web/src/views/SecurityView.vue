@@ -1,25 +1,35 @@
 <script setup>
 // 用户与权限：用户管理 + 角色/权限位/预警规则 + 角色权限矩阵 + 系统设置 + 系统状态监控
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import BackHome from '@/components/BackHome.vue'
+import BackupPathPicker from '@/components/BackupPathPicker.vue'
+import LicenseManager from '@/components/LicenseManager.vue'
 import http from '@/api/http'
 import { useAuthStore } from '@/store/auth'
 import { SECURITY_TAB_PERM } from '@/permissionMenus'
 import {
   listUsers, createUser, updateUser, deleteUser,
   listRoles, listPermissions, updatePermission, getRolePerms, putRolePerms,
+  getRoleActionPerms, putRoleActionPerms,
   getIssueExportLimit, putIssueExportLimit, getDefaultUserPassword, putDefaultUserPassword,
   getPlanExportLimit, putPlanExportLimit, getReportExportLimit, putReportExportLimit,
   getTodoDueDays, putTodoDueDays, getTodoStatuses, putTodoStatuses,
+  getCodeRuleFields, getCodeRules, putCodeRules,
 } from '@/api/security'
 import {
-  createRole, updateRole, deleteRole, listAlertRules, putAlertRule,
+  createRole, updateRole, deleteRole, listAlertRules, listAlertRuleOptions,
+  createAlertRule, putAlertRule, deleteAlertRule,
 } from '@/api/archives'
 import {
   getMonitorStatus, kickOnlineSession, getPortConfig, updatePortConfig,
   getIdleTimeout, updateIdleTimeout,
 } from '@/api/monitor'
+import {
+  getBackupConfig, saveBackupConfig as saveBackupConfigApi, getBackupStats,
+  listBackupRecords, runBackup as runBackupApi, restoreBackup as restoreBackupApi,
+  restoreBackupFile as restoreBackupFileApi, downloadBackup as downloadBackupApi,
+} from '@/api/backup'
 
 const auth = useAuthStore()
 const isSystemAdminRole = (code, name) => code === 'R01' || name === '管理员'
@@ -27,19 +37,25 @@ const currentIsSystemAdmin = computed(() => isSystemAdminRole(auth.user?.role_co
 // 二级菜单权限（一级总权限已移除，统一按页签级权限位判断）。
 const canUsers = auth.has(SECURITY_TAB_PERM.users)
 const canRoles = auth.has(SECURITY_TAB_PERM.roles)
-// 权限位菜单仅系统管理员角色可见（不再仅凭权限位判断）。
-const canPerms = currentIsSystemAdmin.value
+// 权限位菜单按权限位判断；权限位字典的写操作仍由后端限制管理员。
+const canPerms = auth.has(SECURITY_TAB_PERM.permissions)
 const canMatrix = auth.has(SECURITY_TAB_PERM.matrix)
+const canButtonData = auth.has(SECURITY_TAB_PERM.buttonData)
 const canAlerts = auth.has(['DASH_ALERT', SECURITY_TAB_PERM.alerts])
 const canSettings = auth.has(SECURITY_TAB_PERM.settings)
-// 系统状态监控涉及数据库与服务器资源，仅系统管理员角色可见。
-const canMonitor = currentIsSystemAdmin.value
-const canSecurity = canUsers || canMatrix || canSettings || canMonitor
-const canArchive = canRoles || canPerms
+// 监控类页签按独立权限位控制，默认仅管理员授权。
+const canUserMonitor = auth.has(SECURITY_TAB_PERM.userMonitor)
+const canSystemMonitor = auth.has(SECURITY_TAB_PERM.systemMonitor)
+const canBackup = computed(() => auth.has(SECURITY_TAB_PERM.backup) && currentIsSystemAdmin.value)
+const canLicense = computed(() => auth.has(SECURITY_TAB_PERM.license) && currentIsSystemAdmin.value)
+const canMonitor = canUserMonitor || canSystemMonitor
+const canSecurity = canUsers || canMatrix || canButtonData || canSettings || canMonitor || canBackup.value || canLicense.value
+const canArchive = canRoles || canPerms || canButtonData
 const canAlert = canAlerts
 const tab = ref(canUsers ? 'users' : canRoles ? 'roles' : canPerms ? 'permissions'
-  : canMatrix ? 'matrix' : canAlerts ? 'alerts' : canSettings ? 'settings'
-    : canMonitor ? 'monitor' : 'users')
+  : canMatrix ? 'matrix' : canButtonData ? 'button-data' : canAlerts ? 'alerts'
+    : canSettings ? 'settings' : canMonitor ? 'monitor' : canBackup.value ? 'backup'
+      : canLicense.value ? 'license' : 'users')
 
 // ---------- 基础数据 ----------
 const users = ref([])
@@ -47,6 +63,13 @@ const allUsers = ref([])
 const roles = ref([])
 const perms = ref([])
 const alertRules = ref([])
+const alertRuleOptions = ref([])
+const alertModule = ref('issue')
+const alertProjectFilter = ref([])
+const alertDialog = ref(false)
+const alertFormRef = ref()
+const alertSaving = ref(false)
+const alertForm = reactive({ key: '', label: '', enabled: true, days: null, projects: [] })
 const projects = ref([])
 const personnelNames = ref([])
 const matrix = reactive({}) // role_code -> Set(perm_code)
@@ -69,9 +92,27 @@ const idleTimeout = ref({ minutes: 30 })
 const idleSaving = ref(false)
 let monitorTimer = null
 
+const backupLoading = ref(false)
+const backupSaving = ref(false)
+const backupRunning = ref(false)
+const backupConfig = reactive({
+  enabled: false, frequency: 'daily', hour: 2, minute: 0, interval_hours: 24,
+  scope: 'all', projects: [], backup_dir: '', retention_days: 30,
+  last_run_at: null, next_run_at: null, last_status: null,
+})
+const backupManual = reactive({ scope: 'all', projects: [], backup_dir: '' })
+const backupRecords = ref([])
+const backupStats = ref({ total: 0, success: 0, failed: 0, auto_count: 0, manual_count: 0, total_bytes: 0 })
+const restoreFilePath = ref('')
+const pathPickerVisible = ref(false)
+const pathPickerMode = ref('dir')
+const pathPickerInitial = ref('')
+const pathPickerTarget = ref('')
+const pathPickerTitle = computed(() => (pathPickerMode.value === 'file' ? '选择备份文件' : '选择备份目录'))
+
 const usersProjectFilter = ref([])
 const rolesProjectFilter = ref([])
-const matrixProjectFilter = ref([])
+const matrixTargetProject = ref('ALL')
 const settingsProjectFilter = ref([])
 
 const visibleProjects = () => projects.value.filter((p) => p.enabled !== false && (!auth.scope || auth.scope.includes(p.code)))
@@ -80,6 +121,7 @@ const projectSelectOptions = computed(() => [
   ...(auth.scope ? [] : [{ value: 'ALL', label: '全部项目（ALL）' }]),
   ...projectOptions.value,
 ])
+const backupProjectOptions = computed(() => projectOptions.value)
 const projectLabel = (code) => (code === 'ALL'
   ? '全部项目'
   : (projects.value.find((p) => p.code === code)?.name ?? code))
@@ -100,7 +142,8 @@ const filterByProject = (rows, selected) => {
 const filteredUsers = computed(() => filterByProject(users.value, usersProjectFilter.value))
 const filteredRoles = computed(() => filterByProject(roles.value, rolesProjectFilter.value))
 // 角色权限矩阵按所选项目过滤角色列（与后端按项目过滤保持一致的本地视图）。
-const filteredMatrixRoles = computed(() => filterByProject(roles.value, matrixProjectFilter.value))
+const filteredMatrixRoles = computed(() => filterByProject(
+  roles.value, matrixTargetProject.value === 'ALL' ? [] : matrixTargetProject.value))
 // 系统设置：不选项目表示全局默认（管理员可选 ALL 覆盖全部项目），非管理员只能维护具体项目。
 const settingsTargetProjects = computed(() => [...settingsProjectFilter.value])
 const settingsScopeLabel = computed(() => {
@@ -133,7 +176,22 @@ async function loadBase() {
   if (canPerms || canMatrix || canRoles) {
     try { perms.value = await listPermissions() } catch { /* 权限字典加载失败单独处理 */ }
   }
-  if (canAlerts) alertRules.value = await listAlertRules()
+  if (canAlerts) {
+    await loadAlertOptions()
+    await loadAlerts()
+  }
+  if (canButtonData) {
+    try {
+      const cfg = await http.get('/config/fields', { params: { scope: 1 } })
+      customFields.value = cfg.customFields || []
+    } catch { /* 自定义字段加载失败不阻断页面其他数据 */ }
+    const assignableRoles = (list) => (list || []).filter((r) => !isSystemAdminRole(r.code, r.name))
+    try {
+      buttonDataRoleOptions.value = assignableRoles(await listRoles('ALL'))
+    } catch {
+      buttonDataRoleOptions.value = assignableRoles(roles.value)
+    }
+  }
 }
 
 async function loadRoles() {
@@ -141,9 +199,19 @@ async function loadRoles() {
   roles.value = await listRoles()
 }
 
+async function loadAlertOptions() {
+  if (!canAlerts) return
+  try { alertRuleOptions.value = await listAlertRuleOptions(alertModule.value) } catch { /* 选项加载失败不阻断规则列表 */ }
+}
+
 async function loadAlerts() {
   if (!canAlerts) return
-  alertRules.value = await listAlertRules()
+  alertRules.value = await listAlertRules(alertProjectFilter.value, alertModule.value)
+}
+
+async function onAlertModuleChange() {
+  await loadAlertOptions()
+  await loadAlerts()
 }
 
 // ---------- 角色档案 ----------
@@ -211,18 +279,78 @@ async function togglePermNoAssign(row) {
 }
 
 // ---------- 预警规则 ----------
+const alertOptionOf = (key) => alertRuleOptions.value.find((o) => o.key === key)
+const alertNeedsDays = (key) => !!alertOptionOf(key)?.days
+const alertFormRules = {
+  key: [{ required: true, message: '请选择预警字段', trigger: 'change' }],
+  projects: [{ type: 'array', required: true, min: 1, message: '请选择适用项目', trigger: 'change' }],
+}
+
 async function saveAlertRule(row) {
+  if (row.preset) return ElMessage.warning('系统预置预警规则不允许修改')
   const snapshot = { ...row }
   try {
     await putAlertRule({
-      key: row.key,
+      id: row.id,
       enabled: !!row.enabled,
-      days: row.days === '' ? null : Number(row.days),
-      preset: !!row.preset,
+      days: row.days === '' || row.days === null ? null : Number(row.days),
     })
     ElMessage.success(`规则「${row.label}」已保存`)
   } catch (e) {
     Object.assign(row, snapshot)
+    ElMessage.error(e.message)
+  }
+}
+
+function openAlertDialog() {
+  const first = alertRuleOptions.value[0]
+  if (!first) return ElMessage.warning('当前单据类型没有可追加的常规预警')
+  Object.assign(alertForm, {
+    key: first?.key || '',
+    label: '',
+    enabled: true,
+    days: first?.defaultDays ?? null,
+    projects: [...alertProjectFilter.value],
+  })
+  alertFormRef.value?.clearValidate()
+  alertDialog.value = true
+}
+
+function onAlertKeyChange() {
+  const option = alertOptionOf(alertForm.key)
+  alertForm.days = option?.defaultDays ?? null
+}
+
+async function saveNewAlertRule() {
+  if (alertFormRef.value) await alertFormRef.value.validate()
+  const option = alertOptionOf(alertForm.key)
+  alertSaving.value = true
+  try {
+    await createAlertRule({
+      key: alertForm.key,
+      label: alertForm.label || option?.label || '',
+      enabled: !!alertForm.enabled,
+      days: option?.days ? alertForm.days : null,
+      projects: alertForm.projects,
+    })
+    ElMessage.success('预警规则已追加')
+    alertDialog.value = false
+    await loadAlerts()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    alertSaving.value = false
+  }
+}
+
+async function removeAlertRule(row) {
+  if (row.preset) return ElMessage.warning('系统预置预警规则不允许删除')
+  await ElMessageBox.confirm(`确认删除规则「${row.label}」？`, '删除', { type: 'warning' })
+  try {
+    await deleteAlertRule(row.id)
+    ElMessage.success('已删除')
+    await loadAlerts()
+  } catch (e) {
     ElMessage.error(e.message)
   }
 }
@@ -239,7 +367,7 @@ async function loadAllUsers() {
 
 async function loadMatrix() {
   if (!canMatrix) return
-  const rows = await getRolePerms(matrixProjectFilter.value)
+  const rows = await getRolePerms(matrixTargetProject.value)
   for (const r of roles.value) matrix[r.code] = new Set()
   for (const row of rows) (matrix[row.role_code] ??= new Set()).add(row.perm_code)
 }
@@ -325,9 +453,11 @@ async function removeUser(row) {
 }
 
 // ---------- 权限矩阵 ----------
+// 权限位与角色权限界面只展示菜单/页签级权限；功能级权限仍由后端鉴权，不在此配置。
+const menuPerms = computed(() => perms.value.filter((p) => p.is_menu))
 const permGroups = computed(() => {
   const map = new Map()
-  for (const p of perms.value) {
+  for (const p of menuPerms.value) {
     const m = p.module || '其他'
     if (!map.has(m)) map.set(m, [])
     map.get(m).push(p)
@@ -345,7 +475,7 @@ function togglePerm(roleCode, permCode, checked) {
   else matrix[roleCode].delete(permCode)
 }
 
-const assignablePerms = computed(() => perms.value.filter((p) => !p.no_assign))
+const assignablePerms = computed(() => menuPerms.value.filter((p) => !p.no_assign))
 const roleHasAll = (roleCode) => assignablePerms.value.length > 0
   && assignablePerms.value.every((p) => matrix[roleCode]?.has(p.code))
 const setRoleAll = (roleCode) => {
@@ -359,7 +489,7 @@ async function saveRole(roleCode) {
   try {
     const assignable = new Set(assignablePerms.value.map((p) => p.code))
     const codes = [...(matrix[roleCode] || [])].filter((c) => assignable.has(c))
-    await putRolePerms(roleCode, codes)
+    await putRolePerms(roleCode, codes, matrixTargetProject.value)
     ElMessage.success(`${roleName(roleCode)} 权限已保存（${codes.length} 项）`)
   } catch (e) {
     ElMessage.error(e.message)
@@ -369,6 +499,127 @@ async function saveRole(roleCode) {
 }
 
 const rowsOfRole = (roleCode) => assignablePerms.value.filter((p) => matrix[roleCode]?.has(p.code)).length
+
+// ---------- 按钮权限 ----------
+const BUTTON_GROUP_DEFS = [
+  { code: 'plan', label: '项目计划', codes: ['PLAN_CREATE', 'PLAN_IMPORT', 'PLAN_EDIT', 'PLAN_DELETE', 'PLAN_EXPORT'] },
+  { code: 'issue', label: '问题跟踪', codes: ['ISSUE_CREATE', 'ISSUE_EDIT', 'ISSUE_DELETE',
+    'ISSUE_BATCH', 'ISSUE_IMPORT', 'DATA_EXPORT', 'ISSUE_LOG'] },
+  { code: 'stats', label: '统计报表', codes: ['DATA_EXPORT'] },
+  { code: 'archive', label: '基础档案设置', codes: ['ARCHIVE_CREATE', 'ARCHIVE_EDIT', 'ARCHIVE_DELETE'] },
+]
+const FIELD_MODE_OPTIONS = [
+  { value: 'edit', label: '可编辑' },
+  { value: 'readonly', label: '只读' },
+]
+const FIELD_PERM_DEFS = {
+  plan: [
+    { key: 'title', label: '任务名称' }, { key: 'project', label: '项目' }, { key: 'owner', label: '负责人' },
+    { key: 'assistant1', label: '配合人1' }, { key: 'assistant2', label: '配合人2' },
+    { key: 'start_date', label: '开始日期' }, { key: 'end_date', label: '完成日期' },
+    { key: 'actual_start_date', label: '实际开始' }, { key: 'actual_end_date', label: '实际完成' },
+    { key: 'day_rate', label: '人天单价' }, { key: 'adjusted_hours', label: '调整工时' },
+    { key: 'note', label: '备注' },
+  ],
+  issue: [
+    { key: 'stage', label: '阶段' }, { key: 'type', label: '类型' }, { key: 'module', label: '模块' },
+    { key: 'desc', label: '需求描述' }, { key: 'priority', label: '优先级' }, { key: 'impact', label: '影响程度' },
+    { key: 'reporter', label: '提出人' }, { key: 'reported_at', label: '提出日期' }, { key: 'owner', label: '负责人' },
+    { key: 'plan_start', label: '预计开始' }, { key: 'plan_end', label: '预计完成' },
+    { key: 'developer', label: '开发人员' }, { key: 'solution', label: '开发方案' }, { key: 'pending_test', label: '待测试' },
+    { key: 'resolved_at', label: '实际完成' }, { key: 'customer_test', label: '客户测试' },
+    { key: 'customer_test_done', label: '客户测试完成' },
+  ],
+  stats: [], archive: [],
+}
+const customFields = ref([])
+const buttonDataProjects = ref([])
+const buttonDataRoles = ref([])
+const buttonDataRoleOptions = ref([])
+const buttonDataTab = ref('plan')
+const buttonDataDraft = reactive({ perms: {}, fields: {} })
+for (const g of BUTTON_GROUP_DEFS) {
+  buttonDataDraft.perms[g.code] = []
+  buttonDataDraft.fields[g.code] = {}
+}
+const buttonDataLoading = ref(false)
+const buttonDataSaving = ref(false)
+const buttonPermDefs = computed(() => perms.value.filter((p) => !p.is_menu && !p.no_assign))
+const groupPermDefs = (groupCode) => {
+  const codes = BUTTON_GROUP_DEFS.find((g) => g.code === groupCode)?.codes || []
+  return buttonPermDefs.value.filter((p) => codes.includes(p.code))
+}
+const draftPerms = (groupCode) => (buttonDataDraft.perms[groupCode] ??= [])
+const draftFields = (groupCode) => (buttonDataDraft.fields[groupCode] ??= {})
+const fieldDefsOf = (groupCode) => {
+  const base = FIELD_PERM_DEFS[groupCode] || []
+  if (groupCode !== 'plan' && groupCode !== 'issue') return base
+  const selectedProjects = buttonDataProjects.value
+  const allSelected = selectedProjects.includes('ALL')
+  const extras = customFields.value
+    .filter((f) => (groupCode === 'plan' ? f.module === 'plan' : f.module !== 'plan'))
+    .filter((f) => allSelected || !selectedProjects.length || !Array.isArray(f.projects) || !f.projects.length
+      || f.projects.includes('ALL') || f.projects.some((p) => selectedProjects.includes(p)))
+    .map((f) => ({ key: f.key, label: f.label, custom: true }))
+  const seen = new Set(base.map((f) => f.key))
+  return [...base, ...extras.filter((f) => !seen.has(f.key))]
+}
+const canEditButtonRoles = computed(() => buttonDataRoles.value.length > 0
+  && buttonDataRoles.value.every((code) => canEditRolePerms(code)))
+
+async function loadRoleButtonData() {
+  if (!canButtonData || !buttonDataRoles.value.length || !buttonDataProjects.value.length) return
+  buttonDataLoading.value = true
+  try {
+    const res = await getRoleActionPerms(buttonDataRoles.value, buttonDataProjects.value)
+    const grants = res?.grants || []
+    for (const g of BUTTON_GROUP_DEFS) {
+      const codes = new Set()
+      for (const grant of grants) {
+        for (const code of grant.button_codes || []) if (g.codes.includes(code)) codes.add(code)
+      }
+      const fields = {}
+      for (const grant of grants) {
+        for (const rule of grant.field_rules || []) {
+          if (rule.module === g.code && !fields[rule.field_key]) fields[rule.field_key] = rule.mode
+        }
+      }
+      buttonDataDraft.perms[g.code] = [...codes]
+      buttonDataDraft.fields[g.code] = fields
+    }
+  } catch (e) {
+    ElMessage.error(e.message || '按钮权限加载失败')
+  } finally {
+    buttonDataLoading.value = false
+  }
+}
+watch([buttonDataRoles, buttonDataProjects], () => { if (canButtonData) loadRoleButtonData() })
+
+async function saveButtonData() {
+  if (!canEditButtonRoles.value) return ElMessage.warning('管理员角色的权限仅系统管理员角色可修改')
+  if (!buttonDataRoles.value.length || !buttonDataProjects.value.length) {
+    return ElMessage.warning('请先选择项目和角色')
+  }
+  buttonDataSaving.value = true
+  try {
+    const buttonCodes = [...new Set(BUTTON_GROUP_DEFS.flatMap((g) => draftPerms(g.code)))]
+    const fieldRules = BUTTON_GROUP_DEFS.flatMap((g) => fieldDefsOf(g.code).map((f) => ({
+      module: g.code, field_key: f.key, mode: draftFields(g.code)[f.key] || 'edit',
+    })))
+    await putRoleActionPerms({
+      role_codes: buttonDataRoles.value,
+      project_codes: buttonDataProjects.value,
+      button_codes: buttonCodes,
+      field_rules: fieldRules,
+    })
+    ElMessage.success(`已为 ${buttonDataRoles.value.length} 个角色、${buttonDataProjects.value.length} 个项目保存授权`)
+    await loadRoleButtonData()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    buttonDataSaving.value = false
+  }
+}
 
 // ---------- 系统设置 ----------
 const settingsSubTab = ref('plan')
@@ -383,14 +634,88 @@ const todoStatuses = ref([])
 const todoStatusOptions = ref([])
 const todoDaysSaving = ref(false)
 const todoStatusesSaving = ref(false)
+const codeRules = reactive({
+  project: { prefix: 'PRJ', fields: ['YYMMDD'], seqLength: 4 },
+  personnel: { prefix: 'P', fields: ['YYMMDD', 'PROJECT'], seqLength: 4 },
+  issue: { prefix: 'ISS', fields: ['YYMMDD', 'PROJECT'], seqLength: 4 },
+})
+const codeRuleFieldsByType = reactive({ project: [], personnel: [], issue: [] })
+const codeRulesSaving = ref(false)
+const globalLockedCodeRuleTokens = { project: [], personnel: ['PROJECT'], issue: ['PROJECT'] }
+
+const isCodeRuleFieldLocked = (type, token) =>
+  !settingsTargetProjects.value.length && (globalLockedCodeRuleTokens[type] || []).includes(token)
+
+const effectiveCodeRuleFields = (type, fields) => {
+  const list = Array.isArray(fields) ? [...new Set(fields)] : []
+  const locked = settingsTargetProjects.value.length ? [] : (globalLockedCodeRuleTokens[type] || [])
+  return [...new Set([...list, ...locked])]
+}
+
+function enforceGlobalCodeRuleLocks() {
+  for (const type of ['personnel', 'issue']) {
+    const current = codeRules[type].fields || []
+    const next = effectiveCodeRuleFields(type, current)
+    if (next.join('|') !== current.join('|')) codeRules[type].fields = next
+  }
+}
+
+watch([settingsTargetProjects, () => codeRules.personnel.fields, () => codeRules.issue.fields],
+  enforceGlobalCodeRuleLocks, { deep: true })
+
+const groupedCodeRuleFields = (type) => {
+  const groups = new Map()
+  for (const field of codeRuleFieldsByType[type] || []) {
+    if (!groups.has(field.group)) groups.set(field.group, [])
+    groups.get(field.group).push(field)
+  }
+  return [...groups.entries()].map(([label, options]) => ({ label, options }))
+}
+
+function validateCodeRuleConfig(config, label, type) {
+  const prefix = String(config?.prefix || '').trim().toUpperCase()
+  if (!/^[A-Z]{1,8}$/.test(prefix)) {
+    ElMessage.warning(`${label}的开头字母须为 1~8 位字母`)
+    return null
+  }
+  const fields = effectiveCodeRuleFields(type, config?.fields)
+  const allowed = (codeRuleFieldsByType[type] || []).map((f) => f.token)
+  if (!fields.length || fields.length > 5) {
+    ElMessage.warning(`${label}请选择 1~5 个字段`)
+    return null
+  }
+  if (fields.some((f) => !allowed.includes(f))) {
+    ElMessage.warning(`${label}含当前单据不可选字段`)
+    return null
+  }
+  const seqLength = Number(config?.seqLength)
+  if (!Number.isInteger(seqLength) || seqLength < 1 || seqLength > 10) {
+    ElMessage.warning(`${label}的流水号位数须为 1~10`)
+    return null
+  }
+  return { prefix, fields, seqLength }
+}
+
+function codeRulePreview(config, type) {
+  const prefix = String(config?.prefix || '').trim().toUpperCase() || 'XXX'
+  const fields = effectiveCodeRuleFields(type, config?.fields)
+  const samples = Object.fromEntries((codeRuleFieldsByType[type] || []).map((f) => [f.token, f.sample]))
+  const seqLength = Number(config?.seqLength) || 1
+  const parts = [prefix, ...fields.map((f) => `{${f}}`), `{SEQ:${seqLength}}`]
+  return parts.join('-')
+    .replace(/\{SEQ:(\d+)\}/, (_m, n) => String(1).padStart(Number(n), '0'))
+    .replace(/\{([A-Z][A-Z0-9_]*)\}/g, (_m, token) => samples[token] || token)
+}
 
 async function loadSettings() {
   if (!canSettings) return
   const projects = settingsTargetProjects.value
-  const [limit, planLimit, reportLimit, password, days, statuses, cfg] = await Promise.all([
+  const [limit, planLimit, reportLimit, password, days, statuses, rules,
+    projectFields, personnelFields, issueFields, cfg] = await Promise.all([
     getIssueExportLimit(projects), getPlanExportLimit(projects), getReportExportLimit(projects),
     getDefaultUserPassword(projects), getTodoDueDays(projects), getTodoStatuses(projects),
-    http.get('/config/fields'),
+    getCodeRules(projects), getCodeRuleFields('project'), getCodeRuleFields('personnel'),
+    getCodeRuleFields('issue'), http.get('/config/fields'),
   ])
   exportLimit.value = limit
   planExportLimit.value = planLimit
@@ -398,6 +723,11 @@ async function loadSettings() {
   defaultPassword.value = password
   todoDueDays.value = days
   todoStatuses.value = statuses
+  Object.assign(codeRules, rules)
+  enforceGlobalCodeRuleLocks()
+  codeRuleFieldsByType.project = projectFields
+  codeRuleFieldsByType.personnel = personnelFields
+  codeRuleFieldsByType.issue = issueFields
   todoStatusOptions.value = (cfg.dicts?.status || []).map((s) => s.value)
 }
 
@@ -458,6 +788,24 @@ async function saveDefaultPassword() {
   }
 }
 
+async function saveCodeRules() {
+  const project = validateCodeRuleConfig(codeRules.project, '项目编码规则', 'project')
+  const personnel = validateCodeRuleConfig(codeRules.personnel, '人员编码规则', 'personnel')
+  const issue = validateCodeRuleConfig(codeRules.issue, '问题跟踪编码规则', 'issue')
+  if (!project || !personnel || !issue) return
+  if (!checkSettingsTarget()) return
+  codeRulesSaving.value = true
+  try {
+    await putCodeRules({ project, personnel, issue, projects: settingsTargetProjects.value })
+    ElMessage.success(`${settingsScopeLabel.value}：编码规则已保存`)
+    await loadSettings()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    codeRulesSaving.value = false
+  }
+}
+
 async function saveTodoDueDays() {
   const value = Number(todoDueDays.value)
   if (!Number.isInteger(value) || value < 0 || value > 365) {
@@ -497,13 +845,18 @@ async function loadMonitor() {
   if (!canMonitor || monitorLoading.value) return
   monitorLoading.value = true
   try {
-    monitor.value = await getMonitorStatus()
+    monitor.value = await getMonitorStatus(settingsTargetProjects.value)
     monitorUpdatedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   } catch (e) {
     ElMessage.error(e.message || '系统状态加载失败')
   } finally {
     monitorLoading.value = false
   }
+}
+
+function onSettingsProjectChange() {
+  loadSettings()
+  loadMonitor()
 }
 
 const serverAccessCombo = computed(() =>
@@ -520,7 +873,7 @@ const redisConnectionCombo = computed(() => {
 })
 
 async function loadPortSettings() {
-  if (!canMonitor) return
+  if (!canSystemMonitor) return
   try {
     portConfig.value = await getPortConfig()
   } catch (e) {
@@ -556,7 +909,7 @@ async function savePortSettings() {
 }
 
 async function loadIdleSettings() {
-  if (!canMonitor) return
+  if (!canSystemMonitor) return
   try {
     idleTimeout.value = await getIdleTimeout()
   } catch (e) {
@@ -620,13 +973,152 @@ async function kickSession(row) {
   }
 }
 
+// ---------- 系统备份 ----------
+const formatBytes = (bytes) => {
+  const value = Number(bytes || 0)
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`
+  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+const backupPayload = (source) => ({
+  enabled: !!source.enabled,
+  frequency: source.frequency,
+  hour: Number(source.hour),
+  minute: Number(source.minute),
+  interval_hours: Number(source.interval_hours),
+  scope: source.scope,
+  projects: source.scope === 'projects' ? [...source.projects] : [],
+  backup_dir: source.backup_dir || '',
+  retention_days: Number(source.retention_days),
+})
+
+async function loadBackup() {
+  if (!canBackup.value || backupLoading.value) return
+  backupLoading.value = true
+  try {
+    const [cfg, records, stats] = await Promise.all([
+      getBackupConfig(), listBackupRecords(100), getBackupStats(),
+    ])
+    Object.assign(backupConfig, cfg || {})
+    backupRecords.value = records || []
+    backupStats.value = stats || {}
+  } catch (e) {
+    ElMessage.error(e.message || '系统备份数据加载失败')
+  } finally {
+    backupLoading.value = false
+  }
+}
+
+async function saveBackupSettings() {
+  if (backupConfig.scope === 'projects' && !backupConfig.projects.length) {
+    return ElMessage.warning('自动备份按项目执行时，请至少选择一个项目')
+  }
+  backupSaving.value = true
+  try {
+    Object.assign(backupConfig, await saveBackupConfigApi(backupPayload(backupConfig)))
+    ElMessage.success('自动备份配置已保存')
+  } catch (e) {
+    ElMessage.error(e.message || '自动备份配置保存失败')
+  } finally {
+    backupSaving.value = false
+  }
+}
+
+async function runManualBackup() {
+  if (backupManual.scope === 'projects' && !backupManual.projects.length) {
+    return ElMessage.warning('按项目备份时，请至少选择一个项目')
+  }
+  const label = backupManual.scope === 'all' ? '全量数据' : projectLabels(backupManual.projects)
+  const dirLabel = backupManual.backup_dir ? `目录：${backupManual.backup_dir}` : '默认目录'
+  await ElMessageBox.confirm(`确认立即备份：${label}？\n存放${dirLabel}`, '手工备份', { type: 'info' })
+  backupRunning.value = true
+  try {
+    const record = await runBackupApi({
+      mode: 'manual', scope: backupManual.scope,
+      projects: backupManual.scope === 'projects' ? [...backupManual.projects] : [],
+      backup_dir: backupManual.backup_dir || '',
+    })
+    ElMessage.success(`备份 #${record.id} 已生成`)
+    await loadBackup()
+  } catch (e) {
+    ElMessage.error(e.message || '备份失败')
+  } finally {
+    backupRunning.value = false
+  }
+}
+
+async function downloadBackupRecord(row) {
+  try {
+    await downloadBackupApi(row.id, row.file_name || `backup-${row.id}`)
+  } catch (e) {
+    ElMessage.error(e.message || '备份下载失败')
+  }
+}
+
+async function restoreBackupRecord(row) {
+  await ElMessageBox.confirm(
+    `确认使用备份 #${row.id} 恢复数据？\n${row.scope === 'all' ? '全量恢复会覆盖当前数据库，请先确认已保存现场。' : '项目恢复仅覆盖所选项目的数据。'}`,
+    '恢复备份', { type: 'warning', confirmButtonText: '确认恢复' },
+  )
+  try {
+    await restoreBackupApi(row.id)
+    ElMessage.success('备份恢复完成')
+    await loadBackup()
+  } catch (e) {
+    ElMessage.error(e.message || '备份恢复失败')
+  }
+}
+
+function openPathPicker(target) {
+  pathPickerTarget.value = target
+  pathPickerMode.value = target === 'restore' ? 'file' : 'dir'
+  pathPickerInitial.value = target === 'manual'
+    ? backupManual.backup_dir
+    : target === 'auto' ? backupConfig.backup_dir : restoreFilePath.value
+  pathPickerVisible.value = true
+}
+
+function onPathPickerConfirm(selectedPath) {
+  if (pathPickerTarget.value === 'manual') backupManual.backup_dir = selectedPath
+  else if (pathPickerTarget.value === 'auto') backupConfig.backup_dir = selectedPath
+  else if (pathPickerTarget.value === 'restore') restoreFilePath.value = selectedPath
+}
+
+async function restoreByFilePath() {
+  if (!restoreFilePath.value) return ElMessage.warning('请先选择备份文件')
+  const isDump = /\.dump$/i.test(restoreFilePath.value)
+  await ElMessageBox.confirm(
+    `确认使用以下备份文件恢复数据？\n${restoreFilePath.value}\n${isDump ? '全量归档恢复会覆盖当前数据库，请先确认已保存现场。' : 'SQL 补丁恢复仅覆盖备份中包含的项目数据。'}`,
+    '按文件恢复', { type: 'warning', confirmButtonText: '确认恢复' },
+  )
+  try {
+    await restoreBackupFileApi(restoreFilePath.value)
+    ElMessage.success('备份文件恢复完成')
+    await loadBackup()
+  } catch (e) {
+    ElMessage.error(e.message || '备份文件恢复失败')
+  }
+}
+
 onMounted(async () => {
   loading.value = true
   try {
     await loadBase()
+    const defaults = [...auth.defaultProjects]
+    usersProjectFilter.value = [...defaults]
+    rolesProjectFilter.value = [...defaults]
+    matrixTargetProject.value = auth.scope ? (defaults[0] || projectOptions.value[0]?.value || '') : 'ALL'
+    settingsProjectFilter.value = [...defaults]
+    if (canButtonData) {
+      buttonDataProjects.value = auth.scope ? [...defaults] : ['ALL']
+      buttonDataRoles.value = buttonDataRoleOptions.value[0]?.code
+        ? [buttonDataRoleOptions.value[0].code] : []
+      await loadRoleButtonData()
+    }
     await Promise.all([
       loadUsers(), loadAllUsers(), loadMatrix(), loadSettings(),
-      loadMonitor(), loadPortSettings(), loadIdleSettings(),
+      loadMonitor(), loadPortSettings(), loadIdleSettings(), loadBackup(),
     ])
     toggleMonitorAuto(monitorAutoRefresh.value)
   } catch (e) {
@@ -734,8 +1226,8 @@ onBeforeUnmount(() => {
 
       <!-- ========== 权限位（只读） ========== -->
       <el-tab-pane v-if="canPerms" label="权限位" name="permissions">
-        <div class="toolbar"><span class="tip">可切换「禁止分配」开关；禁止分配的权限不可在「角色权限」页签授权，勾选时将清除其已有授权</span></div>
-        <el-table :data="perms" size="small" border stripe max-height="calc(100vh - 230px)">
+        <div class="toolbar"><span class="tip">此处仅维护菜单/页签级权限；功能级权限不在本页配置。可切换「禁止分配」开关，禁止分配的权限不可在「角色权限」页签授权。</span></div>
+        <el-table :data="menuPerms" size="small" border stripe max-height="calc(100vh - 230px)">
           <el-table-column prop="code" label="编码" width="150" />
           <el-table-column prop="module" label="模块" width="120" />
           <el-table-column prop="name" label="名称" width="200" />
@@ -751,13 +1243,13 @@ onBeforeUnmount(() => {
       <!-- ========== 角色权限矩阵 ========== -->
       <el-tab-pane v-if="canMatrix" label="角色权限" name="matrix">
         <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-          title="勾选即生效前需点列头「保存」；权限变更后用户下次登录/刷新档案生效" />
+          title="按项目隔离配置菜单权限：ALL 为全局默认，具体项目互不影响；勾选后需点列头「保存」" />
         <div class="toolbar">
-          <el-select v-model="matrixProjectFilter" multiple collapse-tags clearable placeholder="按角色所属项目过滤" style="width:260px"
+          <el-select v-model="matrixTargetProject" placeholder="配置项目" style="width:260px"
             @change="loadMatrix">
-            <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
+            <el-option v-for="p in projectSelectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
-          <span class="tip">共 {{ filteredMatrixRoles.length }} 个角色</span>
+          <span class="tip">当前项目：{{ projectLabel(matrixTargetProject) }}，共 {{ filteredMatrixRoles.length }} 个角色</span>
         </div>
         <div class="matrix-wrap">
           <table class="matrix">
@@ -805,37 +1297,149 @@ onBeforeUnmount(() => {
         </div>
       </el-tab-pane>
 
+      <!-- ========== 按钮权限 ========== -->
+      <el-tab-pane v-if="canButtonData" label="按钮权限" name="button-data">
+        <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
+          title="按项目和角色批量授权：管理员角色默认拥有全部权限，无需在此配置；选择多个项目、多个非管理员角色后统一配置。" />
+        <div class="toolbar">
+          <span class="ops-label">项目</span>
+          <el-select v-model="buttonDataProjects" multiple collapse-tags collapse-tags-tooltip filterable clearable
+            placeholder="全部项目" style="width:280px">
+            <el-option v-for="p in projectSelectOptions" :key="p.value" :value="p.value" :label="p.label" />
+          </el-select>
+          <span class="ops-label">角色</span>
+          <el-select v-model="buttonDataRoles" multiple collapse-tags collapse-tags-tooltip filterable clearable
+            placeholder="全部角色" style="width:260px">
+            <el-option v-for="r in buttonDataRoleOptions" :key="r.code" :value="r.code" :label="`${r.code} ${r.name}`" />
+          </el-select>
+          <el-button :loading="buttonDataLoading" @click="loadRoleButtonData">刷新配置</el-button>
+          <el-button type="primary" :loading="buttonDataSaving" :disabled="!canEditButtonRoles" @click="saveButtonData">
+            保存授权
+          </el-button>
+          <span class="tip">批量授权按页签配置；每个页签上半部分为按钮权限，下半部分为字段权限。</span>
+        </div>
+
+        <el-tabs v-model="buttonDataTab" type="card" class="bd-tabs" v-loading="buttonDataLoading">
+          <el-tab-pane v-for="g in BUTTON_GROUP_DEFS" :key="g.code" :label="g.label" :name="g.code">
+            <el-card shadow="never" class="bd-section">
+              <template #header>按钮权限配置</template>
+              <el-checkbox-group v-model="buttonDataDraft.perms[g.code]" class="bd-checks">
+                <el-checkbox v-for="p in groupPermDefs(g.code)" :key="p.code" :value="p.code" :label="p.name">
+                  {{ p.name }} <span class="bd-code">{{ p.code }}</span>
+                </el-checkbox>
+              </el-checkbox-group>
+              <div v-if="!groupPermDefs(g.code).length" class="tip">该菜单暂无可配置按钮权限</div>
+            </el-card>
+
+            <el-card shadow="never" class="bd-section" style="margin-top:12px">
+              <template #header>字段权限配置</template>
+              <el-table v-if="fieldDefsOf(g.code).length" :data="fieldDefsOf(g.code)" border size="small">
+                <el-table-column label="字段" min-width="160">
+                  <template #default="{ row }">
+                    {{ row.label }}
+                    <el-tag v-if="row.custom" size="small" type="info" style="margin-left:6px">自定义</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="key" label="字段编码" min-width="180" />
+                <el-table-column label="权限" width="160">
+                  <template #default="{ row }">
+                    <el-select v-model="buttonDataDraft.fields[g.code][row.key]" :disabled="!canEditButtonRoles" size="small"
+                      style="width:120px">
+                      <el-option v-for="m in FIELD_MODE_OPTIONS" :key="m.value" :value="m.value" :label="m.label" />
+                    </el-select>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <div v-else class="tip">该菜单暂无字段权限配置</div>
+            </el-card>
+          </el-tab-pane>
+        </el-tabs>
+      </el-tab-pane>
+
       <!-- ========== 预警规则 ========== -->
       <el-tab-pane v-if="canAlerts" label="预警规则" name="alerts">
+        <el-tabs v-model="alertModule" type="card" class="settings-sub-tabs" @tab-change="onAlertModuleChange">
+          <el-tab-pane label="问题跟踪" name="issue" />
+          <el-tab-pane label="项目计划" name="plan" />
+        </el-tabs>
         <div class="toolbar">
-          <span class="tip">启用后规则在首页工作台「预警事项」实时生效；custTest 的天数为已解决后未完成客户测试的容忍天数</span>
+          <el-select v-model="alertProjectFilter" multiple collapse-tags clearable filterable
+            placeholder="按项目过滤预警规则" style="width:260px" @change="loadAlerts">
+            <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
+          </el-select>
+          <el-button type="primary" @click="openAlertDialog">追加常规预警</el-button>
+          <span class="tip">全局已配置的规则不再出现在追加列表；项目级规则覆盖全部项目规则；系统预置规则只读</span>
         </div>
         <el-table :data="alertRules" size="small" border max-height="calc(100vh - 230px)">
-          <el-table-column prop="key" label="规则键" width="120" />
-          <el-table-column prop="label" label="说明" min-width="240" />
-          <el-table-column label="系统预置" width="100">
-            <template #default="{ row }"><el-switch v-model="row.preset" @change="saveAlertRule(row)" /></template>
+          <el-table-column prop="key" label="规则键" width="130" />
+          <el-table-column prop="label" label="说明" min-width="180" />
+          <el-table-column label="适用项目" min-width="180">
+            <template #default="{ row }">{{ projectLabels(row.projects) }}</template>
+          </el-table-column>
+          <el-table-column label="系统预置" width="90">
+            <template #default="{ row }">
+              <el-tag v-if="row.preset" type="info" size="small">预置</el-tag>
+              <span v-else class="tip">—</span>
+            </template>
           </el-table-column>
           <el-table-column label="启用" width="80">
             <template #default="{ row }">
-              <el-switch v-model="row.enabled" @change="saveAlertRule(row)" />
+              <el-switch v-model="row.enabled" :disabled="row.preset" @change="saveAlertRule(row)" />
             </template>
           </el-table-column>
-          <el-table-column label="阈值(天)" width="130">
+          <el-table-column label="阈值(天)" width="120">
             <template #default="{ row }">
-              <el-input-number v-if="row.key === 'custTest'" v-model="row.days" :min="1" :max="90" size="small"
-                @change="saveAlertRule(row)" />
+              <el-input-number v-if="alertNeedsDays(row.key)" v-model="row.days" :min="1" :max="365" size="small"
+                :disabled="row.preset" @change="saveAlertRule(row)" />
+              <span v-else class="tip">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="90" fixed="right">
+            <template #default="{ row }">
+              <el-button v-if="!row.preset" link type="danger" size="small" @click="removeAlertRule(row)">删除</el-button>
               <span v-else class="tip">—</span>
             </template>
           </el-table-column>
         </el-table>
+
+        <el-dialog v-model="alertDialog" title="追加常规预警" width="520px" destroy-on-close>
+          <el-form ref="alertFormRef" :model="alertForm" :rules="alertFormRules" label-width="100px">
+            <el-form-item label="预警字段" prop="key">
+              <el-select v-model="alertForm.key" placeholder="选择常规预警字段" style="width:100%"
+                @change="onAlertKeyChange">
+                <el-option v-for="o in alertRuleOptions" :key="o.key" :value="o.key"
+                  :label="`${o.label}（${o.field}）`" />
+              </el-select>
+              <div class="tip">{{ alertOptionOf(alertForm.key)?.desc }}</div>
+            </el-form-item>
+            <el-form-item label="说明">
+              <el-input v-model="alertForm.label" maxlength="128" placeholder="选填，默认使用字段名称" />
+            </el-form-item>
+            <el-form-item label="适用项目" prop="projects">
+              <el-select v-model="alertForm.projects" multiple collapse-tags collapse-tags-tooltip filterable
+                placeholder="选择适用项目" style="width:100%">
+                <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="启用">
+              <el-switch v-model="alertForm.enabled" />
+            </el-form-item>
+            <el-form-item v-if="alertNeedsDays(alertForm.key)" label="阈值(天)">
+              <el-input-number v-model="alertForm.days" :min="1" :max="365" controls-position="right" />
+            </el-form-item>
+          </el-form>
+          <template #footer>
+            <el-button @click="alertDialog = false">取消</el-button>
+            <el-button type="primary" :loading="alertSaving" @click="saveNewAlertRule">追加</el-button>
+          </template>
+        </el-dialog>
       </el-tab-pane>
 
       <!-- ========== 系统设置 ========== -->
       <el-tab-pane v-if="canSettings" label="系统设置" name="settings">
         <div class="toolbar">
           <el-select v-model="settingsProjectFilter" multiple collapse-tags clearable placeholder="按项目过滤设置" style="width:260px"
-            @change="loadSettings">
+            @change="onSettingsProjectChange">
             <el-option v-for="p in projectSelectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
           <span class="tip">
@@ -930,6 +1534,65 @@ onBeforeUnmount(() => {
                 <el-button type="primary" :disabled="settingsFieldsDisabled" :loading="passwordSaving"
                   @click="saveDefaultPassword">保存默认密码</el-button>
               </el-form-item>
+              <el-divider content-position="left">编码规则</el-divider>
+              <div class="tip" style="margin-bottom: 12px">
+                按“开头字母 + 日期/单据字段 + 流水号位数”配置；全局默认的“项目/所属项目”为必选，不可移除，其他字段可在具体项目中调整。流水号按项目隔离（项目编码按公司隔离）。
+              </div>
+              <el-form-item label="项目编码规则">
+                <div style="display:flex; align-items:center; gap:8px; width:100%">
+                  <el-input v-model="codeRules.project.prefix" :disabled="settingsFieldsDisabled" maxlength="8"
+                    placeholder="PRJ" style="width:80px" />
+                  <el-select v-model="codeRules.project.fields" multiple collapse-tags collapse-tags-tooltip filterable
+                    :disabled="settingsFieldsDisabled" placeholder="选择字段" style="width:220px">
+                    <el-option-group v-for="g in groupedCodeRuleFields('project')" :key="g.label" :label="g.label">
+                      <el-option v-for="f in g.options" :key="f.token" :value="f.token" :label="f.label"
+                        :disabled="isCodeRuleFieldLocked('project', f.token)" />
+                    </el-option-group>
+                  </el-select>
+                  <el-input-number v-model="codeRules.project.seqLength" :min="1" :max="10"
+                    :disabled="settingsFieldsDisabled" controls-position="right" style="width:90px" />
+                </div>
+                <div class="tip">示例：{{ codeRulePreview(codeRules.project, 'project') }}</div>
+              </el-form-item>
+              <el-form-item label="人员编码规则">
+                <div style="display:flex; align-items:center; gap:8px; width:100%">
+                  <el-input v-model="codeRules.personnel.prefix" :disabled="settingsFieldsDisabled" maxlength="8"
+                    placeholder="P" style="width:80px" />
+                  <el-select v-model="codeRules.personnel.fields" multiple collapse-tags collapse-tags-tooltip filterable
+                    :disabled="settingsFieldsDisabled" placeholder="选择字段" style="width:220px">
+                    <el-option-group v-for="g in groupedCodeRuleFields('personnel')" :key="g.label" :label="g.label">
+                      <el-option v-for="f in g.options" :key="f.token" :value="f.token"
+                        :label="isCodeRuleFieldLocked('personnel', f.token) ? `${f.label}（全局必选，不可移除）` : f.label"
+                        :disabled="isCodeRuleFieldLocked('personnel', f.token)" />
+                    </el-option-group>
+                  </el-select>
+                  <el-input-number v-model="codeRules.personnel.seqLength" :min="1" :max="10"
+                    :disabled="settingsFieldsDisabled" controls-position="right" style="width:90px" />
+                </div>
+                <div class="tip">示例：{{ codeRulePreview(codeRules.personnel, 'personnel') }}</div>
+              </el-form-item>
+              <el-form-item label="问题跟踪编码规则">
+                <div style="display:flex; align-items:center; gap:8px; width:100%">
+                  <el-input v-model="codeRules.issue.prefix" :disabled="settingsFieldsDisabled" maxlength="8"
+                    placeholder="ISS" style="width:80px" />
+                  <el-select v-model="codeRules.issue.fields" multiple collapse-tags collapse-tags-tooltip filterable
+                    :disabled="settingsFieldsDisabled" placeholder="选择字段" style="width:220px">
+                    <el-option-group v-for="g in groupedCodeRuleFields('issue')" :key="g.label" :label="g.label">
+                      <el-option v-for="f in g.options" :key="f.token" :value="f.token"
+                        :label="isCodeRuleFieldLocked('issue', f.token) ? `${f.label}（全局必选，不可移除）` : f.label"
+                        :disabled="isCodeRuleFieldLocked('issue', f.token)" />
+                    </el-option-group>
+                  </el-select>
+                  <el-input-number v-model="codeRules.issue.seqLength" :min="1" :max="10"
+                    :disabled="settingsFieldsDisabled" controls-position="right" style="width:90px" />
+                </div>
+                <div class="tip">示例：{{ codeRulePreview(codeRules.issue, 'issue') }}</div>
+              </el-form-item>
+              <el-form-item>
+                <el-button type="primary" :disabled="settingsFieldsDisabled" :loading="codeRulesSaving"
+                  @click="saveCodeRules">保存编码规则</el-button>
+              </el-form-item>
+              <el-divider content-position="left">会话安全</el-divider>
               <el-form-item label="无操作自动下线（分钟）">
                 <div style="display:flex; align-items:center; gap:12px; width:100%">
                   <el-input-number v-model="idleTimeout.minutes" :min="1" :max="10080"
@@ -943,7 +1606,7 @@ onBeforeUnmount(() => {
               </el-form-item>
             </el-form>
           </el-tab-pane>
-          <el-tab-pane v-if="canMonitor" label="用户监控" name="user-monitor">
+          <el-tab-pane v-if="canUserMonitor" label="用户监控" name="user-monitor">
             <div class="toolbar">
               <el-button :loading="monitorLoading" @click="loadMonitor">刷新</el-button>
               <span class="tip">最后更新：{{ monitorUpdatedAt || '—' }}</span>
@@ -1009,7 +1672,7 @@ onBeforeUnmount(() => {
       </el-tab-pane>
 
       <!-- ========== 系统状态监控 ========== -->
-      <el-tab-pane v-if="canMonitor" label="系统状态监控" name="monitor">
+      <el-tab-pane v-if="canSystemMonitor" label="系统状态监控" name="monitor">
         <div class="toolbar">
           <el-button type="primary" :loading="monitorLoading" @click="loadMonitor">刷新</el-button>
           <el-switch v-model="monitorAutoRefresh" active-text="每 30 秒自动刷新" @change="toggleMonitorAuto" />
@@ -1129,8 +1792,149 @@ onBeforeUnmount(() => {
           </el-col>
         </el-row>
       </el-tab-pane>
+
+      <!-- ========== 系统备份 ========== -->
+      <el-tab-pane v-if="canBackup" label="系统备份" name="backup">
+        <div class="toolbar">
+          <el-button :loading="backupLoading" @click="loadBackup">刷新</el-button>
+          <el-radio-group v-model="backupManual.scope">
+            <el-radio-button value="all">全量备份</el-radio-button>
+            <el-radio-button value="projects">按项目备份</el-radio-button>
+          </el-radio-group>
+          <el-select v-if="backupManual.scope === 'projects'" v-model="backupManual.projects" multiple filterable
+            collapse-tags clearable placeholder="选择备份项目" style="width:280px">
+            <el-option v-for="p in backupProjectOptions" :key="p.value" :value="p.value" :label="p.label" />
+          </el-select>
+          <el-input v-model="backupManual.backup_dir" clearable style="width:320px"
+            placeholder="存放目录（留空用默认）">
+            <template #append><el-button @click="openPathPicker('manual')">选择</el-button></template>
+          </el-input>
+          <el-button type="primary" :loading="backupRunning" @click="runManualBackup">立即备份</el-button>
+        </div>
+        <el-alert type="warning" :closable="false" show-icon style="margin-bottom:12px"
+          title="仅系统管理员可操作；备份目录可通过“选择”按钮浏览服务端磁盘目录，留空使用默认 backups 目录；恢复前请先保存现场。" />
+
+        <el-row :gutter="16">
+          <el-col :xs="24" :md="10">
+            <el-card shadow="never" header="自动备份配置">
+              <el-form label-width="110px" class="backup-config-form">
+                <el-form-item label="启用自动备份">
+                  <el-switch v-model="backupConfig.enabled" />
+                </el-form-item>
+                <el-form-item label="备份范围">
+                  <el-radio-group v-model="backupConfig.scope">
+                    <el-radio-button value="all">全部数据</el-radio-button>
+                    <el-radio-button value="projects">指定项目</el-radio-button>
+                  </el-radio-group>
+                </el-form-item>
+                <el-form-item v-if="backupConfig.scope === 'projects'" label="备份项目">
+                  <el-select v-model="backupConfig.projects" multiple filterable collapse-tags clearable
+                    placeholder="选择自动备份项目" style="width:100%">
+                    <el-option v-for="p in backupProjectOptions" :key="p.value" :value="p.value" :label="p.label" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="执行频率">
+                  <el-radio-group v-model="backupConfig.frequency">
+                    <el-radio-button value="daily">每天</el-radio-button>
+                    <el-radio-button value="interval">间隔</el-radio-button>
+                  </el-radio-group>
+                </el-form-item>
+                <el-form-item v-if="backupConfig.frequency === 'daily'" label="执行时间">
+                  <div class="backup-inline">
+                    <el-input-number v-model="backupConfig.hour" :min="0" :max="23" controls-position="right" />
+                    <span>时</span>
+                    <el-input-number v-model="backupConfig.minute" :min="0" :max="59" controls-position="right" />
+                    <span>分</span>
+                  </div>
+                </el-form-item>
+                <el-form-item v-else label="间隔小时">
+                  <el-input-number v-model="backupConfig.interval_hours" :min="1" :max="720" controls-position="right" />
+                </el-form-item>
+                <el-form-item label="备份目录">
+                  <div style="width:100%">
+                    <el-input v-model="backupConfig.backup_dir" clearable
+                      placeholder="留空使用默认 backups 目录">
+                      <template #append><el-button @click="openPathPicker('auto')">选择</el-button></template>
+                    </el-input>
+                    <div class="tip" style="margin-top:4px">可点“选择”浏览服务端磁盘目录；也可直接输入相对路径或绝对路径。</div>
+                  </div>
+                </el-form-item>
+                <el-form-item label="保留天数">
+                  <el-input-number v-model="backupConfig.retention_days" :min="1" :max="365" controls-position="right" />
+                </el-form-item>
+                <el-form-item label="下次执行">
+                  <span class="tip">{{ formatDateTime(backupConfig.next_run_at) }}</span>
+                </el-form-item>
+                <el-form-item>
+                  <el-button type="primary" :loading="backupSaving" @click="saveBackupSettings">保存自动备份配置</el-button>
+                </el-form-item>
+              </el-form>
+            </el-card>
+          </el-col>
+          <el-col :xs="24" :md="14">
+            <el-card shadow="never" header="备份概览">
+              <div class="status-counts">
+                <div class="status-count"><div class="label">备份总数</div><div class="value primary">{{ backupStats.total || 0 }}</div></div>
+                <div class="status-count"><div class="label">成功</div><div class="value success">{{ backupStats.success || 0 }}</div></div>
+                <div class="status-count"><div class="label">失败</div><div class="value warning">{{ backupStats.failed || 0 }}</div></div>
+                <div class="status-count"><div class="label">占用空间</div><div class="value">{{ formatBytes(backupStats.total_bytes) }}</div></div>
+              </div>
+              <div class="tip" style="margin-top:10px">最近成功备份：{{ formatDateTime(backupStats.last_success_at) }}</div>
+            </el-card>
+            <el-card shadow="never" header="备份记录" style="margin-top:16px">
+              <div class="toolbar">
+                <el-input v-model="restoreFilePath" readonly clearable style="width:380px"
+                  placeholder="选择备份文件后可按文件恢复">
+                  <template #append><el-button @click="openPathPicker('restore')">选择文件</el-button></template>
+                </el-input>
+                <el-button type="danger" :disabled="!restoreFilePath" @click="restoreByFilePath">恢复选中文件</el-button>
+              </div>
+              <el-table :data="backupRecords" size="small" border max-height="360">
+                <el-table-column prop="id" label="编号" width="70" />
+                <el-table-column label="方式" width="80">
+                  <template #default="{ row }">{{ row.mode === 'auto' ? '自动' : '手工' }}</template>
+                </el-table-column>
+                <el-table-column label="范围" min-width="150">
+                  <template #default="{ row }">{{ row.scope === 'all' ? '全部数据' : projectLabels(row.projects) }}</template>
+                </el-table-column>
+                <el-table-column label="存放目录" min-width="150" show-overflow-tooltip>
+                  <template #default="{ row }">{{ row.backup_dir || '默认目录' }}</template>
+                </el-table-column>
+                <el-table-column label="状态" width="90">
+                  <template #default="{ row }">
+                    <el-tag :type="row.status === 'success' ? 'success' : row.status === 'failed' ? 'danger' : 'warning'" size="small">
+                      {{ row.status === 'success' ? '成功' : row.status === 'failed' ? '失败' : '进行中' }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="大小" width="90">
+                  <template #default="{ row }">{{ formatBytes(row.size_bytes) }}</template>
+                </el-table-column>
+                <el-table-column label="开始时间" width="170">
+                  <template #default="{ row }">{{ formatDateTime(row.started_at) }}</template>
+                </el-table-column>
+                <el-table-column prop="triggered_by" label="触发人" width="120" />
+                <el-table-column label="操作" width="140" fixed="right">
+                  <template #default="{ row }">
+                    <el-button link type="primary" size="small" :disabled="row.status !== 'success'"
+                      @click="downloadBackupRecord(row)">下载</el-button>
+                    <el-button link type="danger" size="small" :disabled="row.status !== 'success'"
+                      @click="restoreBackupRecord(row)">恢复</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <el-empty v-if="!backupRecords.length" description="暂无备份记录" />
+            </el-card>
+          </el-col>
+        </el-row>
+      </el-tab-pane>
+
+      <!-- ========== 许可管理 ========== -->
+      <el-tab-pane v-if="canLicense" label="许可管理" name="license">
+        <LicenseManager />
+      </el-tab-pane>
     </el-tabs>
-    <el-empty v-if="!canSecurity && !canArchive && !canAlert && !canMonitor" description="当前账号暂无用户与权限相关操作权限" />
+    <el-empty v-if="!canSecurity && !canArchive && !canAlert && !canMonitor && !canBackup && !canLicense" description="当前账号暂无用户与权限相关操作权限" />
 
     <!-- 用户编辑 -->
     <el-dialog v-model="userDialog" :title="editingUser ? `编辑用户 ${editingUser.username}` : '新增用户'" width="520px">
@@ -1224,12 +2028,22 @@ onBeforeUnmount(() => {
         <el-button type="primary" :loading="roleSaving" @click="saveRoleArchive">保存</el-button>
       </template>
     </el-dialog>
+
+    <BackupPathPicker v-model="pathPickerVisible" :mode="pathPickerMode" :title="pathPickerTitle"
+      :initial-path="pathPickerInitial" @confirm="onPathPickerConfirm" />
   </div>
 </template>
 
 <style scoped>
 .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .tip { font-size: 12px; color: var(--el-text-color-secondary); }
+.button-data-groups { min-height: 180px; }
+.bd-group-hd { display: flex; align-items: center; justify-content: space-between; font-weight: 600; }
+.bd-label { font-size: 12px; color: var(--el-text-color-secondary); margin-bottom: 8px; }
+.bd-checks { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.bd-code { margin-left: 4px; font-size: 11px; color: var(--el-text-color-placeholder); }
+.bd-tabs { min-height: 360px; }
+.bd-section { margin-bottom: 12px; }
 .status-counts { display: flex; flex-wrap: wrap; gap: 12px; }
 .status-count { flex: 1 1 130px; padding: 12px 14px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; background: var(--el-fill-color-blank); }
 .status-count .label { font-size: 12px; color: var(--el-text-color-secondary); }
@@ -1249,6 +2063,9 @@ onBeforeUnmount(() => {
 .matrix th.first { width: 220px; }
 .role-hd { font-weight: 600; }
 .role-sub { font-size: 11px; color: var(--el-text-color-secondary); font-weight: 400; }
+.backup-config-form { margin-top: 4px; }
+.backup-inline { display: flex; align-items: center; gap: 8px; }
+.backup-inline .el-input-number { width: 110px; }
 .role-ops { margin-top: 2px; }
 .matrix .cell { text-align: center; }
 .group-row td { background: var(--el-fill-color-lighter); font-weight: 600; text-align: left; }

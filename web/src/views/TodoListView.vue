@@ -1,7 +1,7 @@
 <script setup>
 // 待办聚合清单：问题 + 项目计划 + 手工待办，按待办类型分类展示
-import { ref, reactive, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import BackHome from '@/components/BackHome.vue'
 import MultiCheckboxSelect from '@/components/MultiCheckboxSelect.vue'
@@ -11,6 +11,7 @@ import { listPlans } from '@/api/projectPlans'
 import { listAggregatedTodos, listTodos, updateTodo } from '@/api/home'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 const TYPES = ['问题', '计划', '手工']
 const PRIO_LABEL = { C: '关键', H: '高', M: '中', L: '低' }
@@ -21,7 +22,9 @@ const todos = ref([])
 const loading = ref(false)
 const activeType = ref('全部')
 const owner = ref('')
-const project = ref('')
+const parseProjectCodes = (v) => [...new Set(String(v || '').split(',').map((s) => s.trim()).filter(Boolean))]
+const project = ref(parseProjectCodes(route.query.project))
+if (!project.value.length) project.value = [...auth.defaultProjects]
 const owners = ref([])
 const projectOptions = ref([])
 const todoTypes = ref([...TYPES])
@@ -83,7 +86,7 @@ async function load() {
   try {
     const params = {}
     if (owner.value) params.owner = owner.value
-    if (project.value) params.project = project.value
+    if (project.value.length) params.project = project.value.join(',')
     const [agg, manual, plans] = await Promise.all([
       listAggregatedTodos(params), listTodos(), listPlans({}).catch(() => []),
     ])
@@ -97,6 +100,13 @@ async function load() {
     loading.value = false
   }
 }
+watch(() => route.query.project, (value) => {
+  const next = parseProjectCodes(value)
+  const normalized = next.length ? next : [...auth.defaultProjects]
+  if (normalized.join(',') === project.value.join(',')) return
+  project.value = normalized
+  load()
+})
 function openRow(row) {
   if (row.source === 'issue') {
     router.push({
@@ -146,7 +156,7 @@ onMounted(async () => {
     <div class="toolbar">
       <BackHome />
       <span class="title">待办聚合清单</span>
-      <el-select v-model="project" clearable filterable placeholder="按项目筛选" style="width: 160px" @change="load">
+      <el-select v-model="project" multiple collapse-tags clearable filterable placeholder="按项目筛选" style="width: 220px" @change="load">
         <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
       </el-select>
       <el-select v-if="auth.has('PROJECT_ALL')" v-model="owner" clearable filterable placeholder="按负责人筛选" style="width: 150px" @change="load">

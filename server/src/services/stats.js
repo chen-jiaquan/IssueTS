@@ -4,7 +4,8 @@ import ExcelJS from 'exceljs'
 import { pool } from '../db/pool.js'
 import { iterateIssuesForExport } from './issues.js'
 import { getReportExportLimit } from './settings.js'
-import { getCalendarMap } from './workCalendar.js'
+import { getCalendarMaps, GLOBAL_CALENDAR_PROJECT } from './workCalendar.js'
+import { parseProjectFilter } from '../utils/projectFilter.js'
 import { HttpError, ERR } from '../utils/resp.js'
 
 // 行维度 → 实际字段（dim=owner 时按 personField 二选一）
@@ -80,24 +81,26 @@ export async function loadMatrix(query, scope) {
     throw new HttpError(400, ERR.VALIDATION, '统计周期非法')
   }
   const gran = ['day', 'week', 'month'].includes(query.granularity) ? query.granularity : 'month'
-  const project = query.project || null
-  const calendarMap = await getCalendarMap()
+  const projects = parseProjectFilter(query.project)
+  const calendarMaps = await getCalendarMaps(projects)
+  const globalCalendar = calendarMaps.get(GLOBAL_CALENDAR_PROJECT) || new Map()
   const { rows: tasks } = await pool.query(
-    `SELECT p.owner, p.start_date, p.end_date
+    `SELECT p.project, p.owner, p.start_date, p.end_date
        FROM project_plans p
       WHERE ($1::text[] IS NULL OR p.project = ANY($1::text[]))
-        AND ($2::text IS NULL OR p.project = $2)
+        AND ($2::text[] IS NULL OR p.project = ANY($2::text[]))
         AND NOT EXISTS (SELECT 1 FROM project_plans c WHERE c.parent_id = p.id)
         AND p.start_date IS NOT NULL AND p.end_date IS NOT NULL
         AND p.end_date >= $3::date AND p.start_date <= $4::date`,
-    [scope || null, project, from, to])
+    [scope || null, projects.length ? projects : null, from, to])
 
   const colsSet = new Set()
   const personsSet = new Set()
   const capacity = new Map()
   const cells = new Map()
+  // 产能基准统一使用全局日历；任务工时按各自项目日历计算，避免多选后利用率口径漂移。
   for (let d = from; d <= to; d = nextDay(d)) {
-    const info = workdayOf(d, calendarMap)
+    const info = workdayOf(d, globalCalendar)
     if (!info.working) continue
     const b = bucketKey(d, gran)
     colsSet.add(b)
@@ -111,8 +114,9 @@ export async function loadMatrix(query, scope) {
     if (!owners.length) owners.push(BLANK)
     owners.forEach((o) => personsSet.add(o))
     const share = 1 / owners.length
+    const taskCalendar = calendarMaps.get(task.project) || globalCalendar
     for (let d = start; d <= end; d = nextDay(d)) {
-      const info = workdayOf(d, calendarMap)
+      const info = workdayOf(d, taskCalendar)
       if (!info.working) continue
       const b = bucketKey(d, gran)
       if (!cells.has(b)) cells.set(b, new Map())

@@ -7,6 +7,7 @@ import { useAuthStore } from '@/store/auth'
 import { ARCHIVE_ENTRY_PERMS, SECURITY_ENTRY_PERMS } from '@/permissionMenus'
 import http from '@/api/http'
 import { listNoticeTypes } from '@/api/archives'
+import { listPlans } from '@/api/projectPlans'
 import ThemeSwitcher from '@/components/ThemeSwitcher.vue'
 import MultiCheckboxSelect from '@/components/MultiCheckboxSelect.vue'
 import CollapsibleList from '@/components/CollapsibleList.vue'
@@ -21,12 +22,14 @@ const canArchives = computed(() => auth.has(ARCHIVE_ENTRY_PERMS))
 const canSecurityEntry = computed(() => auth.has(SECURITY_ENTRY_PERMS))
 
 const summary = ref(null)
+const statTab = ref('问题跟踪')
+const planRows = ref([])
 const alerts = ref([])
 const notices = ref([])
 const todos = ref([])
 
 // 统计过滤：项目
-const filter = reactive({ project: [] })
+const filter = reactive({ project: [...auth.defaultProjects] })
 const cfgProjects = ref([])
 const cfgPersonnel = ref([])
 const noticeTypes = ref([])
@@ -46,7 +49,7 @@ const drillQuery = (extra = {}) => {
   return q
 }
 function resetFilter() {
-  filter.project = []
+  filter.project = [...auth.defaultProjects]
   loadStats()
 }
 async function loadMeta() {
@@ -68,6 +71,41 @@ const resolvedRate = computed(() => {
   return Math.round((((s['已解决'] || 0) + (s['关闭'] || 0)) / summary.value.issueTotal) * 100)
 })
 
+const PLAN_STATUS_ORDER = ['未开始', '进行中', '已解决']
+const planPersonList = (v) => String(v ?? '').split(/[,，、]/).map((s) => s.trim()).filter(Boolean)
+const planFilteredRows = computed(() => {
+  let rows = planRows.value || []
+  if (filter.project.length) rows = rows.filter((r) => filter.project.includes(r.project))
+  if (scopedPerson.value) {
+    const me = auth.user?.person
+    rows = rows.filter((r) => planPersonList(r.owner).includes(me)
+      || planPersonList(r.assistant1).includes(me) || planPersonList(r.assistant2).includes(me))
+  }
+  return rows
+})
+const planSummary = computed(() => {
+  // 父级任务由下级汇总，计数与状态分布只取末级任务，避免重复统计。
+  const rows = planFilteredRows.value.filter((r) => !r.has_children)
+  const byStatus = Object.fromEntries(PLAN_STATUS_ORDER.map((k) => [k, 0]))
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  let overdue = 0
+  let rateSum = 0
+  for (const r of rows) {
+    const status = PLAN_STATUS_ORDER.includes(r.status) ? r.status : '未开始'
+    byStatus[status] += 1
+    if (r.end_date && r.end_date < today && status !== '已解决') overdue += 1
+    rateSum += Number(r.completion_rate || 0)
+  }
+  return {
+    total: rows.length,
+    byStatus,
+    overdue,
+    rate: rows.length ? Math.round(rateSum / rows.length) : 0,
+  }
+})
+
 const LEVEL = { high: { type: 'danger', text: '高' }, mid: { type: 'warning', text: '中' }, low: { type: 'info', text: '低' } }
 const PRIO = { C: 'danger', H: 'warning', M: 'primary', L: 'info' }
 const PRIO_LABEL = { C: '关键', H: '高', M: '中', L: '低' }
@@ -75,6 +113,10 @@ const ALERT_CATEGORIES = [
   { key: 'overdue', label: '逾期未关闭' },
   { key: 'highPause', label: '高优先级暂停' },
   { key: 'custTest', label: '客户测试超时' },
+  { key: 'planOverdue', label: '计划逾期未完成' },
+  { key: 'planNoOwner', label: '计划无负责人' },
+  { key: 'planNotStarted', label: '计划到时未开始' },
+  { key: 'planStalled', label: '计划进展缓慢' },
 ]
 const alertGroups = computed(() => {
   const grouped = new Map(ALERT_CATEGORIES.map((c) => [c.key, []]))
@@ -89,16 +131,25 @@ const alertGroups = computed(() => {
 })
 const aggTodos = ref([])
 const aggTab = ref('问题')
+// 通知和待办同样跟随统计口径（所选项目）过滤；全员记录在任何口径下都可见
+const inStatScope = (row) => {
+  if (!filter.project.length) return true
+  const projects = Array.isArray(row.projects) ? row.projects : (row.project ? [row.project] : [])
+  return projects.length === 0 || projects.some((p) => filter.project.includes(p))
+}
+const scopedNotices = computed(() => notices.value.filter(inStatScope))
+const scopedTodos = computed(() => todos.value.filter(inStatScope))
+const scopedAggTodos = computed(() => aggTodos.value.filter(inStatScope))
 const aggGroups = computed(() => {
   const g = { 问题: [], 计划: [], 手工: [] }
-  for (const r of aggTodos.value) {
+  for (const r of scopedAggTodos.value) {
     // 手工页签改用完整待办数据，跳过原本会落入手工页签的受限待办记录
     if (r.source === 'todo' && r.type !== '问题' && r.type !== '计划') continue
     const bucket = g[r.type] ?? g.手工
     bucket.push(r)
   }
   // 首页手工页签不设截止日期/状态限制，展示全部手工待办；列表页仍使用聚合口径
-  g.手工 = todos.value
+  g.手工 = scopedTodos.value
     .filter((t) => t.type !== '问题' && t.type !== '计划')
     .map((t) => ({
       source: 'todo',
@@ -124,10 +175,15 @@ async function loadStats() {
   statsLoading.value = true
   try {
     const params = filterParams()
-    const [s, a] = await Promise.all([getSummary(params), getAlerts(params)])
+    const [s, a, plans] = await Promise.all([
+      getSummary(params),
+      getAlerts(params),
+      auth.has('PLAN_VIEW') ? listPlans().catch(() => []) : Promise.resolve([]),
+    ])
     if (seq !== statsSeq) return
     summary.value = s
     alerts.value = a
+    planRows.value = plans || []
   } catch (e) {
     if (seq === statsSeq) ElMessage.error(e.message)
   } finally {
@@ -210,6 +266,7 @@ function openTodo(row = null) {
 }
 async function saveTodo() {
   if (!todoForm.text.trim()) return ElMessage.warning('内容必填')
+  if (!editingTodo.value && !todoForm.projects.length) return ElMessage.warning('项目必填')
   const payload = { ...todoForm, start_date: todoForm.start_date || null, due: todoForm.due || null }
   if (editingTodo.value) await updateTodo(editingTodo.value.id, payload)
   else await createTodo(payload)
@@ -230,7 +287,7 @@ async function removeTodo(row) {
   await deleteTodo(row.id)
   loadAll()
 }
-const findTodo = (ref) => todos.value.find((t) => t.id === ref)
+const findTodo = (ref) => scopedTodos.value.find((t) => t.id === ref)
 function toggleAggregateTodo(row, done) {
   const t = findTodo(row.ref)
   if (t) { t.done = !!done; toggleTodo(t) }
@@ -246,6 +303,19 @@ function removeAggregateTodo(row) {
 
 // ---------- 跳转 ----------
 const goIssues = (query = {}) => router.push({ path: '/issues', query })
+const goPlans = (extra = {}) => {
+  const q = { ...extra }
+  if (filter.project.length) q.project = filter.project[0]
+  router.push({ path: '/plan', query: q })
+}
+const openAlert = (item) => {
+  if (item.planId) return goPlans({ id: item.planId })
+  return goIssues(drillQuery({ seq: item.issueSeq }))
+}
+const goTodoList = () => router.push({
+  path: '/todo-list',
+  query: filter.project.length ? { project: filter.project.join(',') } : {},
+})
 // 与待办清单页一致：带编号跳转，目标页加载后定位并高亮对应行
 function locateAggregate(row) {
   if (row.source === 'issue') {
@@ -280,8 +350,7 @@ onMounted(async () => {
     <div class="topbar">
       <span class="brand">问题跟踪系统</span>
       <div class="nav">
-        <el-button v-if="auth.has('ISSUE_VIEW')" size="small" @click="router.push('/plan')">项目计划</el-button>
-        <el-button v-if="auth.has('ISSUE_VIEW')" size="small" @click="router.push('/load-matrix')">负载矩阵</el-button>
+        <el-button v-if="auth.has('PLAN_VIEW')" size="small" @click="router.push('/plan')">项目计划</el-button>
         <el-button v-if="auth.has('ISSUE_VIEW')" size="small" @click="goIssues()">问题跟踪</el-button>
         <el-button v-if="auth.has('ISSUE_VIEW')" size="small" @click="router.push('/stats')">统计报表</el-button>
         <el-button v-if="canArchives" size="small" @click="router.push('/archives')">基础档案设置</el-button>
@@ -311,42 +380,82 @@ onMounted(async () => {
       </div>
     </el-card>
 
-    <!-- KPI -->
-    <div class="kpis" v-loading="statsLoading">
-      <div class="kpi">
-        <div class="num">{{ summary?.projectCount ?? '-' }}</div>
-        <div class="lbl">{{ filter.project.length || scopedPerson ? '统计项目' : '可见项目' }}</div>
-      </div>
-      <div class="kpi clickable" @click="goIssues(drillQuery())">
-        <div class="num">{{ summary?.issueTotal ?? '-' }}</div>
-        <div class="lbl">问题总数</div>
-      </div>
-      <div class="kpi danger clickable" @click="goIssues(drillQuery({ overdue: 1 }))">
-        <div class="num">{{ summary?.overdueCount ?? '-' }}</div>
-        <div class="lbl">逾期未关闭</div>
-      </div>
-      <div class="kpi">
-        <div class="num">{{ resolvedRate }}%</div>
-        <div class="lbl">已解决占比</div>
-      </div>
-    </div>
+    <!-- 统计分组：问题跟踪 / 项目计划 -->
+    <el-tabs v-model="statTab" class="stat-tabs">
+      <el-tab-pane name="问题跟踪">
+        <template #label>问题跟踪</template>
+        <div class="stat-section">
+          <div class="kpis" v-loading="statsLoading">
+            <div class="kpi">
+              <div class="num">{{ summary?.projectCount ?? '-' }}</div>
+              <div class="lbl">{{ filter.project.length || scopedPerson ? '统计项目' : '可见项目' }}</div>
+            </div>
+            <div class="kpi clickable" @click="goIssues(drillQuery())">
+              <div class="num">{{ summary?.issueTotal ?? '-' }}</div>
+              <div class="lbl">问题总数</div>
+            </div>
+            <div class="kpi danger clickable" @click="goIssues(drillQuery({ overdue: 1 }))">
+              <div class="num">{{ summary?.overdueCount ?? '-' }}</div>
+              <div class="lbl">逾期未关闭</div>
+            </div>
+            <div class="kpi">
+              <div class="num">{{ resolvedRate }}%</div>
+              <div class="lbl">已解决占比</div>
+            </div>
+          </div>
 
-    <!-- 状态/优先级分布 -->
-    <el-card shadow="never" class="block" v-loading="statsLoading">
-      <div class="dist">
-        <div class="dist-row">
-          <span class="tag-lbl">状态</span>
-          <el-tag v-for="(v, k) in (summary?.byStatus || {})" :key="k" size="small" class="chip"
-            :type="k === '已解决' ? 'success' : k === '暂停' ? 'warning' : k === '关闭' ? 'info' : ''"
-            @click="goIssues(drillQuery({ status: k }))">{{ k }} {{ v }}</el-tag>
+          <el-card shadow="never" class="block" v-loading="statsLoading">
+            <div class="dist">
+              <div class="dist-row">
+                <span class="tag-lbl">状态</span>
+                <el-tag v-for="(v, k) in (summary?.byStatus || {})" :key="k" size="small" class="chip"
+                  :type="k === '已解决' ? 'success' : k === '暂停' ? 'warning' : k === '关闭' ? 'info' : ''"
+                  @click="goIssues(drillQuery({ status: k }))">{{ k }} {{ v }}</el-tag>
+              </div>
+              <div class="dist-row">
+                <span class="tag-lbl">优先级</span>
+                <el-tag v-for="(v, k) in (summary?.byPriority || {})" :key="k" size="small" class="chip"
+                  :type="PRIO[k]" @click="goIssues(drillQuery({ priority: k }))">{{ k }} {{ PRIO_LABEL[k] }} {{ v }}</el-tag>
+              </div>
+            </div>
+          </el-card>
         </div>
-        <div class="dist-row">
-          <span class="tag-lbl">优先级</span>
-          <el-tag v-for="(v, k) in (summary?.byPriority || {})" :key="k" size="small" class="chip"
-            :type="PRIO[k]" @click="goIssues(drillQuery({ priority: k }))">{{ k }} {{ PRIO_LABEL[k] }} {{ v }}</el-tag>
+      </el-tab-pane>
+
+      <el-tab-pane v-if="auth.has('PLAN_VIEW')" name="项目计划">
+        <template #label>项目计划</template>
+        <div class="stat-section">
+          <div class="kpis" v-loading="statsLoading">
+            <div class="kpi clickable" @click="goPlans()">
+              <div class="num">{{ planSummary.total }}</div>
+              <div class="lbl">计划总数（末级）</div>
+            </div>
+            <div class="kpi clickable" @click="goPlans({ status: '进行中' })">
+              <div class="num">{{ planSummary.byStatus['进行中'] }}</div>
+              <div class="lbl">进行中</div>
+            </div>
+            <div class="kpi danger clickable" @click="goPlans({ overdue: 1 })">
+              <div class="num">{{ planSummary.overdue }}</div>
+              <div class="lbl">逾期未完成</div>
+            </div>
+            <div class="kpi">
+              <div class="num">{{ planSummary.rate }}%</div>
+              <div class="lbl">平均完成率</div>
+            </div>
+          </div>
+          <el-card shadow="never" class="block" v-loading="statsLoading">
+            <div class="dist">
+              <div class="dist-row">
+                <span class="tag-lbl">状态</span>
+                <el-tag v-for="k in PLAN_STATUS_ORDER" :key="k" size="small" class="chip"
+                  :type="k === '已解决' ? 'success' : k === '进行中' ? 'warning' : 'info'"
+                  @click="goPlans({ status: k })">{{ k }} {{ planSummary.byStatus[k] }}</el-tag>
+              </div>
+            </div>
+          </el-card>
         </div>
-      </div>
-    </el-card>
+      </el-tab-pane>
+    </el-tabs>
 
     <div class="grid">
       <!-- 预警事项 -->
@@ -362,7 +471,7 @@ onMounted(async () => {
           </div>
           <CollapsibleList :items="g.items" :limit="6" empty-text="暂无该分类预警">
             <template #item="{ item }">
-              <div class="alert-item" @click="goIssues(drillQuery({ seq: item.issueSeq }))">
+              <div class="alert-item" @click="openAlert(item)">
                 <el-tag size="small" :type="LEVEL[item.level]?.type || 'info'">{{ LEVEL[item.level]?.text || item.level }}</el-tag>
                 <span class="alert-text">{{ item.text }}</span>
               </div>
@@ -379,7 +488,7 @@ onMounted(async () => {
             <el-button v-if="auth.has('DASH_NOTICE')" size="small" type="primary" plain @click="openNotice()">新增</el-button>
           </div>
         </template>
-        <CollapsibleList :items="notices" :limit="6" empty-text="暂无通知">
+        <CollapsibleList :items="scopedNotices" :limit="6" empty-text="暂无通知">
           <template #item="{ item: n }">
             <div :key="n.id" class="notice-item">
               <div class="notice-main">
@@ -409,7 +518,7 @@ onMounted(async () => {
           <div class="hd">
             <span>待办事项</span>
             <div>
-              <el-button size="small" plain @click="router.push('/todo-list')">列表</el-button>
+              <el-button size="small" plain @click="goTodoList">列表</el-button>
               <el-button v-if="auth.has('DASH_TODO')" size="small" type="primary" plain @click="openTodo()">新增</el-button>
             </div>
           </div>
@@ -482,8 +591,9 @@ onMounted(async () => {
     <el-dialog v-model="todoDialog" :title="editingTodo ? '编辑待办' : '新增待办'" width="480px">
       <el-form :model="todoForm" label-width="70px">
         <el-form-item label="内容" required><el-input v-model="todoForm.text" maxlength="512" /></el-form-item>
-        <el-form-item label="项目">
-          <MultiCheckboxSelect v-model="todoForm.projects" :options="projectSelectOptions" placeholder="选择项目（可空，默认全员可见）" filterable />
+        <el-form-item label="项目" :required="!editingTodo">
+          <MultiCheckboxSelect v-model="todoForm.projects" :options="projectSelectOptions"
+            :placeholder="editingTodo ? '选择项目（可空，默认全员可见）' : '请选择项目（必填）'" filterable />
         </el-form-item>
         <el-form-item label="负责人"><el-input v-model="todoForm.owner" /></el-form-item>
         <el-form-item label="开始日期"><el-date-picker v-model="todoForm.start_date" type="date" value-format="YYYY-MM-DD" style="width:100%" /></el-form-item>
@@ -517,6 +627,8 @@ onMounted(async () => {
 .topbar { display: flex; justify-content: space-between; align-items: center; padding: 16px 0; }
 .brand { font-size: 18px; font-weight: 600; }
 .nav { display: flex; gap: 8px; align-items: center; }
+.stat-tabs { margin-bottom: 16px; }
+.stat-section { margin-bottom: 0; }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .kpi { background: var(--el-bg-color); border: 1px solid var(--el-border-color-lighter); border-radius: 8px; padding: 14px 16px; transition: box-shadow .2s; }
 .kpi.clickable { cursor: pointer; }

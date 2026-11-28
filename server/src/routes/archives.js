@@ -6,18 +6,32 @@ import { asyncHandler } from '../middleware/error.js'
 import { validate } from '../middleware/validate.js'
 import { authRequired, loadProfile } from '../middleware/auth.js'
 import { hasPerm, systemAdminOnly } from '../middleware/rbac.js'
-import { attachScope, assertProjectsEditable } from '../middleware/scope.js'
+import { attachScope, assertProjectsEditable, isSystemAdminRole } from '../middleware/scope.js'
 import * as S from '../services/archives.js'
 import * as X from '../services/excel.js'
 import {
   userRules, roleRules, permRules, projectRules, productRules, personnelRules,
   dictItemRules, customFieldRules, noticeTypeRules, todoPrioRules,
-  alertRulePutRules, rolePermPutRules, requiredFieldsPutRules,
+  alertRuleCreateRules, alertRulePutRules, rolePermPutRules, requiredFieldsPutRules,
+  roleCodeQuery, roleButtonPermsPutRules, roleActionQueryRules, roleActionPutRules,
 } from '../schemas/archives.js'
-import { ok, HttpError, ERR } from '../utils/resp.js'
+import { calendarYearParam, calendarBody } from '../schemas/projectPlans.js'
+import { parseProjectFilter } from '../utils/projectFilter.js'
+import * as C from '../services/workCalendar.js'
+import { ok, fail, HttpError, ERR } from '../utils/resp.js'
 
 const router = Router()
 router.use(authRequired, loadProfile, attachScope)
+
+// 系统预置字段仅系统管理员可写入；非管理员提交时忽略该字段，由各服务 COALESCE 保留原值/默认值。
+router.use((req, _res, next) => {
+  if (['POST', 'PUT'].includes(req.method)
+    && !isSystemAdminRole(req.profile?.role_code, req.profile?.role)
+    && req.body && Object.prototype.hasOwnProperty.call(req.body, 'preset')) {
+    delete req.body.preset
+  }
+  next()
+})
 
 const guard = (perm) => [hasPerm(perm)]
 // 二级菜单权限（一级总权限已移除，统一按页签级权限位鉴权）。
@@ -30,6 +44,7 @@ const P = {
   ARCHIVE_REQUIRED: ['ARCHIVE_TAB_REQUIRED_FIELDS'],
   ARCHIVE_NOTICE_TYPES: ['ARCHIVE_TAB_NOTICE_TYPES'],
   ARCHIVE_TODO_PRIOS: ['ARCHIVE_TAB_TODO_PRIOS'],
+  ARCHIVE_CALENDAR: ['ARCHIVE_TAB_PLAN_CALENDAR'],
   SECURITY_USERS: ['SECURITY_TAB_USERS'],
   SECURITY_ROLES: ['SECURITY_TAB_ROLES'],
   SECURITY_ROLES_WRITE: ['SECURITY_TAB_ROLES'],
@@ -37,6 +52,7 @@ const P = {
   SECURITY_PERMISSIONS: ['SECURITY_TAB_PERMISSIONS', 'SECURITY_TAB_ROLES', 'SECURITY_TAB_MATRIX'],
   SECURITY_PERMISSIONS_WRITE: ['SECURITY_TAB_PERMISSIONS'],
   SECURITY_MATRIX: ['SECURITY_TAB_MATRIX'],
+  SECURITY_BUTTON_DATA: ['SECURITY_TAB_BUTTON_DATA'],
   SECURITY_ALERTS: ['DASH_ALERT', 'SECURITY_TAB_ALERTS'],
 }
 const idOf = (req) => req.params.id
@@ -53,34 +69,69 @@ const checkBodyProjects = (req, _res, next) => {
 
 // ---------- 用户 ----------
 router.get('/users', guard(P.SECURITY_USERS), asyncHandler(async (req, res) => ok(res, await S.listUsers(req.scope, req.query.project, req))))
-router.post('/users', guard(P.SECURITY_USERS), userRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createUser(req.body, req))))
-router.put('/users/:id', guard(P.SECURITY_USERS), userRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateUser(idOf(req), req.body, req))))
-router.delete('/users/:id', guard(P.SECURITY_USERS), asyncHandler(async (req, res) => { await S.removeUser(idOf(req)); ok(res) }))
+router.post('/users', guard(P.SECURITY_USERS), hasPerm('USER_MANAGE'), userRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createUser(req.body, req))))
+router.put('/users/:id', guard(P.SECURITY_USERS), hasPerm('USER_MANAGE'), userRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateUser(idOf(req), req.body, req))))
+router.delete('/users/:id', guard(P.SECURITY_USERS), hasPerm('USER_MANAGE'), asyncHandler(async (req, res) => { await S.removeUser(idOf(req)); ok(res) }))
 
 // ---------- 角色 / 权限 ----------
 router.get('/roles', guard(P.SECURITY_ROLES), asyncHandler(async (req, res) => ok(res, await S.listRoles(req.scope, req.query.project))))
-router.post('/roles', guard(P.SECURITY_ROLES_WRITE), roleRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createRole(req.body, req))))
-router.put('/roles/:code', guard(P.SECURITY_ROLES_WRITE), roleRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateRole(req.params.code, req.body, req))))
-router.delete('/roles/:code', guard(P.SECURITY_ROLES_WRITE), asyncHandler(async (req, res) => { await S.removeRole(req.params.code); ok(res) }))
+router.post('/roles', guard(P.SECURITY_ROLES_WRITE), hasPerm('ROLE_MANAGE'), roleRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createRole(req.body, req))))
+router.put('/roles/:code', guard(P.SECURITY_ROLES_WRITE), hasPerm('ROLE_MANAGE'), roleRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateRole(req.params.code, req.body, req))))
+router.delete('/roles/:code', guard(P.SECURITY_ROLES_WRITE), hasPerm('ROLE_MANAGE'), asyncHandler(async (req, res) => { await S.removeRole(req.params.code); ok(res) }))
 
 // 权限位列表供角色/矩阵页签加载下拉与展示，保持可读；写操作收敛为仅系统管理员角色。
 router.get('/permissions', guard(P.SECURITY_PERMISSIONS), asyncHandler(async (req, res) => ok(res, await S.listPermissions())))
-router.post('/permissions', systemAdminOnly, guard(P.SECURITY_PERMISSIONS_WRITE), permRules(false), validate, asyncHandler(async (req, res) => ok(res, await S.createPermission(req.body))))
-router.put('/permissions/:code', systemAdminOnly, guard(P.SECURITY_PERMISSIONS_WRITE), permRules(true), validate, asyncHandler(async (req, res) => ok(res, await S.updatePermission(req.params.code, req.body))))
-router.delete('/permissions/:code', systemAdminOnly, guard(P.SECURITY_PERMISSIONS_WRITE), asyncHandler(async (req, res) => { await S.removePermission(req.params.code); ok(res) }))
+router.post('/permissions', systemAdminOnly, guard(P.SECURITY_PERMISSIONS_WRITE), hasPerm('PERMISSION_MANAGE'), permRules(false), validate, asyncHandler(async (req, res) => ok(res, await S.createPermission(req.body))))
+router.put('/permissions/:code', systemAdminOnly, guard(P.SECURITY_PERMISSIONS_WRITE), hasPerm('PERMISSION_MANAGE'), permRules(true), validate, asyncHandler(async (req, res) => ok(res, await S.updatePermission(req.params.code, req.body))))
+router.delete('/permissions/:code', systemAdminOnly, guard(P.SECURITY_PERMISSIONS_WRITE), hasPerm('PERMISSION_MANAGE'), asyncHandler(async (req, res) => { await S.removePermission(req.params.code); ok(res) }))
 
 // ---------- 权限分配矩阵 ----------
 router.get('/role-permissions', guard(P.SECURITY_MATRIX), asyncHandler(async (req, res) => ok(res, await S.getRolePerms(req.scope, req.query.project))))
-router.put('/role-permissions', guard(P.SECURITY_MATRIX), rolePermPutRules, validate, asyncHandler(async (req, res) =>
-  ok(res, await S.putRolePerms(req.body.role_code, req.body.perm_codes, req.profile, req.scope))))
+router.put('/role-permissions', guard(P.SECURITY_MATRIX), hasPerm('PERMISSION_MANAGE'), rolePermPutRules, validate, asyncHandler(async (req, res) =>
+  ok(res, await S.putRolePerms(req.body.role_code, req.body.perm_codes, req.profile, req.scope, req.body.project))))
+
+// ---------- 按钮权限 ----------
+router.get('/role-button-permissions', guard(P.SECURITY_BUTTON_DATA), roleCodeQuery, validate,
+  asyncHandler(async (req, res) => ok(res, await S.getRoleButtonPerms(req.query.role_code, req.query.project))))
+router.put('/role-button-permissions', guard(P.SECURITY_BUTTON_DATA), hasPerm('PERMISSION_MANAGE'),
+  roleButtonPermsPutRules, validate, asyncHandler(async (req, res) =>
+    ok(res, await S.putRoleButtonPerms(req.body.role_code, req.body.perm_codes, req.profile, req.scope, req.body.project))))
+router.get('/role-action-permissions', guard(P.SECURITY_BUTTON_DATA), roleActionQueryRules, validate,
+  asyncHandler(async (req, res) => ok(res, await S.getRoleActionPerms(
+    req.scope, parseProjectFilter(req.query.role_codes), parseProjectFilter(req.query.project_codes)))))
+router.put('/role-action-permissions', guard(P.SECURITY_BUTTON_DATA), hasPerm('PERMISSION_MANAGE'),
+  roleActionPutRules, validate, asyncHandler(async (req, res) =>
+    ok(res, await S.putRoleActionPerms(req.body, req.profile, req.scope))))
 
 // ---------- 项目 / 产品 / 人员 ----------
 // 默认只返回已生效项目；includePending=1 供档案页展示申请中/已拒绝记录
 router.get('/projects', asyncHandler(async (req, res) => ok(res, await S.listProjects(req.scope,
   req.query.includePending === '1' || req.query.include_pending === '1')))) // 按可见项目过滤
-router.post('/projects', guard(P.ARCHIVE_PROJECTS), projectRules, validate, asyncHandler(async (req, res) => ok(res, await S.createProject(req.body))))
+router.post('/projects', guard(P.ARCHIVE_PROJECTS), projectRules, validate, asyncHandler(async (req, res) => ok(res, await S.createProject(req.body, req))))
 router.put('/projects/:id', guard(P.ARCHIVE_PROJECTS), projectRules, validate, asyncHandler(async (req, res) => ok(res, await S.updateProject(req.params.id, req.body, req))))
 router.delete('/projects/:id', guard(P.ARCHIVE_PROJECTS), asyncHandler(async (req, res) => { await S.removeProject(req.params.id); ok(res) }))
+
+// ---------- 项目计划日历：全局仅管理员维护；项目日历允许该项目可见用户维护 ----------
+const calendarRead = guard(P.ARCHIVE_CALENDAR)
+const calendarWrite = [...guard(P.ARCHIVE_CALENDAR), systemAdminOnly]
+const calendarProjectWrite = (req, res, next) => {
+  const target = String(req.body?.project ?? req.params.project ?? '').trim()
+  if (!target || target === C.GLOBAL_CALENDAR_PROJECT) return systemAdminOnly(req, res, next)
+  if (req.scope && !req.scope.includes(target)) {
+    return fail(res, 403, ERR.SCOPE, '无权限维护该项目的日历')
+  }
+  next()
+}
+router.get('/project-plan-calendars', calendarRead,
+  asyncHandler(async (req, res) => ok(res, await C.listCalendars(req.scope))))
+router.get('/project-plan-calendars/gov/:year', calendarRead, calendarYearParam, validate,
+  asyncHandler(async (req, res) => ok(res, await C.fetchGovCalendar(req.params.year))))
+router.put('/project-plan-calendars/:year', calendarRead, calendarProjectWrite, calendarYearParam, calendarBody, validate,
+  asyncHandler(async (req, res) => ok(res, await C.saveCalendar(req.params.year, req.body))))
+router.delete('/project-plan-calendars/:year', calendarWrite, calendarYearParam, validate,
+  asyncHandler(async (req, res) => ok(res, await C.deleteGlobalCalendar(req.params.year))))
+router.delete('/project-plan-calendars/:project/:year', calendarRead, calendarProjectWrite, calendarYearParam, validate,
+  asyncHandler(async (req, res) => ok(res, await C.deleteCalendar(req.params.project, req.params.year))))
 
 router.get('/products', attachScope, asyncHandler(async (req, res) => ok(res, await S.listProducts(req.scope))))
 router.post('/products', guard(P.ARCHIVE_PRODUCTS), productRules, validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createProduct(req.body))))
@@ -145,7 +196,15 @@ router.put('/todo-prios/:id', guard(P.ARCHIVE_TODO_PRIOS), todoPrioRules(true), 
 router.delete('/todo-prios/:id', guard(P.ARCHIVE_TODO_PRIOS), asyncHandler(async (req, res) => { await S.removeTodoPrio(req.params.id); ok(res) }))
 
 // ---------- 预警规则 ----------
-router.get('/alert-rules', guard(P.SECURITY_ALERTS), asyncHandler(async (req, res) => ok(res, await S.listAlertRules())))
-router.put('/alert-rules', guard(P.SECURITY_ALERTS), alertRulePutRules, validate, asyncHandler(async (req, res) => ok(res, await S.putAlertRule(req.body))))
+router.get('/alert-rule-options', guard(P.SECURITY_ALERTS),
+  asyncHandler(async (req, res) => ok(res, await S.listAlertRuleOptions(req.query.module))))
+router.get('/alert-rules', guard(P.SECURITY_ALERTS),
+  asyncHandler(async (req, res) => ok(res, await S.listAlertRules(req.scope, req.query.project, req.query.module))))
+router.post('/alert-rules', guard(P.SECURITY_ALERTS), alertRuleCreateRules, validate, checkBodyProjects,
+  asyncHandler(async (req, res) => ok(res, await S.createAlertRule(req.body, req))))
+router.put('/alert-rules', guard(P.SECURITY_ALERTS), alertRulePutRules, validate, checkBodyProjects,
+  asyncHandler(async (req, res) => ok(res, await S.putAlertRule(req.body, req))))
+router.delete('/alert-rules/:id', guard(P.SECURITY_ALERTS),
+  asyncHandler(async (req, res) => { await S.removeAlertRule(idOf(req), req); ok(res) }))
 
 export default router
