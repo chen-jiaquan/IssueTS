@@ -71,7 +71,7 @@ const checkBodyProjects = (req, _res, next) => {
 router.get('/users', guard(P.SECURITY_USERS), asyncHandler(async (req, res) => ok(res, await S.listUsers(req.scope, req.query.project, req))))
 router.post('/users', guard(P.SECURITY_USERS), hasPerm('USER_MANAGE'), userRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createUser(req.body, req))))
 router.put('/users/:id', guard(P.SECURITY_USERS), hasPerm('USER_MANAGE'), userRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateUser(idOf(req), req.body, req))))
-router.delete('/users/:id', guard(P.SECURITY_USERS), hasPerm('USER_MANAGE'), asyncHandler(async (req, res) => { await S.removeUser(idOf(req)); ok(res) }))
+router.delete('/users/:id', guard(P.SECURITY_USERS), hasPerm('USER_MANAGE'), asyncHandler(async (req, res) => { await S.removeUser(idOf(req), req); ok(res) }))
 
 // ---------- 角色 / 权限 ----------
 router.get('/roles', guard(P.SECURITY_ROLES), asyncHandler(async (req, res) => ok(res, await S.listRoles(req.scope, req.query.project))))

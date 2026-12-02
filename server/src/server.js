@@ -5,7 +5,6 @@ import { startBackupScheduler, stopBackupScheduler } from './services/backupSche
 
 const server = app.listen(config.port, () => {
   console.log(`[server] 已启动: http://localhost:${config.port} (env=${config.env})`)
-  console.log(`[server] DB: ${config.db.user}@${config.db.host}:${config.db.port}/${config.db.database}`)
   startBackupScheduler()
 })
 

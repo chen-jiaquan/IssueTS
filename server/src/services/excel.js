@@ -7,19 +7,40 @@ import crypto from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { FIELD_LABELS, iterateIssuesForExport } from './issues.js'
+import { ISSUE_PERSON_FIELD_MAP } from '../constants/issueFields.js'
+import { resolvePersonRefs } from './personnelRefs.js'
 import { getIssueExportLimit } from './settings.js'
 import { pool } from '../db/pool.js'
 import { config } from '../config/index.js'
 import { HttpError, ERR } from '../utils/resp.js'
 import { createPersonnel, updatePersonnel } from './archives.js'
 import { generateBusinessCode } from './codeGenerator.js'
+import { toDateStr } from '../utils/date.js'
 
 // ---------- multer ----------
+// 声明类型只做第一层过滤；最终以文件魔数为准，禁止 SVG/HTML 等可执行内容。
+export const IMAGE_MIME_EXT = Object.freeze({
+  'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp',
+})
+
+export function detectImageExt(buffer) {
+  const b = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || [])
+  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return '.png'
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return '.jpg'
+  if (b.length >= 6 && b.toString('ascii', 0, 3) === 'GIF'
+      && ['87a', '89a'].includes(b.toString('ascii', 3, 6))) return '.gif'
+  if (b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF'
+      && b.toString('ascii', 8, 12) === 'WEBP') return '.webp'
+  return null
+}
+
 const imageUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
   fileFilter: (_req, file, cb) => {
-    if (!file.mimetype.startsWith('image/')) return cb(new HttpError(400, ERR.VALIDATION, '仅支持图片文件'))
+    if (!Object.prototype.hasOwnProperty.call(IMAGE_MIME_EXT, file.mimetype)) {
+      return cb(new HttpError(400, ERR.VALIDATION, '仅支持 PNG/JPEG/GIF/WEBP 图片'))
+    }
     cb(null, true)
   },
 })
@@ -35,7 +56,7 @@ const EXPORT_KEYS = ['seq', 'project', 'stage', 'type', 'module', 'desc', 'prior
 // 中文表头（导入映射）
 const HEADER_TO_KEY = Object.fromEntries(Object.entries(FIELD_LABELS).map(([k, v]) => [v, k]))
 
-const fmt = (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : (v ?? ''))
+const fmt = (v) => toDateStr(v, v ?? '')
 
 export async function exportExcel(query, scope) {
   const wb = new ExcelJS.Workbook()
@@ -67,7 +88,7 @@ const clean = (v) => (v === null || v === undefined ? '' : String(v).trim())
 const pad = (n) => String(n).padStart(2, '0')
 export const cellValue = (v) => {
   if (v === null || v === undefined) return ''
-  if (v instanceof Date) return `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`
+  if (v instanceof Date) return toDateStr(v, '')
   const s = String(v).trim()
   // 常见 Excel 文本日期统一成 YYYY-MM-DD；N.A 等非日期保留原样，由行级校验拦截
   const m = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(s)
@@ -229,11 +250,26 @@ export async function importExcel(buffer, req, mapping) {
   let dbError = null
   try {
     await client.query('BEGIN')
-    if (scope) await client.query('DELETE FROM issues WHERE project = ANY($1)', [scope])
-    else await client.query('DELETE FROM issues')
+    // 只替换本次导入文件中出现且在当前可见范围内的项目，绝不因 scope=null 清空全库。
+    const fileProjects = [...new Set(valid.map((r) => String(r.project || '').trim()).filter(Boolean))]
+    const targets = fileProjects.filter((p) => !scope || scope.includes(p))
+    if (targets.length) {
+      await client.query('DELETE FROM issues WHERE project = ANY($1)', [targets])
+    }
     let seq = ((await client.query('SELECT COALESCE(MAX(seq),0)+1 AS n FROM issues')).rows[0].n) - 1
     for (const row of valid) {
       seq += 1
+      // 导入的姓名按项目/公司解析为人员编码；姓名列保留展示。
+      for (const [nameKey, codeKey] of Object.entries(ISSUE_PERSON_FIELD_MAP)) {
+        const nameValue = row[nameKey]
+        const codeValue = row[codeKey]
+        if (nameValue === undefined && codeValue === undefined) continue
+        const ref = await resolvePersonRefs(codeValue ? [codeValue] : [], nameValue ? [nameValue] : [],
+          { project: row.project }, {}, client)
+        if (ref.codes[0]) row[codeKey] = ref.codes[0]
+        else if (nameValue !== undefined) row[codeKey] = null
+        if (ref.names[0]) row[nameKey] = ref.names[0]
+      }
       const cols = ['seq', ...Object.keys(row).filter((k) => k !== 'row' && row[k] !== '')]
       const vals = cols.map((k) => (k === 'seq' ? seq : row[k]))
       const code = await generateBusinessCode('issue', { project: row.project, fields: row })
@@ -244,8 +280,10 @@ export async function importExcel(buffer, req, mapping) {
          VALUES (${allCols.map((_, i) => `$${i + 1}`).join(', ')}, $${allCols.length + 1}) RETURNING id`,
         [...allVals, req.profile.username])
       await client.query(
-        'INSERT INTO issue_logs(issue_id, issue_seq, changed_by, field_key, field_label, before_value, after_value) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-        [issue.id, seq, req.profile.username, '__import__', '导入', '', String(seq)])
+        `INSERT INTO issue_logs(issue_id, issue_seq, changed_by, field_key, field_label,
+                                before_value, after_value, before_code, after_code)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [issue.id, seq, req.profile.username, '__import__', '导入', '', String(seq), null, null])
     }
     await client.query('COMMIT')
   } catch (e) {

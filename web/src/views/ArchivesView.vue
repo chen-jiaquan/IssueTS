@@ -104,6 +104,65 @@ const projectMultiOptions = () => [
   ...(auth.scope ? [] : [{ key: 'ALL', label: '全部项目（ALL）' }]),
   ...visibleProjects().map((p) => ({ key: p.code, label: `${p.code} ${p.name}` })),
 ]
+// 所属公司由所选项目决定：跨公司项目展示全部公司，界面只读不可手改。
+const companiesOfProjects = (codes) => [...new Set((Array.isArray(codes) ? codes : [])
+  .map((code) => projects.value.find((p) => p.code === code)?.company_name)
+  .filter(Boolean))]
+// 新增项目时，项目经理/手机号/邮箱默认取当前登录者对应的人员档案。
+const currentUserPersonnel = computed(() => {
+  const name = String(auth.user?.person ?? '').trim()
+  const code = String(auth.user?.personnel_code ?? '').trim().toLowerCase()
+  const loginCompany = companiesOfProjects(auth.defaultProjects)[0] || ''
+  if (code) {
+    const byCode = personnel.value.find((p) => String(p.code ?? '').trim().toLowerCase() === code)
+    if (byCode) return byCode
+  }
+  if (!name) return null
+  const byName = personnel.value.filter((p) => String(p.name ?? '').trim() === name)
+  if (loginCompany) {
+    const inCompany = byName.find((p) => String(p.company_name ?? '').trim() === loginCompany)
+    if (inCompany) return inCompany
+  }
+  return byName[0] || null
+})
+const MANUAL_MANAGER = '__MANUAL__'
+const currentUserCompany = computed(() => companiesOfProjects(auth.defaultProjects)[0] || '')
+const companyOptions = () => [...new Set(visibleProjects()
+  .map((p) => String(p.company_name ?? '').trim()).filter(Boolean))]
+  .sort().map((name) => ({ key: name, label: name }))
+const companyPersonnel = () => {
+  const company = String(form.company_name ?? '').trim()
+  return personnel.value.filter((p) => p.enabled !== false
+    && String(p.company_name ?? '').trim() === company)
+}
+const companyPersonnelOptions = () => [
+  { key: MANUAL_MANAGER, label: '手工填写（非现有人员）' },
+  ...companyPersonnel().map((p) => ({ key: p.code, label: `${p.name}（${p.code}）` })),
+]
+function applyManagerPersonnel(code) {
+  const selected = String(code || '')
+  const person = selected && selected !== MANUAL_MANAGER
+    ? personnel.value.find((p) => String(p.code ?? '') === selected)
+    : null
+  form.manager_code = person?.code || ''
+  form.manager_name = person?.name || ''
+  form.manager_phone = person?.phone || ''
+  form.manager_email = person?.email || ''
+}
+function onProjectManagerPersonChange(code) {
+  applyManagerPersonnel(code)
+}
+function onProjectCompanyChange(company) {
+  const selected = String(form.manager_personnel || '')
+  const person = personnel.value.find((p) => String(p.code ?? '') === selected
+    && String(p.company_name ?? '').trim() === String(company ?? '').trim())
+  form.manager_personnel = person?.code || MANUAL_MANAGER
+  applyManagerPersonnel(form.manager_personnel)
+}
+const managerFieldsDisabled = () => !!form.manager_personnel && form.manager_personnel !== MANUAL_MANAGER
+function syncCompanyFromProjects(codes) {
+  form.company_name = companiesOfProjects(codes).join('、')
+}
 // 项目多选表单字段（复用于产品/自定义字段/通知类型/待办优先级）
 const projectsFormField = { key: 'projects', label: '所属项目', type: 'select', multiple: true,
   options: projectMultiOptions, default: [] }
@@ -282,8 +341,34 @@ function openDialog(tabCfg, row = null) {
   editing.value = row
   Object.keys(form).forEach((k) => delete form[k])
   for (const f of tabCfg.form) {
-    form[f.key] = row ? (row[f.key] ?? f.default ?? '') : (f.default ?? '')
+    form[f.key] = row
+      ? (f.noDefaultOnEdit ? (row[f.key] ?? '') : (row[f.key] ?? f.default ?? ''))
+      : (f.default ?? '')
     if (f.type === 'switch' && row) form[f.key] = !!row[f.key]
+  }
+  if (tab.value === 'personnel') {
+    form.company_name = companiesOfProjects(form.projects).join('、') || String(row?.company_name ?? '')
+  }
+  if (tab.value === 'projects') {
+    if (!row) {
+      form.company_name = currentUserCompany.value
+      form.manager_personnel = currentUserPersonnel.value?.code || MANUAL_MANAGER
+      applyManagerPersonnel(form.manager_personnel)
+    } else {
+      form.company_name = String(row.company_name ?? '')
+      const candidates = companyPersonnel()
+      const linked = candidates.find((p) => String(p.code ?? '') === String(row.manager_code ?? ''))
+        || candidates.find((p) => String(p.name ?? '').trim() === String(row.manager_name ?? '').trim())
+      if (linked) {
+        // 与新增保持一致：选中人员后统一回填编码/姓名/手机号/邮箱。
+        form.manager_personnel = linked.code
+        applyManagerPersonnel(linked.code)
+      } else {
+        // 手工填写的经理不在下拉候选中，保留已填资料并按「手工填写」回显。
+        form.manager_personnel = MANUAL_MANAGER
+        form.manager_code = ''
+      }
+    }
   }
   dialog.value = true
 }
@@ -298,13 +383,14 @@ async function saveDialog() {
   }
   if (tab.value === 'personnel') {
     const name = String(form.name ?? '').trim()
-    const company = String(form.company_name ?? '').trim()
+    // 界面的所属公司展示全部项目公司，查重与落库仍按主公司（首个项目公司）。
+    const mainCompany = companiesOfProjects(form.projects)[0] || String(editing.value?.company_name ?? '').trim()
     const duplicate = personnel.value.find((p) =>
       p.code !== editing.value?.code
       && String(p.name ?? '').trim().toLowerCase() === name.toLowerCase()
-      && String(p.company_name ?? '').trim().toLowerCase() === company.toLowerCase())
+      && String(p.company_name ?? '').trim().toLowerCase() === mainCompany.toLowerCase())
     if (duplicate) {
-      return ElMessage.warning(`所属公司「${company}」下姓名「${name}」已存在，不允许重复`)
+      return ElMessage.warning(`所属公司「${mainCompany}」下姓名「${name}」已存在，不允许重复`)
     }
     if (!currentIsSystemAdmin.value && (form.role === 'R01' || form.role === '管理员')) {
       return ElMessage.warning('仅管理员角色可将人员岗位设为管理员')
@@ -312,8 +398,11 @@ async function saveDialog() {
   }
   const payload = {}
   for (const f of cfg.value.form) {
-    if (f.autoGenerate || (f.key === 'preset' && !currentIsSystemAdmin.value)) continue
+    if (f.virtual || f.autoGenerate || (f.key === 'preset' && !currentIsSystemAdmin.value)) continue
     payload[f.key] = (form[f.key] === '' && !f.keepEmpty) ? null : form[f.key]
+  }
+  if (tab.value === 'personnel') {
+    payload.company_name = companiesOfProjects(form.projects)[0] || editing.value?.company_name || null
   }
   saving.value = true
   try {
@@ -383,6 +472,10 @@ const projectCfg = computed(() => ({
   cols: [
     { key: 'code', label: '编码', width: 130 }, { key: 'name', label: '名称', width: 200 },
     { key: 'company_name', label: '公司名称', width: 180 },
+    { key: 'manager_name', label: '项目经理', width: 120 },
+    { key: 'manager_code', label: '经理编码', width: 120 },
+    { key: 'manager_phone', label: '手机号', width: 140 },
+    { key: 'manager_email', label: '邮箱', width: 180 },
     { key: 'status', label: '申请状态', width: 110, render: (row) => statusTag(row.status) },
     { key: 'applicant', label: '申请人', width: 110 },
     { key: 'applied_at', label: '申请时间', width: 165,
@@ -394,7 +487,18 @@ const projectCfg = computed(() => ({
   ],
   form: [
     { key: 'code', label: '编码', disabled: true, placeholder: '保存后自动生成', autoGenerate: true },
-    { key: 'name', label: '名称' }, { key: 'company_name', label: '公司名称' },
+    { key: 'name', label: '名称' },
+    { key: 'company_name', label: '公司名称', type: 'select', options: companyOptions,
+      default: currentUserCompany.value, keepEmpty: true, noDefaultOnEdit: true, onChange: onProjectCompanyChange },
+    { key: 'manager_personnel', label: '选择人员', type: 'select', options: companyPersonnelOptions, virtual: true,
+      default: currentUserPersonnel.value?.code || MANUAL_MANAGER, onChange: onProjectManagerPersonChange },
+    { key: 'manager_code', label: '人员编码', hidden: true, default: '', keepEmpty: true, noDefaultOnEdit: true },
+    { key: 'manager_name', label: '项目经理', default: currentUserPersonnel.value?.name ?? '',
+      keepEmpty: true, noDefaultOnEdit: true, disabled: managerFieldsDisabled },
+    { key: 'manager_phone', label: '手机号', default: currentUserPersonnel.value?.phone ?? '',
+      keepEmpty: true, noDefaultOnEdit: true, disabled: managerFieldsDisabled },
+    { key: 'manager_email', label: '邮箱', default: currentUserPersonnel.value?.email ?? '',
+      keepEmpty: true, noDefaultOnEdit: true, disabled: managerFieldsDisabled },
     { key: 'note', label: '备注', type: 'textarea' },
     { key: 'contract_man_days', label: '合同人天', type: 'number', precision: 2, default: 0 },
     { key: 'color', label: '颜色', type: 'color' }, enabledForm, presetForm,
@@ -428,11 +532,12 @@ const personnelCfg = computed(() => ({
   rows: personnelFiltered.value, reload: async () => { personnel.value = await A.listPersonnel() },
   cols: [
     { key: 'code', label: '编码', width: 110 }, { key: 'name', label: '姓名', width: 130 },
-    { key: 'role', label: '岗位', width: 130, render: (row) => ({ text: roleLabel(row.role, row) }) }, { key: 'group', label: '所属组' },
-    { key: 'company_name', label: '所属公司', width: 160 },
-    { key: 'phone', label: '手机', width: 140 }, { key: 'email', label: '邮箱', width: 180 },
+    { key: 'role', label: '岗位', width: 130, render: (row) => ({ text: roleLabel(row.role, row) }) },     { key: 'group', label: '所属组' },
     { key: 'projects', label: '所属项目', minWidth: 200,
       render: (row) => ({ text: (row.projects || []).map(projectLabel).join('、') || '—' }) },
+    { key: 'company_name', label: '所属公司', width: 180,
+      render: (row) => ({ text: companiesOfProjects(row.projects).join('、') || row.company_name || '—' }) },
+    { key: 'phone', label: '手机', width: 140 }, { key: 'email', label: '邮箱', width: 180 },
     { key: 'day_rate', label: '个人天单价', width: 120,
       render: (row) => ({ text: Number(row.day_rate || 0).toFixed(2) }) },
     { key: 'status', label: '注册状态', width: 110, render: (row) => statusTag(row.status) },
@@ -457,11 +562,13 @@ const personnelCfg = computed(() => ({
         return opts
       } },
     { key: 'group', label: '所属组' },
-    { key: 'company_name', label: '所属公司', required: true },
+    { key: 'projects', label: '所属项目', type: 'select', multiple: true, default: [], options: projectMultiOptions,
+      onChange: syncCompanyFromProjects },
+    { key: 'company_name', label: '所属公司', required: true, disabled: true,
+      placeholder: '由所选项目自动带出，不可修改' },
     { key: 'phone', label: '手机', required: true, requiredOnEdit: true },
     { key: 'email', label: '邮箱', required: true, requiredOnEdit: true },
     { key: 'day_rate', label: '个人天单价', type: 'number', precision: 2, default: 0 },
-    { key: 'projects', label: '所属项目', type: 'select', multiple: true, default: [], options: projectMultiOptions },
     enabledForm, presetForm,
   ],
   api: { create: A.createPersonnel, update: (row, d) => A.updatePersonnel(row.code, d), del: (row) => A.deletePersonnel(row.code) },
@@ -858,7 +965,7 @@ watch(reqModule, () => { reqDirty.value = false })
     <el-dialog v-model="dialog" :title="(editing ? '编辑' : '新增') + ({ projects: '项目', products: '产品', personnel: '人员', dict: '字典项', custom: '自定义字段', 'notice-types': '通知类型', 'todo-prios': '待办优先级' }[tab] ?? '')" width="480px">
       <el-form label-width="90px">
         <template v-for="f in cfg?.form ?? []" :key="f.key">
-          <el-form-item v-if="!f.showIf || f.showIf(f)" :label="f.label"
+          <el-form-item v-if="!f.hidden && (!f.showIf || f.showIf(f))" :label="f.label"
             :required="fieldRequired(f, editing) || (!!f.requiredOnEdit && !!editing)">
             <el-color-picker v-if="f.type === 'color'" v-model="form[f.key]" />
             <el-switch v-else-if="f.type === 'switch'" v-model="form[f.key]"
@@ -866,12 +973,15 @@ watch(reqModule, () => { reqDirty.value = false })
             <el-input-number v-else-if="f.type === 'number'" v-model="form[f.key]" style="width:100%"
               :min="0" :precision="f.precision" :step="f.precision ? 0.5 : 1" />
             <el-select v-else-if="f.type === 'select'" v-model="form[f.key]" style="width:100%" :multiple="!!f.multiple"
-              :collapse-tags="!!f.multiple" :disabled="f.disabledOnEdit && !!editing">
+              :collapse-tags="!!f.multiple"
+              :disabled="typeof f.disabled === 'function' ? f.disabled() : (!!f.disabled || (f.disabledOnEdit && !!editing))"
+              @change="f.onChange && f.onChange(form[f.key])">
               <el-option v-for="o in (typeof f.options === 'function' ? f.options() : f.options)" :key="o.key" :value="o.key" :label="o.label" />
             </el-select>
-            <el-input v-else-if="f.type === 'textarea'" v-model="form[f.key]" type="textarea" :rows="2" :disabled="!!f.disabled" />
+            <el-input v-else-if="f.type === 'textarea'" v-model="form[f.key]" type="textarea" :rows="2"
+              :disabled="typeof f.disabled === 'function' ? f.disabled() : !!f.disabled" />
             <el-input v-else v-model="form[f.key]" :placeholder="f.placeholder"
-              :disabled="!!f.disabled || (f.disabledOnEdit && !!editing)" />
+              :disabled="typeof f.disabled === 'function' ? f.disabled() : (!!f.disabled || (f.disabledOnEdit && !!editing))" />
           </el-form-item>
         </template>
       </el-form>

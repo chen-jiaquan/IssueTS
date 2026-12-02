@@ -1,7 +1,7 @@
 // 系统备份：全量 pg_dump 与按项目 SQL 补丁；仅由管理员路由调用。
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { access, mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, realpath, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { config } from '../config/index.js'
@@ -50,6 +50,37 @@ function normalizeBackupDir(value) {
   return { input, resolved }
 }
 
+// 备份目录不得指向 Web 静态目录、上传目录或源码目录，防止转储被公开下载。
+function assertSafeBackupBase(dir) {
+  const resolved = path.resolve(dir)
+  const forbidden = [config.projectRoot, config.publicDir, config.uploadDir, path.resolve(config.projectRoot, 'server')]
+  if (forbidden.some((root) => {
+    const r = path.resolve(root)
+    return resolved === r || resolved.startsWith(r + path.sep)
+  })) {
+    throw new HttpError(400, ERR.VALIDATION, '备份目录不能指向项目根、Web、上传或源码目录')
+  }
+}
+
+// 所有来自请求的路径必须先 realpath 再确认位于配置备份目录内，符号链接也不得越界。
+async function resolveInsideBackupDir(input, { allowMissing = false } = {}) {
+  const base = path.resolve(config.backupDir)
+  await mkdir(base, { recursive: true })
+  const realBase = await realpath(base)
+  const candidate = path.resolve(String(input || ''))
+  if (!candidate.startsWith(realBase + path.sep) && candidate !== realBase) {
+    throw new HttpError(403, ERR.FORBIDDEN, '路径超出备份目录')
+  }
+  const real = await realpath(candidate).catch(() => {
+    if (allowMissing) return candidate
+    throw new HttpError(404, ERR.NOT_FOUND, '目录或文件不存在')
+  })
+  if (real !== realBase && !real.startsWith(realBase + path.sep)) {
+    throw new HttpError(403, ERR.FORBIDDEN, '路径超出备份目录')
+  }
+  return real
+}
+
 function computeNextRun(cfg, from = new Date()) {
   const next = new Date(from)
   if (cfg.frequency === 'interval') {
@@ -92,8 +123,7 @@ export async function getBackupConfig() {
 
 export async function browseBackupPath(inputPath = '', kind = 'dir') {
   const rawPath = typeof inputPath === 'string' ? inputPath.trim() : ''
-  const current = normalizeBackupDir(rawPath).resolved
-  if (!rawPath) await mkdir(current, { recursive: true })
+  const current = await resolveInsideBackupDir(rawPath || config.backupDir)
   let info
   try { info = await stat(current) } catch {
     throw new HttpError(400, ERR.VALIDATION, '目录不存在或不可访问')
@@ -138,6 +168,7 @@ export async function saveBackupConfig(payload = {}, actor = '') {
   if (!Number.isInteger(intervalHours) || intervalHours < 1 || intervalHours > 720) throw new HttpError(400, ERR.VALIDATION, '备份间隔须为 1-720 小时')
   if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 365) throw new HttpError(400, ERR.VALIDATION, '保留天数须为 1-365')
   const backupDir = normalizeBackupDir(payload.backup_dir)
+  assertSafeBackupBase(backupDir.resolved)
   const projects = await normalizeProjects(scope, payload.projects)
   const nextRunAt = enabled ? computeNextRun({ frequency, hour, minute, interval_hours: intervalHours }) : null
   const { rows } = await pool.query(
@@ -389,6 +420,8 @@ export async function runBackup(payload = {}, actor = '') {
   const scope = payload.scope === 'projects' ? 'projects' : 'all'
   const mode = payload.mode === 'auto' ? 'auto' : 'manual'
   const backupDir = normalizeBackupDir(payload.backup_dir)
+  assertSafeBackupBase(backupDir.resolved)
+  if (payload.backup_dir) backupDir.resolved = await resolveInsideBackupDir(backupDir.resolved, { allowMissing: true })
   const projects = await normalizeProjects(scope, payload.projects)
   const { rows } = await pool.query(
     `INSERT INTO backup_records(mode, scope, projects, status, triggered_by, backup_dir)
@@ -440,15 +473,16 @@ export async function restoreBackup(id, actor = '') {
   if (record.status !== 'success' || !record.file_path) {
     throw new HttpError(400, ERR.VALIDATION, '仅成功的备份可以恢复，且备份文件必须存在')
   }
+  const filePath = await resolveInsideBackupDir(record.file_path)
   try {
-    await access(record.file_path)
+    await access(filePath)
   } catch {
     throw new HttpError(404, ERR.NOT_FOUND, '备份文件已不存在，无法恢复')
   }
   if (record.file_format === 'dump') {
-    await restoreFullDump(record)
+    await restoreFullDump({ ...record, file_path: filePath })
   } else if (record.file_format === 'sql') {
-    await pool.query(await readFile(record.file_path, 'utf8'))
+    await pool.query(await readFile(filePath, 'utf8'))
   } else {
     throw new HttpError(400, ERR.VALIDATION, '未知备份文件格式')
   }
@@ -461,7 +495,7 @@ export async function restoreBackup(id, actor = '') {
 export async function restoreBackupFile(filePath, actor = '') {
   const input = typeof filePath === 'string' ? filePath.trim() : ''
   if (!input) throw new HttpError(400, ERR.VALIDATION, '请选择要恢复的备份文件')
-  const resolved = path.isAbsolute(input) ? path.resolve(input) : path.resolve(config.projectRoot, input)
+  const resolved = await resolveInsideBackupDir(input)
   const ext = path.extname(resolved).toLowerCase()
   if (!['.dump', '.sql'].includes(ext)) {
     throw new HttpError(400, ERR.VALIDATION, '仅支持恢复 .dump 或 .sql 备份文件')
@@ -489,10 +523,11 @@ export async function getDownloadFile(id) {
   if (!record.file_path || !record.file_name) {
     throw new HttpError(404, ERR.NOT_FOUND, '备份文件不存在或已被清理')
   }
+  const filePath = await resolveInsideBackupDir(record.file_path)
   try {
-    await access(record.file_path)
+    await access(filePath)
   } catch {
     throw new HttpError(404, ERR.NOT_FOUND, '备份文件已不存在')
   }
-  return { filePath: record.file_path, fileName: record.file_name }
+  return { filePath, fileName: record.file_name }
 }

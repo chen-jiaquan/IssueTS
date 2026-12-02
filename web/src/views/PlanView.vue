@@ -17,6 +17,10 @@ import {
 import {
   buildCalendarMaps, calendarFor, calendarDateKey, hoursPerDayFor, calcCalendarMetrics,
 } from '@/utils/workCalendar'
+import {
+  mergePersonnel, mergeProjects, personnelCodeOf, personnelCodes,
+  personnelCodesOf, personnelNameOf, personnelNamesOf, personnelOptionsFor, personnelOptionsWith,
+} from '@/utils/personnelLinks'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -29,17 +33,31 @@ const statusOptions = ref([])
 const personnelMeta = ref([])
 const personKeys = ['owner', 'assistant1', 'assistant2']
 const multiPersonKeys = ['assistant1', 'assistant2']
-const personOptionsFor = (project) => [...new Set((personnelMeta.value || [])
-  .filter((p) => !project || (p.projects || []).includes('ALL') || (p.projects || []).includes(project))
-  .map((p) => p.name).filter(Boolean))]
+const codeFieldOf = (key) => (multiPersonKeys.includes(key) ? `${key}_codes` : `${key}_code`)
+const personOptionsFor = (project) => personnelOptionsFor(project, personnelMeta.value, projectMeta.value)
+const personCodeOf = (name, project) => personnelCodeOf(name, project, personnelMeta.value, projectMeta.value)
+const personNameOf = (code, fallback = '') => personnelNameOf(code, personnelMeta.value, fallback)
 const personList = (v) => [...new Set(
   (Array.isArray(v) ? v : String(v || '').split(/[,，、]/)).map((s) => String(s || '').trim()).filter(Boolean),
 )]
-const personJoin = (v) => personList(v).join(',')
+const codeList = (v) => personnelCodes(v)
+const planCodeKeys = ['owner_code', 'assistant1_codes', 'assistant2_codes']
+const planCodeLabel = (row, key) => codeList(row?.[key]).join('、') || '—'
 const personLabel = (v) => personList(v).join('、') || '—'
-function personOptionsWith(value, project) {
-  return [...new Set([...personList(value), ...personOptionsFor(project)])]
+const namesFromCodes = (codes, fallback = []) => personnelNamesOf(codes, personnelMeta.value, fallback)
+function personOptionsWith(value, project, fallback = []) {
+  return personnelOptionsWith(value, project, personnelMeta.value, projectMeta.value, fallback)
 }
+// 行内编辑：优先用编码字段，旧数据按姓名+项目公司解析
+function personCodesOf(row, key) {
+  if (key === 'owner') {
+    const code = row.owner_code || personCodeOf(row.owner, row.project)
+    return code ? [code] : []
+  }
+  const codes = codeList(row[`${key}_codes`])
+  return codes.length ? codes : personnelCodesOf(row[key], row.project, personnelMeta.value, projectMeta.value)
+}
+const rowPersonOptions = (row, key) => personOptionsWith(personCodesOf(row, key), row.project, row[key])
 const plans = ref([])
 const rows = ref([])
 const selection = ref([])
@@ -84,8 +102,11 @@ const COL_DEFS = [
   { key: 'parent_id', label: '上级任务', width: 170, field: 'parent_id' },
   { key: 'title', label: '任务名称', minWidth: 250, field: 'title' },
   { key: 'owner', label: '负责人', width: 116, field: 'owner' },
+  { key: 'owner_code', label: '负责人编码', width: 126, field: 'owner_code' },
   { key: 'assistant1', label: '配合人1', width: 116, field: 'assistant1' },
+  { key: 'assistant1_codes', label: '配合人1编码', width: 140, field: 'assistant1_codes' },
   { key: 'assistant2', label: '配合人2', width: 116, field: 'assistant2' },
+  { key: 'assistant2_codes', label: '配合人2编码', width: 140, field: 'assistant2_codes' },
   { key: 'start_date', label: '开始时间', width: 130, field: 'start_date' },
   { key: 'end_date', label: '完成时间', width: 130, field: 'end_date' },
   { key: 'predecessor', label: '前置任务', width: 180, field: 'predecessor' },
@@ -412,7 +433,7 @@ const editing = ref(null)
 const tmpSeq = ref(1)
 const form = reactive({
   project: '', parent_id: '', seq_no: '', parentReady: true, title: '', category: '', status: '未开始',
-  owner: '', assistant1: [], assistant2: [],
+  owner: '', owner_code: '', assistant1: [], assistant1_codes: [], assistant2: [], assistant2_codes: [],
   start_date: '', end_date: '', actual_start_date: '', actual_end_date: '', completion_rate: 0,
   adjusted_hours: 0, hours: 0, man_days: 0, day_rate: 0, planned_amount: 0, actual_amount: 0,
   sort: 0, note: '', predecessor: [], track: [], custom_fields: {},
@@ -724,29 +745,42 @@ const completionWarnText = (row) => `完成比例 ${fmtPct(completionRatioOf(row
 const amountWarnText = (row) => `实际金额占计划金额 ${fmtPct(amountRatioOf(row))}，${amountWarnOf(row) === 'danger' ? '已超过 100%' : '已达到 80%'}`
 
 function buildTree(source) {
-  const clones = source.map((p) => ({
-    ...p,
-    category: p.category || '',
-    status: p.status || '未开始',
-    seq_no: p.seq_no || '',
-    parentReady: p.parentReady !== false,
-    assistant1: p.assistant1 || '',
-    assistant2: p.assistant2 || '',
-    track: Array.isArray(p.track) ? p.track.map((t) => ({ ...t })) : [],
-    custom_fields: p.custom_fields && typeof p.custom_fields === 'object' ? { ...p.custom_fields } : {},
-    predecessor: Array.isArray(p.predecessor) ? [...p.predecessor]
-      : (p.predecessor ? String(p.predecessor).split(',').filter(Boolean) : []),
-    hours: Number(p.hours || 0),
-    man_days: Number(p.man_days || 0),
-    day_rate: Number(p.day_rate || 0),
-    planned_amount: Number(p.planned_amount ?? p.amount ?? 0),
-    actual_amount: Number(p.actual_amount || 0),
-    sort: Number(p.sort || 0),
-    _new: !!p._new,
-    _dirty: !!p._dirty,
-    depth: 0,
-    wbs: '',
-  }))
+  const clones = source.map((p) => {
+    const ownerCode = p.owner_code || personCodeOf(p.owner, p.project) || ''
+    const assistant1Codes = codeList(p.assistant1_codes).length
+      ? codeList(p.assistant1_codes)
+      : personnelCodesOf(p.assistant1, p.project, personnelMeta.value, projectMeta.value)
+    const assistant2Codes = codeList(p.assistant2_codes).length
+      ? codeList(p.assistant2_codes)
+      : personnelCodesOf(p.assistant2, p.project, personnelMeta.value, projectMeta.value)
+    return {
+      ...p,
+      category: p.category || '',
+      status: p.status || '未开始',
+      seq_no: p.seq_no || '',
+      parentReady: p.parentReady !== false,
+      owner: String(p.owner ?? '').trim() || personNameOf(ownerCode),
+      owner_code: ownerCode,
+      assistant1: String(p.assistant1 ?? '').trim() || namesFromCodes(assistant1Codes).join(','),
+      assistant1_codes: assistant1Codes,
+      assistant2: String(p.assistant2 ?? '').trim() || namesFromCodes(assistant2Codes).join(','),
+      assistant2_codes: assistant2Codes,
+      track: Array.isArray(p.track) ? p.track.map((t) => ({ ...t })) : [],
+      custom_fields: p.custom_fields && typeof p.custom_fields === 'object' ? { ...p.custom_fields } : {},
+      predecessor: Array.isArray(p.predecessor) ? [...p.predecessor]
+        : (p.predecessor ? String(p.predecessor).split(',').filter(Boolean) : []),
+      hours: Number(p.hours || 0),
+      man_days: Number(p.man_days || 0),
+      day_rate: Number(p.day_rate || 0),
+      planned_amount: Number(p.planned_amount ?? p.amount ?? 0),
+      actual_amount: Number(p.actual_amount || 0),
+      sort: Number(p.sort || 0),
+      _new: !!p._new,
+      _dirty: !!p._dirty,
+      depth: 0,
+      wbs: '',
+    }
+  })
   const byParent = new Map()
   for (const p of clones) {
     const key = p.parent_id || '__root__'
@@ -948,10 +982,15 @@ async function loadPlanRequired(projects = []) {
 }
 async function loadMeta() {
   try {
-    const cfg = await http.get('/config/fields', { params: { scope: 1 } })
-    projectMeta.value = cfg.projects || []
+    const [cfg, personnelArchive, projectArchive] = await Promise.all([
+      http.get('/config/fields', { params: { scope: 1 } }),
+      http.get('/archives/personnel').catch(() => []),
+      http.get('/archives/projects').catch(() => []),
+    ])
+    projectMeta.value = mergeProjects(cfg.projects, projectArchive)
     statusOptions.value = cfg.dicts?.status || []
-    personnelMeta.value = cfg.personnel || []
+    // 档案明细补充 company_name，供旧数据按姓名+项目公司解析编码
+    personnelMeta.value = mergePersonnel(cfg.personnel, (personnelArchive || []).filter((p) => p.enabled !== false))
     applyPlanCustomFields((cfg.customFields || []).filter((f) => f.module === 'plan'))
   } catch (e) { ElMessage.error(e.message) }
 }
@@ -1066,7 +1105,7 @@ function addDraftRows(count, anchor = null, mode = 'sibling') {
       id: `tmp-${tmpSeq.value++}`, project: anchor?.project || filter.project,
       parent_id: parentId, seq_no: '', parentReady: true,
       title: '', category: anchor?.category || '', status: '未开始',
-      owner: '', assistant1: '', assistant2: '',
+      owner: '', owner_code: '', assistant1: '', assistant1_codes: [], assistant2: '', assistant2_codes: [],
       start_date: '', end_date: '', hours: 0, man_days: 0, day_rate: 0, planned_amount: 0, actual_amount: 0,
       sort: (at >= 0 ? at + 1 : rows.value.length) + i, note: '', predecessor: [], track: [], logs_count: 0,
       has_children: false, depth: 0, wbs: '', _new: true, _dirty: true,
@@ -1113,11 +1152,19 @@ async function openCard(row) {
   cancelPendingEdit()
   await loadPlanRequired(row.project || '')
   editing.value = row
+  const ownerCodes = personCodesOf(row, 'owner')
+  const assistant1Codes = personCodesOf(row, 'assistant1')
+  const assistant2Codes = personCodesOf(row, 'assistant2')
   Object.assign(form, {
     project: row.project || '', parent_id: row.parent_id || '', seq_no: row.seq_no || '',
     parentReady: row.parentReady !== false,
-    title: shortTaskTitle(row.title), category: row.category || '', status: row.status || '未开始', owner: row.owner || '',
-    assistant1: personList(row.assistant1), assistant2: personList(row.assistant2),
+    title: shortTaskTitle(row.title), category: row.category || '', status: row.status || '未开始',
+    owner: row.owner || (ownerCodes[0] ? personNameOf(ownerCodes[0]) : ''),
+    owner_code: ownerCodes[0] || '',
+    assistant1: namesFromCodes(assistant1Codes, personList(row.assistant1)),
+    assistant1_codes: assistant1Codes,
+    assistant2: namesFromCodes(assistant2Codes, personList(row.assistant2)),
+    assistant2_codes: assistant2Codes,
     start_date: row.start_date || '', end_date: row.end_date || '',
     actual_start_date: row.actual_start_date || '', actual_end_date: row.actual_end_date || '',
     completion_rate: completionOf(row).rate, adjusted_hours: Number(row.adjusted_hours || 0),
@@ -1132,6 +1179,11 @@ async function openCard(row) {
   })
   applyCalc()
   dialog.value = true
+}
+function syncFormPersonNames(key, value) {
+  const codes = multiPersonKeys.includes(key) ? codeList(value) : (value ? [String(value)] : [])
+  form[codeFieldOf(key)] = multiPersonKeys.includes(key) ? codes : (codes[0] || '')
+  form[key] = multiPersonKeys.includes(key) ? namesFromCodes(codes) : (codes[0] ? personNameOf(codes[0]) : '')
 }
 function isEditing(row, field) { return editingCell.value === `${row.id}:${field}` }
 let editTimer = null
@@ -1150,7 +1202,11 @@ function startEdit(row, field) {
     return ElMessage.warning('请先选择上级任务（一级任务请选择“一级任务（无上级）”）后再填写任务名称')
   }
   cancelPendingEdit()
-  editSnapshot = { id: row.id, field, value: cloneVal(row[field]), dirty: !!row._dirty }
+  editSnapshot = {
+    id: row.id, field, value: cloneVal(row[field]),
+    codeValue: personKeys.includes(field) ? cloneVal(row[codeFieldOf(field)]) : null,
+    dirty: !!row._dirty,
+  }
   const target = `${row.id}:${field}`
   editTimer = setTimeout(() => {
     editingCell.value = target
@@ -1191,7 +1247,10 @@ function cancelCell(row, field) {
   if (String(field).startsWith('custom:')) {
     ensureCustomFields(row)
     row.custom_fields[field.slice(7)] = cloneVal(editSnapshot.value)
-  } else row[field] = cloneVal(editSnapshot.value)
+  } else {
+    row[field] = cloneVal(editSnapshot.value)
+    if (personKeys.includes(field)) row[codeFieldOf(field)] = cloneVal(editSnapshot.codeValue ?? (multiPersonKeys.includes(field) ? [] : ''))
+  }
   row._dirty = editSnapshot.dirty
   cancelPendingEdit()
   editingCell.value = ''
@@ -1213,8 +1272,19 @@ function commitCell(row, field, value) {
   if (row.has_children) return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
   if (!auth.has('ISSUE_CREATE')) return
   cancelPendingEdit()
+  editSnapshot = null
   if (field === 'predecessor') row.predecessor = Array.isArray(value) ? [...value] : []
-  else {
+  else if (personKeys.includes(field)) {
+    if (multiPersonKeys.includes(field)) {
+      const codes = codeList(value)
+      row[`${field}_codes`] = codes
+      row[field] = namesFromCodes(codes).join(',')
+    } else {
+      const code = String(value || '')
+      row[`${field}_code`] = code
+      row[field] = code ? personNameOf(code) : ''
+    }
+  } else {
     row[field] = ['adjusted_hours', 'day_rate'].includes(field) ? (Number(value) || 0) : value
     if (field === 'day_rate') {
       row.planned_amount = plannedAmountOf(row)
@@ -1295,13 +1365,25 @@ function validateDirty() {
   return true
 }
 function payloadOf(r) {
+  const ownerCodes = personCodesOf(r, 'owner')
+  const assistant1Codes = personCodesOf(r, 'assistant1')
+  const assistant2Codes = personCodesOf(r, 'assistant2')
+  const ownerName = ownerCodes.length ? (personNameOf(ownerCodes[0]) || r.owner || '') : (r.owner || '')
+  const assistant1Name = assistant1Codes.length
+    ? namesFromCodes(assistant1Codes, personList(r.assistant1)).join(',')
+    : (r.assistant1 || '')
+  const assistant2Name = assistant2Codes.length
+    ? namesFromCodes(assistant2Codes, personList(r.assistant2)).join(',')
+    : (r.assistant2 || '')
   return {
     id: r.id, project: r.project,
     parent_id: r.parent_id === '__root__' ? null : (r.parent_id || null),
     seq_no: String(r.seq_no || '').trim(),
     title: String(r.title || '').trim(), category: r.category || '',
-    status: r.status || '未开始', owner: r.owner || '',
-    assistant1: r.assistant1 || '', assistant2: r.assistant2 || '',
+    status: r.status || '未开始', owner: ownerName,
+    owner_code: ownerCodes[0] || '',
+    assistant1: assistant1Name, assistant1_codes: assistant1Codes,
+    assistant2: assistant2Name, assistant2_codes: assistant2Codes,
     start_date: r.start_date || null, end_date: r.end_date || null,
     actual_start_date: r.actual_start_date || null, actual_end_date: r.actual_end_date || null,
     completion_rate: completionOf(r).rate, adjusted_hours: Number(r.adjusted_hours) || 0,
@@ -1351,9 +1433,14 @@ const batchFields = [
 const batchEditableFields = computed(() => batchFields.filter((f) => canEditPlanField(f.key)))
 const batchOptions = computed(() => {
   switch (batchField.value) {
-    case 'status': return statusOptions.value.map((s) => s.value)
-    case 'owner': case 'assistant1': case 'assistant2':
-      return [...new Set(selection.value.flatMap((r) => personOptionsFor(r.project)))]
+    case 'status': return statusOptions.value.map((s) => ({ value: s.value, label: s.label ?? s.value }))
+    case 'owner': case 'assistant1': case 'assistant2': {
+      const map = new Map()
+      for (const r of selection.value) {
+        for (const o of rowPersonOptions(r, batchField.value)) map.set(o.value, o)
+      }
+      return [...map.values()]
+    }
     default: return []
   }
 })
@@ -1371,12 +1458,26 @@ async function applyBatch() {
   if (batchField.value === 'adjusted_hours' && Number.isNaN(Number(batchValue.value))) {
     return ElMessage.warning('调整工时须为数字，负数表示扣减')
   }
-  const value = batchIsPersonMulti.value ? personJoin(batchValue.value) : batchValue.value
   batchSaving.value = true
   try {
     await batchSavePlans(targets.map((r) => {
-      const next = { ...r, [batchField.value]: batchField.value === 'adjusted_hours'
-        ? Number(batchValue.value) : value }
+      const next = { ...r }
+      if (batchField.value === 'adjusted_hours') {
+        next[batchField.value] = Number(batchValue.value)
+      } else if (personKeys.includes(batchField.value)) {
+        const key = batchField.value
+        if (multiPersonKeys.includes(key)) {
+          const codes = codeList(batchValue.value)
+          next[`${key}_codes`] = codes
+          next[key] = namesFromCodes(codes).join(',')
+        } else {
+          const code = String(batchValue.value || '')
+          next[`${key}_code`] = code
+          next[key] = code ? personNameOf(code) : ''
+        }
+      } else {
+        next[batchField.value] = batchValue.value
+      }
       if (batchField.value === 'actual_start_date' || batchField.value === 'actual_end_date') syncStatusByActual(next)
       return payloadOf(next)
     }))
@@ -1408,8 +1509,13 @@ async function saveCard() {
     seq_no: String(form.seq_no || '').trim(),
     parentReady: true,
     title: withParentPrefix(form.title.trim(), parentId),
-    category: form.category || '', status: form.status || '未开始', owner: form.owner || '',
-    assistant1: personJoin(form.assistant1), assistant2: personJoin(form.assistant2),
+    category: form.category || '', status: form.status || '未开始',
+    owner: form.owner_code ? personNameOf(form.owner_code, form.owner) : (form.owner || ''),
+    owner_code: form.owner_code || '',
+    assistant1: namesFromCodes(form.assistant1_codes, form.assistant1 || []).join(','),
+    assistant1_codes: codeList(form.assistant1_codes),
+    assistant2: namesFromCodes(form.assistant2_codes, form.assistant2 || []).join(','),
+    assistant2_codes: codeList(form.assistant2_codes),
     start_date: form.start_date || null, end_date: form.end_date || null,
     actual_start_date: form.actual_start_date || null, actual_end_date: form.actual_end_date || null,
     completion_rate: Number(form.completion_rate) || 0, adjusted_hours: Number(form.adjusted_hours) || 0,
@@ -1753,28 +1859,29 @@ onUnmounted(() => {
             </div>
 
             <el-select v-else-if="multiPersonKeys.includes(col.key) && isEditing(row, col.key)"
-              :model-value="row._assistDraft ?? personList(row[col.key])" multiple filterable clearable collapse-tags
+              :model-value="row._assistDraft ?? personCodesOf(row, col.key)" multiple filterable clearable collapse-tags
               collapse-tags-tooltip size="small" style="width:100%"
               @change="row._assistDraft = $event"
               @visible-change="(v) => {
                 if (v) return
                 if (row._assistDraft) {
-                  const value = personJoin(row._assistDraft)
+                  const codes = row._assistDraft
                   delete row._assistDraft
-                  commitCell(row, col.key, value)
+                  commitCell(row, col.key, codes)
                 } else cancelCell(row, col.key)
               }" @dblclick.stop="openCard(row)">
-              <el-option v-for="name in personOptionsWith(row[col.key], row.project)" :key="name" :value="name" :label="name" />
+              <el-option v-for="o in rowPersonOptions(row, col.key)" :key="o.value" :value="o.value" :label="o.label" />
             </el-select>
             <el-select v-else-if="personKeys.includes(col.key) && isEditing(row, col.key)"
-              :model-value="row[col.key] || ''" size="small" filterable clearable style="width:100%"
+              :model-value="personCodesOf(row, col.key)[0] || ''" size="small" filterable clearable style="width:100%"
               @change="commitCell(row, col.key, $event || '')"
               @visible-change="(v) => !v && cancelCell(row, col.key)" @dblclick.stop="openCard(row)">
-              <el-option v-for="name in personOptionsWith(row[col.key], row.project)" :key="name" :value="name" :label="name" />
+              <el-option v-for="o in rowPersonOptions(row, col.key)" :key="o.value" :value="o.value" :label="o.label" />
             </el-select>
             <div v-else-if="personKeys.includes(col.key)" class="cell"
               @click="startEdit(row, col.key)" @dblclick.stop="openCard(row)">{{ personLabel(row[col.key]) }}</div>
-
+            <div v-else-if="planCodeKeys.includes(col.key)" class="cell code-cell"
+              @dblclick.stop="openCard(row)">{{ planCodeLabel(row, col.key) }}</div>
 
             <el-date-picker v-else-if="['start_date', 'end_date'].includes(col.key) && isEditing(row, col.key)"
               v-model="row[col.key]" type="date" value-format="YYYY-MM-DD" size="small" style="width:100%"
@@ -2030,10 +2137,15 @@ onUnmounted(() => {
             </el-form-item>
             <el-form-item v-for="key in personKeys" :key="key"
               :label="key === 'owner' ? '负责人' : (key === 'assistant1' ? '配合人1' : '配合人2')">
-              <el-select v-model="form[key]" :multiple="multiPersonKeys.includes(key)" filterable clearable
-                collapse-tags collapse-tags-tooltip placeholder="请选择人员">
-                <el-option v-for="name in personOptionsWith(form[key], form.project)" :key="name" :value="name" :label="name" />
+              <el-select v-model="form[codeFieldOf(key)]" :multiple="multiPersonKeys.includes(key)" filterable clearable
+                collapse-tags collapse-tags-tooltip placeholder="请选择人员"
+                @change="syncFormPersonNames(key, $event)">
+                <el-option v-for="o in personOptionsWith(form[codeFieldOf(key)], form.project, form[key])"
+                  :key="o.value" :value="o.value" :label="o.label" />
               </el-select>
+            </el-form-item>
+            <el-form-item v-for="key in planCodeKeys" :key="key" :label="planFieldLabel(key)">
+              <el-input :model-value="planCodeLabel(form, key)" disabled placeholder="选择人员后自动生成" />
             </el-form-item>
             <el-form-item label="排序"><el-input-number v-model="form.sort" :min="0" style="width:100%" /></el-form-item>
           </el-form>
@@ -2132,7 +2244,7 @@ onUnmounted(() => {
           <el-select v-if="batchOptions.length" v-model="batchValue" :multiple="batchIsPersonMulti"
             filterable collapse-tags collapse-tags-tooltip style="width:100%"
             :placeholder="batchIsDate ? '请选择日期' : '请选择'">
-            <el-option v-for="o in batchOptions" :key="o" :value="o" :label="o" />
+            <el-option v-for="o in batchOptions" :key="o.value" :value="o.value" :label="o.label" />
           </el-select>
           <el-date-picker v-else-if="batchIsDate" v-model="batchValue" type="date" value-format="YYYY-MM-DD"
             style="width:100%" />

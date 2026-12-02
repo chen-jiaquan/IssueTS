@@ -6,6 +6,7 @@ export const useAuthStore = defineStore('auth', {
   state: () => ({
     user: null, // { id, username, person, role, perms: [], projects: []|['ALL'] }
     loginProject: tokens.loginProject || null, // 登录时选择的项目，用于各页面项目过滤默认值
+    idleTimeoutMinutes: 30, // 无操作自动下线时间（分钟），由登录态接口下发
   }),
   getters: {
     isLoggedIn: (s) => !!s.user,
@@ -42,6 +43,7 @@ export const useAuthStore = defineStore('auth', {
       tokens.saveLoginProject(data.loginProject || project || null)
       this.loginProject = data.loginProject || project || null
       this.user = data.user
+      this.idleTimeoutMinutes = data.idleTimeoutMinutes || 30
       return data.user
     },
     // Token 刷新成功后同步最新用户档案（含角色权限），避免旧权限矩阵残留。
@@ -50,12 +52,17 @@ export const useAuthStore = defineStore('auth', {
       this.loginProject = user?.loginProject || this.loginProject
       tokens.saveLoginProject(this.loginProject)
     },
+    setIdleTimeoutMinutes(minutes) {
+      const value = Number(minutes)
+      this.idleTimeoutMinutes = Number.isInteger(value) && value >= 1 && value <= 10080 ? value : 30
+    },
     // 应用启动/路由守卫调用：有令牌但无档案时拉取
     async fetchMe() {
       if (!tokens.access) return null
       try {
         const user = await apiMe()
         this.user = user
+        this.idleTimeoutMinutes = user?.idleTimeoutMinutes || 30
         this.loginProject = user?.loginProject || tokens.loginProject
         tokens.saveLoginProject(this.loginProject)
         return this.user
@@ -70,6 +77,7 @@ export const useAuthStore = defineStore('auth', {
       tokens.clear()
       this.user = null
       this.loginProject = null
+      this.idleTimeoutMinutes = 30
     },
   },
 })

@@ -89,7 +89,8 @@ router.post('/batch', hasPerm('ISSUE_BATCH'), batchRules, validate, attachScope,
 
 // 行内分配负责人/开发人员 + 生成通知
 router.post('/:seq/assign', hasPerm('ISSUE_ASSIGN'), seqParam, assignRules, validate, attachScope,
-  asyncHandler(async (req, res) => ok(res, await S.assign(req.params.seq, req.body.field, req.body.value, req.profile, req.scope))))
+  asyncHandler(async (req, res) => ok(res, await S.assign(req.params.seq, req.body.field, req.body.value, req.profile, req.scope,
+    req.body.value_code ?? req.body.person_code ?? req.body.code ?? null))))
 
 // 单问题修改日志
 router.get('/:seq/logs', hasPerm('ISSUE_LOG'), seqParam, validate, attachScope,

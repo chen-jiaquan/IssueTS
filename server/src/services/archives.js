@@ -4,13 +4,16 @@ import bcrypt from 'bcryptjs'
 import { pool } from '../db/pool.js'
 import { HttpError, ERR } from '../utils/resp.js'
 import {
-  assertProjectsEditable, assertProjectsRequired, isSystemAdminRole, SYSTEM_ADMIN_ROLE_CODE, SYSTEM_ADMIN_ROLE_NAME,
+  assertProjectsEditable, assertProjectsRequired, assertCompanyRequired, isSystemAdminRole,
+  SYSTEM_ADMIN_ROLE_CODE, SYSTEM_ADMIN_ROLE_NAME,
 } from '../middleware/scope.js'
 import { isRegistrationReviewer } from '../middleware/rbac.js'
 import { getDefaultUserPassword } from './settings.js'
 import { ALERT_RULE_OPTIONS, ALERT_RULE_OPTIONS_BY_MODULE } from '../constants/alertRules.js'
 import { generateBusinessCode } from './codeGenerator.js'
 import { upsertCompanyLicense, assertProjectLimit } from './license.js'
+import { parseProjectFilter } from '../utils/projectFilter.js'
+import { text, assertPersonnelCode } from './personnelRefs.js'
 
 const UNIQ = '23505' // unique_violation
 const FK = '23503'   // foreign_key_violation
@@ -34,11 +37,8 @@ export function assertRegistrationPassword(password) {
 const normalizeProjects = (v) =>
   [...new Set((Array.isArray(v) ? v : []).filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()))]
 
-// 列表过滤项目：兼容 ?project=A&project=B 与 ?project=A,B
-const normalizeProjectFilter = (v) => {
-  const raw = Array.isArray(v) ? v : (typeof v === 'string' && v ? v.split(',') : [])
-  return [...new Set(raw.map((x) => String(x).trim()).filter(Boolean))]
-}
+// 列表过滤项目：兼容 ?project=A&project=B 与 ?project=A,B（统一解析口径）
+const normalizeProjectFilter = parseProjectFilter
 const sameCodes = (a, b) => [...a].sort().join('|') === [...b].sort().join('|')
 
 async function validateProjects(projects, allowPending = false) {
@@ -84,7 +84,7 @@ function projectScopeClause(scope, project, startIdx, alias = '') {
   const codes = normalizeProjectFilter(project)
   if (codes.length) {
     params.push(codes)
-    clauses.push(`(${p}projects @> $${idx}::text[] OR ${p}projects @> ARRAY['ALL']::text[])`)
+      clauses.push(`(${p}projects && $${idx}::text[] OR ${p}projects @> ARRAY['ALL']::text[])`)
   }
   return { clause: clauses.length ? ` AND ${clauses.map((c) => `(${c})`).join(' AND ')}` : '', params }
 }
@@ -106,19 +106,49 @@ const assertCompanyNameRequired = (req, value) => {
   }
 }
 
+// 项目档案直接新增/编辑时同步项目经理：复用同公司同名人员，或新建已生效人员并下推账号。
+async function syncArchiveProjectManager(b, projectCode, req) {
+  const name = String(b.manager_name ?? '').trim()
+  const company = String(b.company_name ?? '').trim()
+  if (!name || !company) return null
+  const phone = String(b.manager_phone ?? '').trim()
+  const email = String(b.manager_email ?? '').trim()
+  const existing = await findPersonnelByCompanyName(company, name)
+  const managerCode = String(b.manager_code ?? '').trim() || existing?.code
+    || await generatePersonnelCode([projectCode], {
+      name, role: 'R02', company_name: company, phone, email, projects: [projectCode],
+    })
+  await syncProjectManager(
+    managerCode,
+    { manager_name: name, manager_phone: phone, manager_email: email },
+    projectCode, company, null, null,
+    { activate: true, allowCreate: true, actor: req?.profile, note: '项目档案保存同步' })
+  return managerCode
+}
+
 export async function createProject(b, req) {
   assertCompanyNameRequired(req, b.company_name)
   const code = String(b.code || '').trim()
     || await generateBusinessCode('project', { fields: b, company_name: b.company_name })
   try {
-    await pool.query(`INSERT INTO projects(code, name, company_name, note, color, contract_man_days, enabled, preset, status)
-      VALUES ($1,$2,$3,$4,$5,COALESCE($6,0),COALESCE($7,true),COALESCE($8,false),'已生效')`,
+    await pool.query(`INSERT INTO projects(code, name, company_name, note, color, contract_man_days, enabled, preset, status,
+      manager_name, manager_phone, manager_email)
+      VALUES ($1,$2,$3,$4,$5,COALESCE($6,0),COALESCE($7,true),COALESCE($8,false),'已生效',$9,$10,$11)`,
       [code, b.name ?? code, b.company_name, b.note, b.color,
-        b.contract_man_days, b.enabled, b.preset])
+        b.contract_man_days, b.enabled, b.preset,
+        b.manager_name ?? null, b.manager_phone ?? null, b.manager_email ?? null])
     await pool.query(
       `INSERT INTO role_permissions(role_code, project_code, perm_code)
        SELECT role_code, $1, perm_code FROM role_permissions WHERE project_code='ALL'
        ON CONFLICT DO NOTHING`, [code])
+    let managerCode = null
+    try {
+      managerCode = await syncArchiveProjectManager(b, code, req)
+    } catch (e) {
+      await pool.query('DELETE FROM projects WHERE code=$1', [code])
+      throw e
+    }
+    if (managerCode) await pool.query('UPDATE projects SET manager_code=$2 WHERE code=$1', [code, managerCode])
     return (await pool.query(`SELECT ${PROJECT_COLS} FROM projects WHERE code=$1`, [code])).rows[0]
   } catch (e) { wrap(e) }
 }
@@ -140,15 +170,20 @@ export async function updateProject(code, b, req) {
     const { rows } = await pool.query(
       `UPDATE projects SET name=COALESCE($2,name), note=COALESCE($3,note), color=COALESCE($4,color),
          contract_man_days=COALESCE($5,contract_man_days), enabled=COALESCE($6,enabled),
-         preset=COALESCE($7,preset), company_name=COALESCE($8,company_name)
+         preset=COALESCE($7,preset), company_name=COALESCE($8,company_name),
+         manager_name=COALESCE($9,manager_name), manager_phone=COALESCE($10,manager_phone),
+         manager_email=COALESCE($11,manager_email)
        WHERE code=$1 RETURNING ${PROJECT_COLS}`,
-      [code, b.name, b.note, b.color, b.contract_man_days, b.enabled, b.preset, companyName])
+      [code, b.name, b.note, b.color, b.contract_man_days, b.enabled, b.preset, companyName,
+        b.manager_name ?? null, b.manager_phone ?? null, b.manager_email ?? null])
     if (!rows.length) throw new HttpError(404, ERR.NOT_FOUND, '项目不存在')
     // 问题表单的项目下拉来自 dict_key='project' 字典项，保持两边状态一致
     if (typeof b.enabled === 'boolean') {
       await pool.query("UPDATE dict_items SET enabled=$1 WHERE dict_key='project' AND value=$2", [b.enabled, code])
     }
-    return rows[0]
+    const managerCode = await syncArchiveProjectManager({ ...b, company_name: companyName }, code, req)
+    if (managerCode) await pool.query('UPDATE projects SET manager_code=$2 WHERE code=$1', [code, managerCode])
+    return (await pool.query(`SELECT ${PROJECT_COLS} FROM projects WHERE code=$1`, [code])).rows[0]
   } catch (e) { e.httpStatus ? e : wrap(e) }
 }
 export async function removeProject(code) {
@@ -164,43 +199,58 @@ export async function removeProject(code) {
 }
 
 // ---------- 项目申请 ----------
-// 登录页可匿名提交；写入项目档案但标记为“申请中”，审核前不可用。
-// 项目负责人同步到人员档案并下推登录账号（用户名取人员编码小写，初始密码取注册时填写的密码）。
-async function syncProjectManager(code, b, projectCode, companyName, appliedAt, passwordHash = null) {
+// 登录页可匿名提交；申请阶段只写待审核人员档案，审核通过后才启用人员并下推登录账号。
+// 待审核人员不持有任何项目权限，避免凭自设密码在审核前登录系统。
+async function syncProjectManager(code, b, projectCode, companyName, appliedAt, passwordHash = null, options = {}) {
   const name = String(b.manager_name || '').trim()
   if (!code || !name) return null
   const phone = String(b.manager_phone || '').trim()
   const email = String(b.manager_email || '').trim()
   const company = String(companyName || '').trim()
-  const existing = await findPersonnelByCompanyName(company, name)
-  if (existing) {
-    // 已确认复用：只补充联系方式与所属项目，不改编码/姓名/岗位/状态，也不覆盖既有登录密码。
-    const projects = [...new Set([...(Array.isArray(existing.projects) ? existing.projects : []), projectCode])]
-    await pool.query(
-      `UPDATE personnel SET phone=COALESCE(NULLIF($2,''),phone), email=COALESCE(NULLIF($3,''),email),
-         projects=$4::jsonb WHERE code=$1`,
-      [existing.code, phone, email, JSON.stringify(projects)])
-    const person = (await pool.query(
-      `SELECT ${PERSONNEL_AUTH_COLS} FROM personnel WHERE code=$1`, [existing.code])).rows[0]
-    if (person) await syncPersonnelUser(person)
-    return existing.code
-  }
-  const { rows: roles } = await pool.query(
-    "SELECT code FROM roles WHERE name='项目经理' OR code='R02' ORDER BY (name='项目经理') DESC LIMIT 1")
-  const role = roles[0]?.code || 'R02'
-  await pool.query(
-    `INSERT INTO personnel(code, name, role, company_name, phone, email, projects, enabled, preset, status, applied_at, password_hash)
-     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,true,false,'已生效',$8,$9)`,
-    [code, name, role, company, phone, email, JSON.stringify([projectCode]), appliedAt, passwordHash])
-  const person = (await pool.query(
+  const byCode = (await pool.query(
     `SELECT ${PERSONNEL_AUTH_COLS} FROM personnel WHERE code=$1`, [code])).rows[0]
-  if (person) await syncPersonnelUser(person)
-  return code
+  const existing = byCode || await findPersonnelByCompanyName(company, name)
+
+  if (!options.activate) {
+    if (existing) {
+      // 复用既有人员：只补充联系方式，不提前授予待审核项目，也不改密码/账号。
+      await pool.query(
+        `UPDATE personnel SET phone=COALESCE(NULLIF($2,''),phone), email=COALESCE(NULLIF($3,''),email)
+         WHERE code=$1`,
+        [existing.code, phone, email])
+      return existing.code
+    }
+    // 新项目负责人：存为“申请中”，密码哈希留待审核通过后下推，当前不创建用户。
+    const person = await createPersonnel({
+      code, name, role: 'R02', company_name: company, phone, email,
+      projects: [], enabled: false, preset: false, status: '申请中', applied_at: appliedAt,
+    }, null, { skipUserSync: true, passwordHash })
+    return person.code
+  }
+
+  // 审核通过：补齐项目归属、启用人员，并从人员档案下推登录账号。
+  if (!existing) {
+    if (!options.allowCreate) throw new HttpError(404, ERR.NOT_FOUND, '项目负责人档案不存在')
+    const person = await createPersonnel({
+      code, name, role: 'R02', company_name: company, phone, email,
+      projects: [projectCode], enabled: true, preset: false, status: '已生效',
+    }, null)
+    return person.code
+  }
+  const projects = [...new Set([...(Array.isArray(existing.projects) ? existing.projects : []), projectCode])]
+  const { rows } = await pool.query(
+    `UPDATE personnel SET phone=COALESCE(NULLIF($2,''),phone), email=COALESCE(NULLIF($3,''),email),
+       projects=$4::jsonb, status='已生效', enabled=true, reviewed_by=$5, reviewed_at=now(), review_note=$6
+     WHERE code=$1 RETURNING ${PERSONNEL_AUTH_COLS}`,
+    [existing.code, phone, email, JSON.stringify(projects),
+      options.actor?.username || options.actor?.person || '', options.note || null])
+  await syncPersonnelUser(rows[0])
+  return rows[0].code
 }
 
 export async function submitProjectApplication(b) {
-  const code = String(b.code || '').trim()
-    || await generateBusinessCode('project', { fields: b, company_name: b.company_name })
+  // 项目注册不允许指定编码，始终按系统编码规则生成。
+  const code = await generateBusinessCode('project', { fields: b, company_name: b.company_name })
   const name = String(b.name || '').trim()
   const companyName = String(b.company_name || '').trim()
   const applicant = String(b.applicant || '').trim()
@@ -246,7 +296,7 @@ export async function submitProjectApplication(b) {
       await syncProjectManager(
         managerCode,
         { manager_name: managerName, manager_phone: managerPhone, manager_email: managerEmail },
-        code, companyName, appliedAt, bcrypt.hashSync(password, 10))
+        code, companyName, appliedAt, bcrypt.hashSync(password, 10), { activate: false })
     } catch (e) {
       // 人员同步失败时不留下只有项目没有负责人的申请记录。
       await pool.query('DELETE FROM projects WHERE code=$1', [code])
@@ -268,22 +318,45 @@ export async function submitProjectApplication(b) {
   }
 }
 
-// 仅管理员审核：通过→已生效并启用；拒绝→已拒绝并保持禁用。
+// 仅管理员审核：通过→启用人员并下推账号；拒绝→解除项目关联且账号保持禁用。
 export async function reviewProjectApplication(code, b, actor) {
-  const current = (await pool.query('SELECT status, manager_code FROM projects WHERE code=$1', [code])).rows[0]
+  const current = (await pool.query(
+    `SELECT status, manager_code, manager_name, manager_phone, manager_email, company_name, applied_at
+     FROM projects WHERE code=$1`, [code])).rows[0]
   if (!current) throw new HttpError(404, ERR.NOT_FOUND, '项目申请不存在')
   if (current.status !== '申请中') {
     throw new HttpError(409, ERR.CONFLICT, '该项目申请已处理，不能重复审核', [{ field: 'code' }])
   }
   const approve = b.approve === true || b.approve === 'true'
-  if (!approve && current.manager_code) {
-    // 申请被拒绝时解除人员档案与该项目的关联，人员本身保留。
-    await pool.query(
-      "UPDATE personnel SET projects = COALESCE(projects,'[]'::jsonb) - $2::text WHERE code=$1",
-      [current.manager_code, code])
+  if (approve && current.manager_code) {
+    // 审核间隔可能有同名账号产生，此时不能覆盖已有账号。
+    const linked = await pool.query('SELECT id FROM users WHERE personnel_code=$1', [current.manager_code])
+    if (!linked.rowCount) {
+      const taken = await pool.query('SELECT 1 FROM users WHERE username=$1', [current.manager_code.toLowerCase()])
+      if (taken.rowCount) {
+        throw new HttpError(409, ERR.CONFLICT, '登录账号已存在，无法审核通过', [{ field: 'code' }])
+      }
+    }
+    await syncProjectManager(
+      current.manager_code,
+      { manager_name: current.manager_name, manager_phone: current.manager_phone, manager_email: current.manager_email },
+      code, current.company_name, current.applied_at, null,
+      { activate: true, actor, note: b.note })
+  } else if (!approve && current.manager_code) {
+    // 拒绝：解除项目关联；本次申请新建的人员保持禁用，复用既有人员不受影响。
     const person = (await pool.query(
       `SELECT ${PERSONNEL_AUTH_COLS} FROM personnel WHERE code=$1`, [current.manager_code])).rows[0]
-    if (person && await findPersonnelUser(person.code)) await syncPersonnelUser(person)
+    if (person) {
+      const projects = (Array.isArray(person.projects) ? person.projects : []).filter((p) => p !== code)
+      const rejected = person.status === '申请中'
+      const { rows: [updated] } = await pool.query(
+        `UPDATE personnel SET projects=$2::jsonb, status=$3, enabled=$4, reviewed_by=$5, reviewed_at=now(), review_note=$6
+         WHERE code=$1 RETURNING ${PERSONNEL_AUTH_COLS}`,
+        [person.code, JSON.stringify(projects), rejected ? '已拒绝' : person.status,
+          rejected ? false : person.enabled,
+          actor?.username || actor?.person || '', b.note || null])
+      if (await findPersonnelUser(updated.code)) await syncPersonnelUser(updated)
+    }
   }
   const { rows } = await pool.query(
     `UPDATE projects SET status=$2, enabled=$3, reviewed_by=$4, reviewed_at=now(), review_note=$5
@@ -357,16 +430,20 @@ export async function findPersonnelByCompanyName(companyName, name, excludeCode 
   return rows[0] || null
 }
 
-// 用户姓名（users.person）全局唯一；空姓名允许，避免系统账号互相冲突。
-async function assertPersonNameAvailable(person, excludeUserId = null) {
+// 用户按「姓名 + 公司」判重；空姓名允许，避免系统账号互相冲突。
+async function assertPersonNameAvailable(person, companyName, excludeUserId = null) {
   const name = String(person ?? '').trim()
   if (!name) return
+  const company = String(companyName ?? '').trim()
   const { rows } = await pool.query(
     `SELECT id, username FROM users
-     WHERE lower(trim(person)) = lower($1) AND ($2::bigint IS NULL OR id <> $2::bigint) LIMIT 1`,
-    [name, excludeUserId])
+     WHERE lower(trim(person)) = lower($1)
+       AND btrim(COALESCE(company_name,'')) = btrim(COALESCE($2,''))
+       AND ($3::bigint IS NULL OR id <> $3::bigint) LIMIT 1`,
+    [name, company, excludeUserId])
   if (rows.length) {
-    throw new HttpError(409, ERR.CONFLICT, `姓名「${name}」已被账号 ${rows[0].username} 使用，不允许重复`, [{ field: 'person' }])
+    throw new HttpError(409, ERR.CONFLICT,
+      `姓名「${name}」在公司「${company}」下已被账号 ${rows[0].username} 使用，不允许重复`, [{ field: 'person' }])
   }
 }
 
@@ -393,8 +470,10 @@ async function syncPersonnelUser(person) {
   const base = {
     person: person.name,
     personnel_code: person.code,
+    company_name: person.company_name ?? null,
     role_code: roleCode,
-    status: '启用',
+    // 已拒绝的申请不得保留可用账号，避免审核前/拒绝后仍能登录。
+    status: person.status === '已拒绝' ? '停用' : '启用',
     projects: Array.isArray(person.projects) ? person.projects : [],
   }
   if (existing) {
@@ -535,13 +614,24 @@ export async function activatePersonnel(code) {
 }
 
 export async function removePersonnel(code) {
-  const row = (await pool.query('SELECT name FROM personnel WHERE code=$1', [code])).rows[0]
+  const row = (await pool.query('SELECT code FROM personnel WHERE code=$1', [code])).rows[0]
   if (!row) throw new HttpError(404, ERR.NOT_FOUND, '人员不存在')
+  // 只按人员编码检查引用，避免同名人员互相误拦；姓名历史行不参与删除阻断。
   const { rows } = await pool.query(
-    'SELECT (SELECT count(*) FROM issues WHERE reporter=$1 OR owner=$1 OR developer=$1) AS i, (SELECT count(*) FROM users WHERE person=$1) AS u',
-    [row.name])
-  if (rows[0].i > 0 || rows[0].u > 0) {
-    throw new HttpError(409, ERR.CONFLICT, `人员被问题(${rows[0].i})或账号(${rows[0].u})引用，禁止删除`)
+    `SELECT
+       (SELECT count(*) FROM issues WHERE reporter_code=$1 OR owner_code=$1 OR developer_code=$1) AS issues,
+       (SELECT count(*) FROM project_plans WHERE owner_code=$1
+          OR $1 = ANY(COALESCE(assistant1_codes,'{}'::text[]))
+          OR $1 = ANY(COALESCE(assistant2_codes,'{}'::text[]))) AS plans,
+       (SELECT count(*) FROM todos WHERE owner_code=$1) AS todos,
+       (SELECT count(*) FROM notices WHERE $1 = ANY(COALESCE(recipient_codes,'{}'::text[]))) AS notices,
+       (SELECT count(*) FROM users WHERE personnel_code=$1) AS users`,
+    [code])
+  const r = rows[0]
+  const counts = Object.fromEntries(Object.entries(r ?? {}).map(([key, value]) => [key, Number(value) || 0]))
+  if (counts.issues > 0 || counts.plans > 0 || counts.todos > 0 || counts.notices > 0 || counts.users > 0) {
+    throw new HttpError(409, ERR.CONFLICT,
+      `人员编码 ${code} 仍被问题(${counts.issues})、计划(${counts.plans})、待办(${counts.todos})、通知(${counts.notices})或账号(${counts.users})引用，禁止删除`)
   }
   await pool.query('DELETE FROM personnel WHERE code=$1', [code])
 }
@@ -738,6 +828,15 @@ export async function putRolePerms(roleCode, permCodes, actor, scope, project) {
     throw new HttpError(403, ERR.FORBIDDEN, '管理员角色的权限仅系统管理员角色可修改', [{ field: 'role_code' }])
   }
   const targetIsAdmin = isSystemAdminRole(role.rows[0].code, role.rows[0].name)
+  // 纵深防御：系统状态监控、备份、许可权限即使误标 no_assign=false，也不允许非系统管理员分配。
+  const ADMIN_ONLY_PERMS = new Set([
+    'SECURITY_TAB_SYSTEM_MONITOR',
+    'SECURITY_TAB_BACKUP', 'SECURITY_TAB_LICENSE',
+  ])
+  if (!isSystemAdminRole(actor?.role_code, actor?.role)
+      && permCodes.some((p) => ADMIN_ONLY_PERMS.has(p))) {
+    throw new HttpError(403, ERR.FORBIDDEN, '系统状态监控/备份/许可权限仅系统管理员可分配', [{ field: 'perm_codes' }])
+  }
   if (!targetIsAdmin && permCodes.length) {
     const { rows: blocked } = await pool.query(
       'SELECT code FROM permissions WHERE no_assign=true AND code = ANY($1::text[])', [permCodes])
@@ -846,7 +945,7 @@ export async function putRoleButtonPerms(roleCode, permCodes, actor, scope, proj
   return getRoleButtonPerms(roleCode, target)
 }
 
-const splitCodes = (v) => [...new Set(String(v || '').split(',').map((s) => s.trim()).filter(Boolean))]
+const splitCodes = parseProjectFilter
 
 // 角色 × 项目维度的按钮/字段权限配置，供“按钮权限”页批量读取与授权。
 export async function getRoleActionPerms(scope, roleCodes = [], projectCodes = []) {
@@ -971,6 +1070,7 @@ export async function putRoleActionPerms(payload, actor, scope) {
 
 // ---------- 用户 ----------
 const internalActor = { scope: null, profile: { role_code: SYSTEM_ADMIN_ROLE_CODE, role: SYSTEM_ADMIN_ROLE_NAME } }
+const isActorSystemAdmin = (req) => isSystemAdminRole(req?.profile?.role_code, req?.profile?.role)
 
 export async function listUsers(scope, project, req) {
   const params = []
@@ -989,83 +1089,140 @@ export async function listUsers(scope, project, req) {
     where += ` AND (u.projects ?| $${params.length}::text[] OR u.projects ? 'ALL')`
   }
   const { rows } = await pool.query(
-    `SELECT u.id, u.username, u.person, u.personnel_code, u.status, u.projects, u.role_code, r.name AS role_name, u.preset
+    `SELECT u.id, u.username, u.person, u.personnel_code, u.company_name, u.status, u.projects,
+            u.role_code, r.name AS role_name, u.preset
      FROM users u LEFT JOIN roles r ON r.code = u.role_code WHERE true${where} ORDER BY u.id`, params)
   return rows
 }
 export async function createUser(b, req, options = {}) {
+  const actorIsAdmin = options.fromPersonnel || isActorSystemAdmin(req)
+  const username = String(b.username ?? '').trim()
   const role = await pool.query('SELECT code, name FROM roles WHERE code=$1', [b.role_code])
   if (!role.rowCount) throw new HttpError(400, ERR.VALIDATION, '角色编码不存在', [{ field: 'role_code' }])
-  // 管理员角色（R01）仅系统预置 admin 账号可用，任何新建账号都不得授予。
-  if (b.username !== 'admin' && isSystemAdminRole(role.rows[0].code, role.rows[0].name)) {
-    throw new HttpError(409, ERR.CONFLICT, '管理员角色仅系统预置 admin 账号可用', [{ field: 'role_code' }])
+  // admin 是内置账号，禁止新建同名账号；管理员角色也不允许通过接口授予任何新账号。
+  if (username.toLowerCase() === 'admin') {
+    throw new HttpError(409, ERR.CONFLICT, '内置 admin 账号不允许新建', [{ field: 'username' }])
   }
-  if (!options.fromPersonnel) await assertPersonNameAvailable(b.person)
+  if (isSystemAdminRole(role.rows[0].code, role.rows[0].name)) {
+    throw new HttpError(409, ERR.CONFLICT, '管理员角色不允许新建账号', [{ field: 'role_code' }])
+  }
+  if (b.preset && !actorIsAdmin) {
+    throw new HttpError(403, ERR.FORBIDDEN, '仅系统管理员可创建预置账号', [{ field: 'preset' }])
+  }
+  // 前端可只传人员编码：从人员档案派生展示姓名（与公司），不改变注册接口的姓名判重规则。
+  let personName = b.person
+  let companyInput = b.company_name
+  const personnelCode = text(b.personnel_code) || null
+  if (personnelCode && !options.fromPersonnel) {
+    const person = await assertPersonnelCode(personnelCode, { field: 'personnel_code', label: '人员' })
+    personName = person.name
+    if (!text(companyInput)) companyInput = person.company_name
+  }
+  if (!options.fromPersonnel) await assertPersonNameAvailable(personName, companyInput)
   const projects = await validateProjects(normalizeProjects(b.projects), !!options.fromPersonnel)
   assertProjectsRequired(req ?? internalActor, projects)
+  assertCompanyRequired(req ?? internalActor, companyInput)
   const passwordHash = (options.fromPersonnel && b.password_hash)
     ? b.password_hash
     : (b.password ? bcrypt.hashSync(b.password, 10) : null)
   if (!passwordHash) throw new HttpError(400, ERR.VALIDATION, '密码必填', [{ field: 'password' }])
+  const companyName = String(companyInput ?? '').trim() || null
   try {
     const { rows } = await pool.query(
-      `INSERT INTO users(username, password_hash, person, personnel_code, role_code, status, projects, preset)
-       VALUES ($1,$2,$3,$4,$5,COALESCE($6,'启用'),$7,COALESCE($8,false))
-       RETURNING id, username, person, personnel_code, role_code, status, projects, preset`,
-      [b.username, passwordHash, b.person ?? null,
-        options.fromPersonnel ? (b.personnel_code ?? null) : null,
-        b.role_code, b.status, JSON.stringify(projects), b.preset])
+      `INSERT INTO users(username, password_hash, person, personnel_code, role_code, status, projects, preset, company_name)
+       VALUES ($1,$2,$3,$4,$5,COALESCE($6,'启用'),$7,COALESCE($8,false),$9)
+       RETURNING id, username, person, personnel_code, role_code, status, projects, preset, company_name`,
+      [username, passwordHash, personName ?? null, personnelCode,
+        b.role_code, b.status, JSON.stringify(projects), b.preset, companyName])
     return rows[0]
   } catch (e) { throw e.httpStatus ? e : wrap(e) }
 }
 export async function updateUser(id, b, req, options = {}) {
   const existing = (await pool.query(
-    'SELECT username, person, personnel_code, role_code, projects FROM users WHERE id=$1', [id])).rows[0]
+    'SELECT username, preset, person, personnel_code, company_name, role_code, projects FROM users WHERE id=$1', [id])).rows[0]
   if (!existing) throw new HttpError(404, ERR.NOT_FOUND, '用户不存在')
+  const actorIsAdmin = options.fromPersonnel || isActorSystemAdmin(req)
+  const isBuiltinAdmin = String(existing.username).toLowerCase() === 'admin'
+  const protectedUser = existing.preset === true || isBuiltinAdmin
+  if (protectedUser && !actorIsAdmin) {
+    throw new HttpError(403, ERR.FORBIDDEN, '仅系统管理员可维护预置账号', [{ field: 'id' }])
+  }
   const finalRoleCode = b.role_code ?? existing.role_code
   const role = await pool.query('SELECT code, name FROM roles WHERE code=$1', [finalRoleCode])
   if (!role.rowCount) throw new HttpError(400, ERR.VALIDATION, '角色编码不存在', [{ field: 'role_code' }])
-  // 管理员角色（R01）仅系统预置 admin 账号可用；编辑非 admin 用户不得授予。
-  if (existing.username !== 'admin' && isSystemAdminRole(role.rows[0].code, role.rows[0].name)) {
+  const targetIsAdminRole = isSystemAdminRole(role.rows[0].code, role.rows[0].name)
+  // 管理员角色仅内置 admin 账号可用；其他账号不得被授予，内置 admin 也不得被降级。
+  if (!isBuiltinAdmin && targetIsAdminRole) {
     throw new HttpError(409, ERR.CONFLICT, '管理员角色仅系统预置 admin 账号可用', [{ field: 'role_code' }])
+  }
+  if (isBuiltinAdmin && !targetIsAdminRole) {
+    throw new HttpError(409, ERR.CONFLICT, '内置 admin 账号不得变更管理员角色', [{ field: 'role_code' }])
+  }
+  if (b.preset !== undefined && !actorIsAdmin) {
+    throw new HttpError(403, ERR.FORBIDDEN, '仅系统管理员可维护预置标记', [{ field: 'preset' }])
   }
   const projects = b.projects === undefined
     ? normalizeProjects(existing.projects)
     : await validateProjects(normalizeProjects(b.projects), !!options.fromPersonnel)
+  // 与新增一致：传 personnel_code 时按人员档案派生展示姓名/公司。
+  const requestedCode = text(b.personnel_code)
+  let personInput = b.person
+  let companyInput = b.company_name
+  if (requestedCode && !options.fromPersonnel) {
+    const person = await assertPersonnelCode(requestedCode, { field: 'personnel_code', label: '人员' })
+    personInput = person.name
+    if (!text(companyInput)) companyInput = person.company_name
+  }
   const finalUsername = b.username ?? existing.username
-  const finalPerson = b.person ?? existing.person
-  if (existing.username === 'admin' && b.status !== undefined && b.status !== '启用') {
+  const finalPerson = personInput ?? existing.person
+  const finalCompany = companyInput === undefined
+    ? existing.company_name
+    : (String(companyInput).trim() || null)
+  if (isBuiltinAdmin && b.status !== undefined && b.status !== '启用') {
     throw new HttpError(409, ERR.CONFLICT, '内置 admin 账号不允许停用', [{ field: 'status' }])
   }
-  if (existing.personnel_code && !options.fromPersonnel) {
+  if (existing.personnel_code && !options.fromPersonnel && !requestedCode) {
     const changed = finalUsername !== existing.username
       || String(finalPerson ?? '') !== String(existing.person ?? '')
+      || String(finalCompany ?? '') !== String(existing.company_name ?? '')
       || !sameCodes(projects, normalizeProjects(existing.projects))
     if (changed) {
       throw new HttpError(409, ERR.CONFLICT,
-        '该账号由人员档案下推，用户名/姓名/所属项目须在人员档案中修改后同步', [{ field: 'personnel_code' }])
+        '该账号由人员档案下推，用户名/姓名/所属公司/所属项目须在人员档案中修改后同步', [{ field: 'personnel_code' }])
     }
   }
-  if (!options.fromPersonnel) await assertPersonNameAvailable(finalPerson, id)
+  // 仅在姓名或公司实际变化时校验组合唯一性；只重置密码/改状态不应被历史同名数据卡住。
+  const personChanged = (b.person !== undefined || !!requestedCode)
+    && String(finalPerson ?? '').trim().toLowerCase() !== String(existing.person ?? '').trim().toLowerCase()
+  const companyChanged = (companyInput !== undefined)
+    && String(finalCompany ?? '').trim() !== String(existing.company_name ?? '').trim()
+  if (!options.fromPersonnel && (personChanged || companyChanged)) {
+    await assertPersonNameAvailable(finalPerson, finalCompany, id)
+  }
   assertProjectsRequired(req ?? internalActor, projects)
+  assertCompanyRequired(req ?? internalActor, finalCompany)
   const hash = b.password ? bcrypt.hashSync(b.password, 10) : null
   try {
     const { rows } = await pool.query(
       `UPDATE users SET person=COALESCE($2,person), role_code=COALESCE($3,role_code), status=COALESCE($4,status),
          projects=COALESCE($5,projects), password_hash=COALESCE($6,password_hash), preset=COALESCE($7,preset),
-         personnel_code=COALESCE($8,personnel_code)
-       WHERE id=$1 RETURNING id, username, person, personnel_code, role_code, status, projects, preset`,
-      [id, b.person, b.role_code, b.status, b.projects === undefined ? null : JSON.stringify(projects), hash, b.preset,
-        options.fromPersonnel ? (b.personnel_code ?? null) : null])
+         personnel_code=COALESCE($8,personnel_code), company_name=COALESCE($9,company_name)
+       WHERE id=$1 RETURNING id, username, person, personnel_code, company_name, role_code, status, projects, preset`,
+      [id, finalPerson, b.role_code, b.status, b.projects === undefined ? null : JSON.stringify(projects), hash, b.preset,
+        requestedCode || (options.fromPersonnel ? (b.personnel_code ?? null) : null), finalCompany])
     if (!rows.length) throw new HttpError(404, ERR.NOT_FOUND, '用户不存在')
     return rows[0]
   } catch (e) { throw e.httpStatus ? e : wrap(e) }
 }
-export async function removeUser(id) {
-  const found = await pool.query('SELECT username FROM users WHERE id=$1', [id])
+export async function removeUser(id, req) {
+  const found = await pool.query('SELECT username, preset FROM users WHERE id=$1', [id])
   if (!found.rows[0]) throw new HttpError(404, ERR.NOT_FOUND, '用户不存在')
-  if (found.rows[0].username === 'admin') {
+  const isBuiltinAdmin = String(found.rows[0].username).toLowerCase() === 'admin'
+  if (isBuiltinAdmin) {
     throw new HttpError(409, ERR.CONFLICT, '内置 admin 账号不允许删除', [{ field: 'username' }])
+  }
+  if (found.rows[0].preset === true && !isActorSystemAdmin(req)) {
+    throw new HttpError(403, ERR.FORBIDDEN, '仅系统管理员可删除预置账号', [{ field: 'id' }])
   }
   await pool.query('DELETE FROM users WHERE id=$1', [id])
 }

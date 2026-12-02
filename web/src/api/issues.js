@@ -1,4 +1,4 @@
-import http from './http'
+import http, { postForm, downloadBlob } from './http'
 
 // 列表：多选筛选逗号拼接
 export const listIssues = (params) => http.get('/issues', { params })
@@ -21,29 +21,18 @@ export const uploadImage = (file) => {
   return http.post('/upload/image', fd)
 }
 
-// 导入/导出用原生 fetch（需要原生 FormData/blob 响应）
-const authHeader = () => ({ Authorization: `Bearer ${sessionStorage.getItem('access_token')}` })
-export const exportIssues = async (params = {}) => {
-  const qs = new URLSearchParams(params).toString()
-  const res = await fetch(`/api/issues/export?${qs}`, { headers: authHeader() })
-  if (!res.ok) throw new Error('导出失败')
-  return res.blob()
-}
-const postFile = async (url, fd) => {
-  const res = await fetch(url, { method: 'POST', headers: authHeader(), body: fd })
-  const body = await res.json()
-  if (body.code !== 0) throw Object.assign(new Error(body.message), { body })
-  return body.data
-}
+// 导入/导出统一走 http 实例（含 401 静默刷新与可配置 baseURL）
+export const exportIssues = (params = {}) => downloadBlob('/issues/export', params)
+const postFile = (url, fd) => postForm(url, fd)
 export const importFields = () => http.get('/issues/import/fields')
 export const readImportHeaders = (file) => {
   const fd = new FormData()
   fd.append('file', file)
-  return postFile('/api/issues/import/headers', fd)
+  return postFile('/issues/import/headers', fd)
 }
 export const importIssues = (file, mapping) => {
   const fd = new FormData()
   fd.append('file', file)
   fd.append('mapping', JSON.stringify(mapping || {}))
-  return postFile('/api/issues/import', fd)
+  return postFile('/issues/import', fd)
 }

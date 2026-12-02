@@ -12,7 +12,7 @@ import {
 export async function registrationOptions() {
   const [roles, projects] = await Promise.all([
     pool.query('SELECT code, name FROM roles ORDER BY code'),
-    pool.query("SELECT code, name FROM projects WHERE status = '已生效' AND enabled = true ORDER BY code"),
+    pool.query("SELECT code, name, company_name FROM projects WHERE status = '已生效' AND enabled = true ORDER BY code"),
   ])
   return {
     roles: roles.rows.filter((r) => !isSystemAdminRole(r.code, r.name)),
@@ -43,6 +43,7 @@ export async function registerUser(b) {
   }
 
   const projects = [...new Set(b.projects.map((p) => String(p).trim()).filter(Boolean))]
+  if (projects.length !== 1) throw new HttpError(400, ERR.VALIDATION, '所属项目只能选择一个', [{ field: 'projects' }])
   const companyName = String(b.company_name || '').trim()
   const name = String(b.name || '').trim()
   const password = assertRegistrationPassword(b.password)

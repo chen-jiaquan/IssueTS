@@ -6,13 +6,23 @@ import { isSystemAdminRole } from '../middleware/scope.js'
 import { ACTION_FIELD_DEFS } from '../constants/actionFields.js'
 
 const BASE_SELECT = `
-  SELECT u.id, u.username, u.person, u.status, u.projects, u.role_code, u.password_hash,
+  SELECT u.id, u.username, u.person, u.personnel_code, u.status, u.projects, u.role_code, u.password_hash,
          r.name AS role_name
   FROM users u LEFT JOIN roles r ON r.code = u.role_code`
 
+// 登录账号支持用户编码（username）或人员姓名（person）；编码精确匹配优先。
+// 姓名可能重复，返回全部候选由 verifyLogin 用密码消歧。
+export async function findUsersByAccount(account) {
+  const key = String(account ?? '').trim()
+  if (!key) return []
+  const { rows } = await pool.query(
+    `${BASE_SELECT} WHERE u.username = $1 OR btrim(u.person) = $1 ORDER BY (u.username = $1) DESC, u.id`, [key])
+  return rows
+}
+
 export async function findUserByUsername(username) {
-  const { rows } = await pool.query(`${BASE_SELECT} WHERE u.username = $1`, [username])
-  return rows[0] || null
+  const users = await findUsersByAccount(username)
+  return users[0] || null
 }
 
 export async function findUserById(id) {
@@ -75,6 +85,7 @@ export async function profileOf(user, loginProject) {
     id: user.id,
     username: user.username,
     person: user.person,
+    personnel_code: user.personnel_code,
     role: user.role_name,
     role_code: user.role_code,
     perms,
@@ -84,27 +95,35 @@ export async function profileOf(user, loginProject) {
   }
 }
 
-// 登录校验：失败统一 40101（不区分账号不存在/密码错误，防枚举）
-export async function verifyLogin(username, password) {
-  const user = await findUserByUsername(username)
-  if (!user || !bcrypt.compareSync(password, user.password_hash)) {
-    throw new HttpError(401, ERR.UNAUTHORIZED, '用户名或密码错误')
+// 登录校验：账号可是用户编码或人员姓名；姓名重复时用密码消歧，仍唯一才允许登录。
+// 失败统一 401（不区分账号不存在/密码错误，防枚举）。
+export async function verifyLogin(account, password) {
+  const candidates = await findUsersByAccount(account)
+  const matched = []
+  for (const user of candidates) {
+    if (typeof user.password_hash !== 'string') continue
+    try {
+      if (await bcrypt.compare(password, user.password_hash)) matched.push(user)
+    } catch { /* 无效哈希视为密码不匹配 */ }
   }
+  if (!matched.length) throw new HttpError(401, ERR.UNAUTHORIZED, '用户名或密码错误')
+  if (matched.length > 1) {
+    throw new HttpError(400, ERR.VALIDATION, '存在多个同名账号，请使用用户编码登录', [{ field: 'username' }])
+  }
+  const user = matched[0]
   if (user.status !== '启用') {
     throw new HttpError(403, ERR.FORBIDDEN, '账号已停用，请联系管理员')
   }
   return user
 }
 
-// 登录可见项目口径：null=全部项目；否则为显式项目编码集合。
-// 与数据范围口径一致：['ALL']、显式项目数组、空数组 + PROJECT_ALL 权限位；管理员始终全部。
+// 登录可见项目口径：null=全部项目（仅系统管理员或显式授予 ALL）；否则为用户所属项目集合。
+// PROJECT_ALL 仅用于跨项目统计范围，不再作为登录任意项目的兜底授权。
 async function loginProjectCodes(user) {
   if (isSystemAdminRole(user.role_code, user.role_name)) return null
   const own = Array.isArray(user.projects) ? user.projects : []
   if (own.includes('ALL')) return null
-  if (own.length) return new Set(own)
-  if ((await permsOfRole(user.role_code, 'ALL')).includes('PROJECT_ALL')) return null
-  return new Set()
+  return new Set(own)
 }
 
 // 登录页可见的已生效项目（含所属公司，供公司下拉与项目过滤共用）。
@@ -139,7 +158,8 @@ export async function assertLoginCompany(user, company, project) {
   }
 }
 
-// 登录项目校验：管理员可不选项目；其余用户必须选择有权限的已生效项目。
+// 登录项目校验：管理员/显式 ALL 用户可不选项目；其余用户必须选择自己所属 projects 中的已生效项目。
+// 注意：PROJECT_ALL 只放宽统计范围，不能放宽登录项目归属。
 export async function assertLoginProject(user, project) {
   if (isSystemAdminRole(user.role_code, user.role_name)) return
   const code = String(project ?? '').trim()

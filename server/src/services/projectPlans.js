@@ -5,15 +5,23 @@ import { HttpError, ERR } from '../utils/resp.js'
 import { getCalendarMaps, calcPlanMetrics } from './workCalendar.js'
 import { readHeaders, buildFailFile, structuralFail, cellValue } from './excel.js'
 import { getPlanExportLimit } from './settings.js'
-import { parseProjectFilter } from '../utils/projectFilter.js'
+import { parseProjectFilter, scopeWhere } from '../utils/projectFilter.js'
+import { toDateStr, normValue } from '../utils/date.js'
+import { resolvePersonRefs } from './personnelRefs.js'
+import { notifyPlanOwnerChange } from './issueNotices.js'
+
+// 提醒失败不影响计划主流程。
+async function safeNotify(fn) {
+  try {
+    return await fn()
+  } catch (e) {
+    console.error('[projectPlans] 生成工作台提醒失败:', e.message)
+    return null
+  }
+}
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
-const dateStr = (v) => {
-  if (!v) return null
-  if (typeof v === 'string') return v.slice(0, 10)
-  const pad = (n) => String(n).padStart(2, '0')
-  return `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`
-}
+const dateStr = (v) => toDateStr(v, null)
 const out = (r) => ({
   ...r,
   start_date: dateStr(r.start_date),
@@ -53,12 +61,41 @@ const PLAN_FIELD_LABELS = {
   sort: '排序', status: '状态', note: '备注', predecessor: '前置任务', track: '跟踪记录',
   __create__: '创建计划',
 }
-const norm = (v) => {
-  if (v === null || v === undefined) return ''
-  if (typeof v === 'object') return JSON.stringify(v)
-  return String(v)
-}
+const norm = normValue
 const trackOf = (v) => (Array.isArray(v) ? v : [])
+const splitNames = (v) => (Array.isArray(v) ? v : String(v ?? '').split(/[,，、]/))
+
+// 计划人员：编码优先写入编码列；未传人员字段时沿用原值，避免无关编辑丢失编码。
+async function resolvePlanPersonRefs(body, project, current = null) {
+  const context = { project: project || body.project }
+  const unchanged = (nameKey, codeKey) => !!current
+    && (body[nameKey] === undefined || norm(body[nameKey]) === norm(current[nameKey]))
+    && (body[codeKey] === undefined || norm(body[codeKey]) === norm(current[codeKey]))
+  const people = {}
+  if (body.owner === undefined && body.owner_code === undefined) {
+    people.owner = current?.owner ?? null
+    people.owner_code = current?.owner_code ?? null
+  } else {
+    const owner = await resolvePersonRefs(
+      body.owner_code === undefined ? [] : [body.owner_code],
+      body.owner === undefined ? [] : [body.owner],
+      context, { field: 'owner_code', label: '负责人', allowDisabled: unchanged('owner', 'owner_code') })
+    people.owner = owner.names[0] || null
+    people.owner_code = owner.codes[0] || null
+  }
+  for (const [nameKey, codeKey] of [['assistant1', 'assistant1_codes'], ['assistant2', 'assistant2_codes']]) {
+    if (body[nameKey] === undefined && body[codeKey] === undefined) {
+      people[nameKey] = current?.[nameKey] || ''
+      people[codeKey] = current?.[codeKey] || []
+      continue
+    }
+    const assistants = await resolvePersonRefs(body[codeKey], splitNames(body[nameKey]), context,
+      { field: codeKey, label: '配合人', allowDisabled: unchanged(nameKey, codeKey) })
+    people[nameKey] = assistants.names.join(',')
+    people[codeKey] = assistants.codes
+  }
+  return people
+}
 async function writePlanLogs(client, id, user, changes) {
   const by = user?.username || ''
   for (const [key, before, after] of changes) {
@@ -72,11 +109,14 @@ async function writePlanLogs(client, id, user, changes) {
   }
 }
 
-// 状态由实际日期驱动：实际完成非空 → 已解决；实际开始非空 → 进行中；清空则回退未开始
-const statusWithActual = (status, actualStart, actualEnd) => {
+// 状态由实际日期驱动，但保留用户显式设置的非派生状态（如暂停/关闭）。
+// 派生状态仅为 未开始/进行中/已解决；无实际日期时这三者回退为未开始。
+const DERIVED_PLAN_STATUSES = new Set(['未开始', '进行中', '已解决'])
+export const statusWithActual = (status, actualStart, actualEnd) => {
   if (actualEnd) return '已解决'
   if (actualStart) return '进行中'
-  return '未开始'
+  const s = String(status ?? '').trim()
+  return s && !DERIVED_PLAN_STATUSES.has(s) ? s : '未开始'
 }
 const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100
 const calcAmount = (rate, manDays) => round2(round2(rate) * Number(manDays || 0))
@@ -266,13 +306,15 @@ async function descendants(client, id) {
 
 export async function listPlans(scope, project) {
   const codes = parseProjectFilter(project)
+  const scoped = scopeWhere(scope, 'p.project', 1)
+  const filtered = scopeWhere(codes.length ? codes : null, 'p.project', scoped.params.length + 1)
+  const clauses = [scoped.clause, filtered.clause].filter(Boolean)
   const { rows } = await pool.query(
     `SELECT p.*, EXISTS(SELECT 1 FROM project_plans c WHERE c.parent_id=p.id) AS has_children,
        (SELECT count(*) FROM project_plan_logs l WHERE l.plan_id=p.id) AS logs_count
      FROM project_plans p
-     WHERE ($1::text[] IS NULL OR p.project = ANY($1::text[]))
-       AND ($2::text[] IS NULL OR p.project = ANY($2::text[]))
-     ORDER BY p.project, p.sort, p.created_at, p.id`, [scope || null, codes.length ? codes : null])
+     ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''}
+     ORDER BY p.project, p.sort, p.created_at, p.id`, [...scoped.params, ...filtered.params])
   return enrichRows(rows, await getCalendarMaps(rows.map((r) => r.project)))
 }
 
@@ -308,14 +350,16 @@ export async function createPlan(body, user, scope) {
     const dayRate = round2(body.day_rate)
     const amount = calcAmount(dayRate, metrics.man_days)
     const actualAmount = calcActualAmount(dayRate, actualHours, adjustedHours, actualStart, calendarMap)
+    const people = await resolvePlanPersonRefs(body, body.project)
     await client.query(
-      `INSERT INTO project_plans(id, project, seq_no, parent_id, title, owner, assistant1, assistant2, status,
+      `INSERT INTO project_plans(id, project, seq_no, parent_id, title, owner, owner_code, assistant1, assistant1_codes,
+         assistant2, assistant2_codes, status,
          start_date, end_date, actual_start_date, actual_end_date, completion_rate, adjusted_hours,
          hours, man_days, day_rate, amount, actual_amount, sort, note, category, predecessor, track,
          custom_fields, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
-      [id, body.project, body.seq_no || null, parentId, body.title, body.owner || null,
-        body.assistant1 || null, body.assistant2 || null, status,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
+      [id, body.project, body.seq_no || null, parentId, body.title, people.owner, people.owner_code,
+        people.assistant1 || null, people.assistant1_codes, people.assistant2 || null, people.assistant2_codes, status,
         body.start_date || null, body.end_date || null,
         actualStart, actualEnd, completion.rate, adjustedHours,
         metrics.hours, metrics.man_days, dayRate, amount, actualAmount, Number(body.sort || 0), body.note || null,
@@ -324,7 +368,9 @@ export async function createPlan(body, user, scope) {
     await writePlanLogs(client, id, user, [['__create__', '', '创建计划']])
     await rollup(client, parentId)
     await client.query('COMMIT')
-    return enrichedRow(client, await getRow(client, id), calendarMaps)
+    const plan = await enrichedRow(client, await getRow(client, id), calendarMaps)
+    await safeNotify(() => notifyPlanOwnerChange({ oldPlan: null, plan, actor: user.username }, client))
+    return plan
   } catch (e) {
     await client.query('ROLLBACK')
     throw e
@@ -344,8 +390,6 @@ async function updateFieldsInTx(client, id, current, body, calendarMaps, user, i
   const start = body.start_date ?? current.start_date
   const end = body.end_date ?? current.end_date
   const metrics = planMetrics(start, end, calendarMap, body.hours ?? current.hours)
-  const assistant1 = body.assistant1 === undefined ? (current.assistant1 || '') : (body.assistant1 || '')
-  const assistant2 = body.assistant2 === undefined ? (current.assistant2 || '') : (body.assistant2 || '')
   // 有下级的汇总任务不允许直接填写实际日期，由下级汇总产生
   const isParent = !!current.has_children
   const actualStart = isParent || body.actual_start_date === undefined
@@ -368,9 +412,12 @@ async function updateFieldsInTx(client, id, current, body, calendarMaps, user, i
   const dayRate = round2(body.day_rate ?? current.day_rate)
   const amount = calcAmount(dayRate, metrics.man_days)
   const actualAmount = calcActualAmount(dayRate, actualHours, adjustedHours, actualStart, calendarMap)
+  const people = await resolvePlanPersonRefs(body, project, current)
   const next = {
-    project, seq_no: seqNo, title: body.title ?? current.title, owner: body.owner ?? current.owner,
-    assistant1, assistant2, start_date: start, end_date: end,
+    project, seq_no: seqNo, title: body.title ?? current.title, owner: people.owner,
+    owner_code: people.owner_code, assistant1: people.assistant1, assistant1_codes: people.assistant1_codes,
+    assistant2: people.assistant2, assistant2_codes: people.assistant2_codes,
+    start_date: start, end_date: end,
     actual_start_date: actualStart, actual_end_date: actualEnd, completion_rate: completionRate,
     adjusted_hours: adjustedHours,
     hours: metrics.hours, man_days: metrics.man_days, day_rate: dayRate, amount, actual_amount: actualAmount,
@@ -378,12 +425,14 @@ async function updateFieldsInTx(client, id, current, body, calendarMaps, user, i
     category, predecessor, track, custom_fields: customFields,
   }
   await client.query(
-    `UPDATE project_plans SET project=$2, seq_no=$3, title=$4, owner=$5, assistant1=$6, assistant2=$7, status=$8,
-       start_date=$9, end_date=$10, actual_start_date=$11, actual_end_date=$12, completion_rate=$13,
-       adjusted_hours=$14, hours=$15, man_days=$16, day_rate=$17, amount=$18, actual_amount=$19,
-       sort=$20, note=$21, category=$22, predecessor=$23, track=$24, custom_fields=$25, updated_at=now()
+    `UPDATE project_plans SET project=$2, seq_no=$3, title=$4, owner=$5, owner_code=$6,
+       assistant1=$7, assistant1_codes=$8, assistant2=$9, assistant2_codes=$10, status=$11,
+       start_date=$12, end_date=$13, actual_start_date=$14, actual_end_date=$15, completion_rate=$16,
+       adjusted_hours=$17, hours=$18, man_days=$19, day_rate=$20, amount=$21, actual_amount=$22,
+       sort=$23, note=$24, category=$25, predecessor=$26, track=$27, custom_fields=$28, updated_at=now()
      WHERE id=$1`,
-    [id, next.project, seqNo, next.title, next.owner, assistant1 || null, assistant2 || null, status,
+    [id, next.project, seqNo, next.title, next.owner, next.owner_code,
+      next.assistant1 || null, next.assistant1_codes, next.assistant2 || null, next.assistant2_codes, status,
       next.start_date, next.end_date, actualStart, actualEnd, completionRate, adjustedHours,
       next.hours, next.man_days, dayRate, amount, actualAmount, next.sort, next.note ?? null,
       category, predecessor, JSON.stringify(track), JSON.stringify(customFields)])
@@ -417,7 +466,9 @@ export async function updatePlan(id, body, scope, user) {
     await rollup(client, id)
     if (current.parent_id && current.parent_id !== parentId) await rollup(client, current.parent_id)
     await client.query('COMMIT')
-    return enrichedRow(client, await getRow(client, id), calendarMaps)
+    const plan = await getRow(client, id)
+    await safeNotify(() => notifyPlanOwnerChange({ oldPlan: current, plan, actor: user.username }, client))
+    return enrichedRow(client, plan, calendarMaps)
   } catch (e) {
     await client.query('ROLLBACK')
     throw e
@@ -443,6 +494,7 @@ export async function batchSavePlans(rows, user, scope) {
       ? await client.query('SELECT id, project FROM project_plans WHERE id = ANY($1)', [existingIds])
       : { rows: [] }
     const projectById = new Map(existingProjects.map((r) => [String(r.id), r.project]))
+    const ownerChanges = []
     const calendarMaps = await getCalendarMaps(
       assigned.map((a) => a.row.project || projectById.get(a.id)))
 
@@ -460,18 +512,22 @@ export async function batchSavePlans(rows, user, scope) {
       const dayRate = round2(b.day_rate)
       const amount = calcAmount(dayRate, metrics.man_days)
       const actualAmount = calcActualAmount(dayRate, actualHours, adjustedHours, actualStart, calendarMap)
+      const people = await resolvePlanPersonRefs(b, b.project)
       await client.query(
-        `INSERT INTO project_plans(id, project, seq_no, title, owner, assistant1, assistant2, status,
+        `INSERT INTO project_plans(id, project, seq_no, title, owner, owner_code, assistant1, assistant1_codes,
+           assistant2, assistant2_codes, status,
            start_date, end_date, actual_start_date, actual_end_date, completion_rate, adjusted_hours,
            hours, man_days, day_rate, amount, actual_amount, sort, note, category, predecessor, track, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
-        [a.id, b.project, b.seq_no || null, b.title, b.owner || null, b.assistant1 || null, b.assistant2 || null,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
+        [a.id, b.project, b.seq_no || null, b.title, people.owner, people.owner_code,
+          people.assistant1 || null, people.assistant1_codes, people.assistant2 || null, people.assistant2_codes,
           status, b.start_date || null, b.end_date || null,
           actualStart, actualEnd, completion.rate, adjustedHours,
           metrics.hours, metrics.man_days, dayRate, amount, actualAmount,
           Number(b.sort || 0), b.note || null, b.category || null,
           mapPredecessor(b.predecessor, tempMap), JSON.stringify(trackOf(b.track)), user.username])
       await writePlanLogs(client, a.id, user, [['__create__', '', '创建计划']])
+      ownerChanges.push({ id: a.id, oldPlan: null })
     }
 
     const parents = new Set()
@@ -487,6 +543,7 @@ export async function batchSavePlans(rows, user, scope) {
         if (parentId) await client.query('UPDATE project_plans SET parent_id=$2 WHERE id=$1', [a.id, parentId])
       } else {
         await updateFieldsInTx(client, a.id, current, b, calendarMaps, user, tempMap)
+        ownerChanges.push({ id: a.id, oldPlan: current })
         if (current.parent_id !== parentId) {
           await client.query('UPDATE project_plans SET parent_id=$2 WHERE id=$1', [a.id, parentId])
           await writePlanLogs(client, a.id, user, [['parent_id', current.parent_id, parentId]])
@@ -497,6 +554,11 @@ export async function batchSavePlans(rows, user, scope) {
     }
     for (const parentId of parents) await rollup(client, parentId)
     await client.query('COMMIT')
+    await safeNotify(async () => {
+      for (const change of ownerChanges) {
+        await notifyPlanOwnerChange({ oldPlan: change.oldPlan, plan: await getRow(client, change.id), actor: user.username }, client)
+      }
+    })
     return assigned.map((a) => a.id)
   } catch (e) {
     await client.query('ROLLBACK')
@@ -527,7 +589,7 @@ export async function deletePlan(id, scope) {
 
 function parseDate(v) {
   if (!v) return null
-  if (v instanceof Date) return v.toISOString().slice(0, 10)
+  if (v instanceof Date) return toDateStr(v, null)
   if (typeof v === 'number') return new Date(Math.round((v - 25569) * 86400000)).toISOString().slice(0, 10)
   const s = String(v).trim()
   return DATE_RE.test(s) ? s.slice(0, 10) : null
@@ -543,8 +605,11 @@ const PLAN_FIELDS = [
   { key: 'category', label: '分类' },
   { key: 'predKeys', label: '前置任务编号' },
   { key: 'owner', label: '负责人' },
+  { key: 'owner_code', label: '负责人编码' },
   { key: 'assistant1', label: '配合人1' },
+  { key: 'assistant1_codes', label: '配合人1编码' },
   { key: 'assistant2', label: '配合人2' },
+  { key: 'assistant2_codes', label: '配合人2编码' },
   { key: 'start_date', label: '开始日期' },
   { key: 'end_date', label: '结束日期' },
   { key: 'actual_start_date', label: '实际开始日期' },
@@ -565,7 +630,10 @@ const PLAN_KEYS = PLAN_FIELDS.map((f) => f.key)
 const PLAN_LABELS = Object.fromEntries(PLAN_FIELDS.map(({ key, label }) => [key, label]))
 const PLAN_HEADER_TO_KEY = Object.fromEntries(PLAN_FIELDS.map(({ key, label }) => [label, key]))
 const PLAN_REQUIRED = ['project', 'title']
-const PLAN_MAX_LEN = { project: 32, title: 255, parentKey: 32, seqNo: 64, category: 100, owner: 64, assistant1: 255, assistant2: 255, status: 32 }
+const PLAN_MAX_LEN = {
+  project: 32, title: 255, parentKey: 32, seqNo: 64, category: 100,
+  owner: 64, owner_code: 32, assistant1: 255, assistant1_codes: 255, assistant2: 255, assistant2_codes: 255, status: 32,
+}
 
 export const planImportFields = () => PLAN_FIELDS.map(({ key, label }) => ({ key, label }))
 
@@ -588,8 +656,11 @@ export async function exportPlans(scope, project) {
       category: r.category || '',
       predKeys: predecessorStr(r.predecessor) || '',
       owner: r.owner || '',
+      owner_code: r.owner_code || '',
       assistant1: r.assistant1 || '',
+      assistant1_codes: (r.assistant1_codes || []).join(','),
       assistant2: r.assistant2 || '',
+      assistant2_codes: (r.assistant2_codes || []).join(','),
       start_date: r.start_date || '',
       end_date: r.end_date || '',
       actual_start_date: r.actual_start_date || '',
@@ -718,6 +789,15 @@ export async function importPlans(buffer, user, scope, mapping) {
     const totalHours = hasRange ? metrics.hours : hours
     const completionRate = calcCompletion(totalHours,
       calcActualHours({ actual_start_date, actual_end_date }, calendarMap), adjustedHours).rate
+    // Excel 以姓名为主，编码列可直接填人员编码；两者同时存在时编码优先。
+    const people = await resolvePlanPersonRefs({
+      owner: obj.owner ? String(obj.owner).trim() : undefined,
+      owner_code: obj.owner_code ? String(obj.owner_code).trim() : undefined,
+      assistant1: obj.assistant1 ? String(obj.assistant1).trim() : undefined,
+      assistant1_codes: splitNames(obj.assistant1_codes),
+      assistant2: obj.assistant2 ? String(obj.assistant2).trim() : undefined,
+      assistant2_codes: splitNames(obj.assistant2_codes),
+    }, obj.project)
     allRows.push({
       row: r,
       key: obj.key ? String(obj.key).trim() : '',
@@ -727,9 +807,12 @@ export async function importPlans(buffer, user, scope, mapping) {
       parentKey: obj.parentKey ? String(obj.parentKey).trim() : '',
       predKeys: obj.predKeys ? String(obj.predKeys).split(/[,，]/).map((s) => s.trim()).filter(Boolean) : [],
       category: obj.category ? String(obj.category).trim() : null,
-      owner: obj.owner ? String(obj.owner).trim() : null,
-      assistant1: obj.assistant1 ? String(obj.assistant1).trim() : null,
-      assistant2: obj.assistant2 ? String(obj.assistant2).trim() : null,
+      owner: people.owner,
+      owner_code: people.owner_code,
+      assistant1: people.assistant1 || null,
+      assistant1_codes: people.assistant1_codes,
+      assistant2: people.assistant2 || null,
+      assistant2_codes: people.assistant2_codes,
       start_date, end_date, actual_start_date, actual_end_date,
       completion_rate: completionRate, adjusted_hours: adjustedHours,
       // 有起止日期时工时/人天一律按工作日历重算；无日期时人天默认 0
@@ -838,11 +921,13 @@ export async function importPlans(buffer, user, scope, mapping) {
       if (r.key) idByKey.set(r.key, id)
       if (r.seqNo) idByKey.set(`__seq_${r.seqNo}`, id)
       await client.query(
-        `INSERT INTO project_plans(id, project, seq_no, title, owner, assistant1, assistant2, status,
+        `INSERT INTO project_plans(id, project, seq_no, title, owner, owner_code, assistant1, assistant1_codes,
+           assistant2, assistant2_codes, status,
            start_date, end_date, actual_start_date, actual_end_date, completion_rate, adjusted_hours,
            hours, man_days, day_rate, amount, actual_amount, sort, note, category, predecessor, track, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
-        [id, r.project, r.seqNo || null, r.title, r.owner, r.assistant1, r.assistant2, r.status,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
+        [id, r.project, r.seqNo || null, r.title, r.owner, r.owner_code, r.assistant1, r.assistant1_codes,
+          r.assistant2, r.assistant2_codes, r.status,
           r.start_date, r.end_date, r.actual_start_date, r.actual_end_date, r.completion_rate, r.adjusted_hours,
           r.hours, r.man_days, r.day_rate, r.amount, r.actual_amount, r.sort, r.note, r.category,
           null, JSON.stringify([]), user.username])
@@ -869,6 +954,11 @@ export async function importPlans(buffer, user, scope, mapping) {
     }
     for (const parentId of parents) await rollup(client, parentId)
     await client.query('COMMIT')
+    await safeNotify(async () => {
+      for (const id of idList) {
+        await notifyPlanOwnerChange({ oldPlan: null, plan: await getRow(client, id), actor: user.username }, client)
+      }
+    })
   } catch (e) {
     await client.query('ROLLBACK')
     if (e.httpStatus) throw e

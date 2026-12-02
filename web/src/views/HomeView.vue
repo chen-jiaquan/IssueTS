@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/store/auth'
 import { ARCHIVE_ENTRY_PERMS, SECURITY_ENTRY_PERMS } from '@/permissionMenus'
+import { PRIORITY_TAGS, PRIORITY_LABELS, PLAN_STATUS_ORDER, PLAN_DONE_STATUSES } from '@/constants/issueMeta'
 import http from '@/api/http'
 import { listNoticeTypes } from '@/api/archives'
 import { listPlans } from '@/api/projectPlans'
@@ -15,6 +16,10 @@ import {
   getSummary, getAlerts, listNotices, createNotice, updateNotice, deleteNotice,
   listTodos, listAggregatedTodos, createTodo, updateTodo, deleteTodo,
 } from '@/api/home'
+import {
+  mergePersonnel, mergeProjects, personnelCodeOf, personnelCodes, personnelCodesOf,
+  personnelNameOf, personnelNamesOf, personnelOptionsWith,
+} from '@/utils/personnelLinks'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -37,15 +42,20 @@ const statsLoading = ref(false)
 const projectOptions = computed(() => cfgProjects.value.filter(
   (p) => !auth.scope || auth.scope.includes(p.code)))
 const projectSelectOptions = computed(() => projectOptions.value.map((p) => ({ value: p.code, label: p.name || p.code })))
-const scopedPerson = computed(() => auth.scope !== null && !auth.has('PROJECT_ALL') && !!auth.user?.person)
-const personOptions = computed(() => cfgPersonnel.value.map((p) => p.name).filter(Boolean))
+const scopedPerson = computed(() => auth.scope !== null && !auth.has('PROJECT_ALL') && !!(auth.user?.personnel_code || auth.user?.person))
 const groupOptions = computed(() => [...new Set(cfgPersonnel.value.map((p) => p.group).filter(Boolean))])
+const myPersonnelCode = (project) => auth.user?.personnel_code
+  || personnelCodeOf(auth.user?.person, project, cfgPersonnel.value, cfgProjects.value)
 
 const filterParams = () => ({ project: filter.project.join(',') })
 const drillQuery = (extra = {}) => {
   const q = { ...extra }
   if (filter.project.length) q.project = filter.project.join(',')
-  if (scopedPerson.value) q.person = auth.user.person
+  if (scopedPerson.value) {
+    const code = myPersonnelCode(filter.project[0])
+    if (code) q.personnel_code = code
+    if (auth.user?.person) q.person = auth.user.person
+  }
   return q
 }
 function resetFilter() {
@@ -54,9 +64,14 @@ function resetFilter() {
 }
 async function loadMeta() {
   try {
-    const cfg = await http.get('/config/fields', { params: { scope: 1 } })
-    cfgProjects.value = cfg.projects || []
-    cfgPersonnel.value = cfg.personnel || []
+    const [cfg, personnelArchive, projectArchive] = await Promise.all([
+      http.get('/config/fields', { params: { scope: 1 } }),
+      http.get('/archives/personnel').catch(() => []),
+      http.get('/archives/projects').catch(() => []),
+    ])
+    // 档案明细补充 company_name，供旧数据按姓名+项目公司解析编码
+    cfgProjects.value = mergeProjects(cfg.projects, projectArchive)
+    cfgPersonnel.value = mergePersonnel(cfg.personnel, (personnelArchive || []).filter((p) => p.enabled !== false))
     const dictTypes = (cfg.dicts?.todo_type || []).filter((t) => t.enabled !== false).map((t) => t.value)
     todoTypes.value = dictTypes.length ? dictTypes : [...TODO_TYPE_FALLBACK]
   } catch { /* 过滤选项加载失败不影响看板 */ }
@@ -71,16 +86,23 @@ const resolvedRate = computed(() => {
   return Math.round((((s['已解决'] || 0) + (s['关闭'] || 0)) / summary.value.issueTotal) * 100)
 })
 
-const PLAN_STATUS_ORDER = ['未开始', '进行中', '已解决']
 const planPersonList = (v) => String(v ?? '').split(/[,，、]/).map((s) => s.trim()).filter(Boolean)
+const planHasMe = (r) => {
+  const meCode = myPersonnelCode(r.project)
+  const codes = [
+    r.owner_code,
+    ...(Array.isArray(r.assistant1_codes) ? r.assistant1_codes : []),
+    ...(Array.isArray(r.assistant2_codes) ? r.assistant2_codes : []),
+  ].filter(Boolean).map(String)
+  if (meCode && codes.includes(String(meCode))) return true
+  const me = auth.user?.person
+  return planPersonList(r.owner).includes(me)
+    || planPersonList(r.assistant1).includes(me) || planPersonList(r.assistant2).includes(me)
+}
 const planFilteredRows = computed(() => {
   let rows = planRows.value || []
   if (filter.project.length) rows = rows.filter((r) => filter.project.includes(r.project))
-  if (scopedPerson.value) {
-    const me = auth.user?.person
-    rows = rows.filter((r) => planPersonList(r.owner).includes(me)
-      || planPersonList(r.assistant1).includes(me) || planPersonList(r.assistant2).includes(me))
-  }
+  if (scopedPerson.value) rows = rows.filter(planHasMe)
   return rows
 })
 const planSummary = computed(() => {
@@ -95,7 +117,7 @@ const planSummary = computed(() => {
   for (const r of rows) {
     const status = PLAN_STATUS_ORDER.includes(r.status) ? r.status : '未开始'
     byStatus[status] += 1
-    if (r.end_date && r.end_date < today && status !== '已解决') overdue += 1
+    if (r.end_date && r.end_date < today && !PLAN_DONE_STATUSES.includes(status)) overdue += 1
     rateSum += Number(r.completion_rate || 0)
   }
   return {
@@ -107,8 +129,8 @@ const planSummary = computed(() => {
 })
 
 const LEVEL = { high: { type: 'danger', text: '高' }, mid: { type: 'warning', text: '中' }, low: { type: 'info', text: '低' } }
-const PRIO = { C: 'danger', H: 'warning', M: 'primary', L: 'info' }
-const PRIO_LABEL = { C: '关键', H: '高', M: '中', L: '低' }
+const PRIO = PRIORITY_TAGS
+const PRIO_LABEL = PRIORITY_LABELS
 const ALERT_CATEGORIES = [
   { key: 'overdue', label: '逾期未关闭' },
   { key: 'highPause', label: '高优先级暂停' },
@@ -206,17 +228,32 @@ async function loadAll() {
 // ---------- 通知 ----------
 const noticeDialog = ref(false)
 const editingNotice = ref(null)
-const noticeForm = reactive({ title: '', projects: [], recipients: [], groups: [], content: '', date: '', pinned: false, type: '' })
-
+const noticeForm = reactive({
+  title: '', projects: [], recipient_codes: [], recipients: [], groups: [],
+  content: '', date: '', pinned: false, type: '',
+})
+const recipientOptions = computed(() => personnelOptionsWith(
+  noticeForm.recipient_codes, undefined, cfgPersonnel.value, cfgProjects.value, noticeForm.recipients))
+function syncNoticeRecipients(codes) {
+  noticeForm.recipient_codes = personnelCodes(codes)
+  noticeForm.recipients = personnelNamesOf(noticeForm.recipient_codes, cfgPersonnel.value, noticeForm.recipients)
+}
 function openNotice(row = null) {
   editingNotice.value = row
+  const codes = row
+    ? (personnelCodes(row.recipient_codes).length
+      ? personnelCodes(row.recipient_codes)
+      : personnelCodesOf(row.recipients, row.projects?.[0], cfgPersonnel.value, cfgProjects.value))
+    : []
   Object.assign(noticeForm, row
     ? {
-      title: row.title, projects: row.projects || [], recipients: row.recipients || [], groups: row.groups || [],
+      title: row.title, projects: row.projects || [], recipient_codes: codes,
+      recipients: personnelNamesOf(codes, cfgPersonnel.value, row.recipients || []),
+      groups: row.groups || [],
       content: row.content || '', date: row.date ? String(row.date).slice(0, 10) : '', pinned: row.pinned, type: row.type || '',
     }
     : {
-      title: '', projects: [...filter.project], recipients: [], groups: [],
+      title: '', projects: [...filter.project], recipient_codes: [], recipients: [], groups: [],
       content: '', date: new Date().toISOString().slice(0, 10), pinned: false, type: '',
     })
   noticeDialog.value = true
@@ -229,6 +266,7 @@ const noticeAudience = (n) => {
 }
 async function saveNotice() {
   if (!noticeForm.title.trim()) return ElMessage.warning('标题必填')
+  syncNoticeRecipients(noticeForm.recipient_codes)
   const payload = { ...noticeForm, date: noticeForm.date || null, type: noticeForm.type || null }
   if (editingNotice.value) await updateNotice(editingNotice.value.id, payload)
   else await createNotice(payload)
@@ -245,21 +283,35 @@ async function removeNotice(row) {
 // ---------- 待办 ----------
 const todoDialog = ref(false)
 const editingTodo = ref(null)
-const todoForm = reactive({ text: '', projects: [], owner: '', start_date: '', due: '', completed_at: '', prio: 'M', type: '手工', done: false })
+const todoForm = reactive({
+  text: '', projects: [], owner_code: '', owner: '', start_date: '', due: '', completed_at: '',
+  prio: 'M', type: '手工', done: false,
+})
 const TODO_TYPE_FALLBACK = ['问题', '计划', '手工']
 const todoTypes = ref([])
-
+const todoOwnerOptions = computed(() => personnelOptionsWith(
+  todoForm.owner_code, todoForm.projects?.[0], cfgPersonnel.value, cfgProjects.value, todoForm.owner))
+function syncTodoOwner(code) {
+  todoForm.owner_code = String(code || '')
+  todoForm.owner = code ? personnelNameOf(code, cfgPersonnel.value, '') : ''
+}
 function openTodo(row = null) {
   editingTodo.value = row
+  const code = row
+    ? (row.owner_code || personnelCodeOf(row.owner, row.projects?.[0], cfgPersonnel.value, cfgProjects.value))
+    : myPersonnelCode(filter.project[0])
+  const fallbackName = row?.owner || auth.user?.person || ''
   Object.assign(todoForm, row
     ? {
-      text: row.text, projects: row.projects || [], owner: row.owner || '',
+      text: row.text, projects: row.projects || [],
+      owner_code: code || '', owner: row.owner || (code ? personnelNameOf(code, cfgPersonnel.value, fallbackName) : ''),
       start_date: fmtDate(row.start_date),
       due: fmtDate(row.due), completed_at: fmtDate(row.completed_at), prio: row.prio || 'M',
       type: row.type || '手工', done: row.done,
     }
     : {
-      text: '', projects: [...filter.project], owner: auth.user?.person || '',
+      text: '', projects: [...filter.project],
+      owner_code: code || '', owner: fallbackName || (code ? personnelNameOf(code, cfgPersonnel.value, '') : ''),
       start_date: '', due: '', completed_at: '', prio: 'M', type: '手工', done: false,
     })
   todoDialog.value = true
@@ -267,6 +319,7 @@ function openTodo(row = null) {
 async function saveTodo() {
   if (!todoForm.text.trim()) return ElMessage.warning('内容必填')
   if (!editingTodo.value && !todoForm.projects.length) return ElMessage.warning('项目必填')
+  syncTodoOwner(todoForm.owner_code)
   const payload = { ...todoForm, start_date: todoForm.start_date || null, due: todoForm.due || null }
   if (editingTodo.value) await updateTodo(editingTodo.value.id, payload)
   else await createTodo(payload)
@@ -276,7 +329,9 @@ async function saveTodo() {
 }
 async function toggleTodo(row) {
   await updateTodo(row.id, {
-    text: row.text, projects: row.projects || [], owner: row.owner,
+    text: row.text, projects: row.projects || [],
+    owner_code: row.owner_code || personnelCodeOf(row.owner, row.projects?.[0], cfgPersonnel.value, cfgProjects.value) || '',
+    owner: row.owner,
     start_date: fmtDate(row.start_date) || null, due: fmtDate(row.due) || null, prio: row.prio,
     type: row.type || '手工', done: row.done,
   })
@@ -323,6 +378,10 @@ function locateAggregate(row) {
   } else if (row.source === 'plan') {
     router.push({ path: '/plan', query: { project: row.projects?.[0] || '', wbs: row.ref_no, id: row.ref } })
   }
+}
+const openIssueNotice = (n) => {
+  if (!n.issue_seq) return
+  router.push({ path: '/issues', query: { seq: n.issue_seq, project: n.projects?.[0] || '', locate: '1' } })
 }
 
 async function doLogout() {
@@ -503,9 +562,12 @@ onMounted(async () => {
                 </div>
                 <div v-if="n.content" class="notice-content">{{ n.content }}</div>
               </div>
-              <div v-if="auth.has('DASH_NOTICE')" class="notice-ops">
-                <el-button link size="small" @click="openNotice(n)">编辑</el-button>
-                <el-button link size="small" type="danger" @click="removeNotice(n)">删除</el-button>
+              <div class="notice-ops">
+                <el-button v-if="n.issue_seq" link size="small" type="primary" @click="openIssueNotice(n)">查看问题</el-button>
+                <template v-if="auth.has('DASH_NOTICE')">
+                  <el-button link size="small" @click="openNotice(n)">编辑</el-button>
+                  <el-button link size="small" type="danger" @click="removeNotice(n)">删除</el-button>
+                </template>
               </div>
             </div>
           </template>
@@ -534,7 +596,7 @@ onMounted(async () => {
                   <div class="todo-main">
                     <div class="todo-text" :class="{ done: a.source === 'todo' && a.status === '关闭' }">{{ a.title }}</div>
                     <div class="todo-meta">
-                      <el-tag v-if="a.ref_no" size="small" type="info" effect="plain">编号 {{ a.ref_no }}</el-tag>
+                      <el-tag v-if="a.ref_code || a.ref_no" size="small" type="info" effect="plain">编号 {{ a.ref_code || a.ref_no }}</el-tag>
                       <el-tag v-if="a.prio" size="small" :type="PRIO[a.prio] || 'info'" effect="plain">{{ PRIO_LABEL[a.prio] || a.prio }}</el-tag>
                       <el-tag v-if="a.source !== 'todo'" size="small" effect="plain">{{ a.status }}</el-tag>
                       <el-tag v-for="p in (a.projects || [])" :key="p" size="small" effect="plain">{{ p }}</el-tag>
@@ -566,7 +628,8 @@ onMounted(async () => {
           <MultiCheckboxSelect v-model="noticeForm.projects" :options="projectSelectOptions" placeholder="可多选，留空则全员可见" filterable />
         </el-form-item>
         <el-form-item label="接收人">
-          <MultiCheckboxSelect v-model="noticeForm.recipients" :options="personOptions" placeholder="选择人员（可空，默认通知项目全员）" filterable />
+          <MultiCheckboxSelect v-model="noticeForm.recipient_codes" :options="recipientOptions" placeholder="选择人员（可空，默认通知项目全员）" filterable
+            @change="syncNoticeRecipients" />
         </el-form-item>
         <el-form-item label="所属组">
           <MultiCheckboxSelect v-model="noticeForm.groups" :options="groupOptions" placeholder="选择人员所属组（可多选）" />
@@ -595,7 +658,12 @@ onMounted(async () => {
           <MultiCheckboxSelect v-model="todoForm.projects" :options="projectSelectOptions"
             :placeholder="editingTodo ? '选择项目（可空，默认全员可见）' : '请选择项目（必填）'" filterable />
         </el-form-item>
-        <el-form-item label="负责人"><el-input v-model="todoForm.owner" /></el-form-item>
+        <el-form-item label="负责人">
+          <el-select :model-value="todoForm.owner_code" filterable clearable style="width:100%"
+            placeholder="请选择人员" @change="syncTodoOwner">
+            <el-option v-for="o in todoOwnerOptions" :key="o.value" :value="o.value" :label="o.label" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="开始日期"><el-date-picker v-model="todoForm.start_date" type="date" value-format="YYYY-MM-DD" style="width:100%" /></el-form-item>
         <el-form-item label="待办类型">
           <el-select v-model="todoForm.type" style="width:100%">
@@ -655,7 +723,7 @@ onMounted(async () => {
 .notice-title { font-size: 14px; font-weight: 500; }
 .notice-meta { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 2px; }
 .notice-content { font-size: 13px; margin-top: 4px; color: var(--el-text-color-regular); }
-.notice-ops { white-space: nowrap; }
+.notice-ops { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .todo-item { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-bottom: 1px dashed var(--el-border-color-lighter); }
 .todo-item.done .todo-text, .todo-text.done { text-decoration: line-through; color: var(--el-text-color-disabled); }
 .todo-main { flex: 1; }

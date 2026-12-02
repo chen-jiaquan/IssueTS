@@ -1,5 +1,5 @@
 <script setup>
-import { ref, nextTick } from 'vue'
+import { computed, ref, nextTick } from 'vue'
 
 const props = defineProps({
   modelValue: { type: [String, Number], default: '' },
@@ -8,6 +8,12 @@ const props = defineProps({
 })
 const emit = defineEmits(['save', 'cancel'])
 
+// 选项既支持纯文本，也支持 { value, label }（人员下拉提交编码、展示姓名）
+const normalizedOptions = computed(() => props.options.map((o) => (
+  o && typeof o === 'object'
+    ? { value: o.value, label: o.label ?? String(o.value) }
+    : { value: o, label: String(o) }
+)))
 const draft = ref(props.modelValue ?? '')
 const inputRef = ref(null)
 
@@ -45,10 +51,10 @@ nextTick(() => {
     <el-select v-if="type === 'select'" ref="inputRef" :model-value="modelValue" filterable clearable
       default-first-option size="small" class="inline-edit-control"
       @change="commit" @visible-change="(v) => !v && emit('cancel')" @keydown.esc.stop="emit('cancel')">
-      <el-option v-for="o in options" :key="o" :value="o" :label="o" />
+      <el-option v-for="o in normalizedOptions" :key="o.value" :value="o.value" :label="o.label" />
     </el-select>
     <el-date-picker v-else-if="type === 'date'" :model-value="modelValue" type="date"
-      value-format="YYYY-MM-DD" size="small" class="inline-edit-control" @change="commit"
+      format="YYYY-MM-DD" value-format="YYYY-MM-DD" size="small" class="inline-edit-control" @change="commit"
       @visible-change="(v) => !v && emit('cancel')" @keydown.esc.stop="emit('cancel')" />
     <el-input-number v-else-if="type === 'number'" ref="inputRef" :model-value="modelValue"
       :controls="false" size="small" class="inline-edit-control" @change="commit"

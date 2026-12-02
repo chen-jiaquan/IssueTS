@@ -58,18 +58,28 @@ http.interceptors.response.use(
             tokens.save(data.data.accessToken)
             tokens.saveLoginProject(data.data.loginProject)
             if (data.data.user) useAuthStore().setUser(data.data.user)
+            if (data.data.idleTimeoutMinutes) useAuthStore().setIdleTimeoutMinutes(data.data.idleTimeoutMinutes)
             return http(cfg)
           }
         } catch { /* 刷新失败走清退流程 */ }
       }
       tokens.clear()
     }
-    const body = err.response?.data
+    let body = err.response?.data
+    // blob 下载失败时响应体也是 Blob，需要读出其中的 JSON 错误提示。
+    if (body instanceof Blob) {
+      try { body = JSON.parse(await body.text()) } catch { body = null }
+    }
     return Promise.reject(Object.assign(
       new Error(body?.message || err.message || '网络错误'),
       { body, status: err.response?.status },
     ))
   },
 )
+
+// 文件导入/导出统一走同一 axios 实例：复用 baseURL、令牌刷新与错误解包。
+export const postForm = (url, formData, params) => http.post(url, formData, params ? { params } : {})
+export const downloadBlob = (url, params) => http.get(url, { params, responseType: 'blob' })
+export const postBlob = (url, data) => http.post(url, data, { responseType: 'blob' })
 
 export default http

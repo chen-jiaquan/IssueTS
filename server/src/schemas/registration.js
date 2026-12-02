@@ -1,4 +1,4 @@
-// 登录页用户注册入参校验：名称/岗位/所属公司/手机/邮箱/所属项目必填，人员编码由系统生成
+// 登录页用户注册入参校验：名称/岗位/所属公司/手机号/邮箱/所属项目必填，人员编码由系统生成
 import { body, query } from 'express-validator'
 
 export const registrationRules = [
@@ -9,12 +9,12 @@ export const registrationRules = [
   body('role').isString().trim().notEmpty().withMessage('岗位必填'),
   body('company_name').isString().trim().notEmpty().isLength({ max: 128 })
     .withMessage('所属公司必填（最多 128 字符）'),
-  body('phone').isString().withMessage('手机必填').bail().trim()
-    .notEmpty().withMessage('手机必填').bail()
-    .isLength({ max: 32 }).withMessage('手机最多 32 字符'),
+  body('phone').isString().withMessage('手机号必填').bail().trim()
+    .notEmpty().withMessage('手机号必填').bail()
+    .isLength({ max: 32 }).withMessage('手机号最多 32 字符'),
   body('email').isString().trim().notEmpty().isEmail().isLength({ max: 128 }).withMessage('邮箱必填且格式非法'),
   body('group').optional({ nullable: true }).isString().isLength({ max: 64 }).withMessage('所属组最多 64 位'),
-  body('projects').isArray({ min: 1 }).withMessage('所属项目必填'),
+  body('projects').isArray({ min: 1, max: 1 }).withMessage('所属项目必填且只能选择一个'),
   body('projects.*').isString().trim().notEmpty().withMessage('所属项目编码非法'),
 ]
 

@@ -20,7 +20,9 @@ const projectsRule = () => body('projects').isArray().withMessage('projects 必�
 export const userRules = (partial = false) => [
   usernameRules(partial),
   body('password').if((v, { req }) => !partial || v !== undefined).isString().isLength({ min: 6 }).withMessage('密码至少 6 位'),
+  body('company_name').optional({ nullable: true }).isString().trim().isLength({ max: 128 }).withMessage('所属公司最多 128 字符'),
   body('person').optional({ nullable: true }).isString(),
+  body('personnel_code').optional({ nullable: true }).isString().trim().isLength({ max: 32 }).withMessage('人员编码最多 32 字符'),
   body('role_code').isString().notEmpty().withMessage('角色必填'),
   body('status').optional().isIn(['启用', '停用']),
   // 系统管理员角色允许不填；其余角色由 service 按目标角色强制必填。
@@ -68,13 +70,18 @@ export const projectRules = [
   body('color').optional({ nullable: true }).isString(),
   enabledRule, presetRule,
   body('company_name').optional({ nullable: true }).isString().isLength({ max: 128 }).withMessage('公司名称最多 128 字符'),
+  body('manager_code').optional({ nullable: true }).isString().trim().isLength({ max: 32 }).withMessage('人员编码最多 32 位'),
+  body('manager_name').optional({ nullable: true }).isString().bail().isLength({ max: 64 }).withMessage('项目经理最多 64 位'),
+  body('manager_phone').optional({ nullable: true }).isString().bail().isLength({ max: 32 }).withMessage('手机号最多 32 字符'),
+  body('manager_email').optional({ nullable: true }).isString().bail()
+    .if((v) => String(v ?? '').trim() !== '').isEmail().withMessage('邮箱格式非法').bail()
+    .isLength({ max: 128 }).withMessage('邮箱最多 128 字符'),
   body('contract_man_days').optional({ nullable: true }).isFloat({ min: 0 }).withMessage('合同人天须为非负数字'),
 ]
 export const productRules = [...codeName(32), projectsRule().optional()]
 
 // 登录页项目申请（公开提交）与管理员审核
 export const projectApplicationRules = [
-  body('code').optional({ nullable: true }).isString().trim().isLength({ max: 32 }).withMessage('项目编码最多 32 字符（留空自动生成）'),
   body('name').isString().trim().notEmpty().isLength({ max: 128 }).withMessage('项目名称必填'),
   body('company_name').isString().withMessage('公司名称必填').bail().trim()
     .notEmpty().withMessage('公司名称必填').bail()
@@ -85,9 +92,9 @@ export const projectApplicationRules = [
   body('manager_name').isString().withMessage('项目经理必填').bail().trim()
     .notEmpty().withMessage('项目经理必填').bail()
     .isLength({ max: 64 }).withMessage('项目经理最多 64 位'),
-  body('manager_phone').isString().withMessage('手机必填').bail().trim()
-    .notEmpty().withMessage('手机必填').bail()
-    .isLength({ max: 32 }).withMessage('手机最多 32 字符'),
+  body('manager_phone').isString().withMessage('手机号必填').bail().trim()
+    .notEmpty().withMessage('手机号必填').bail()
+    .isLength({ max: 32 }).withMessage('手机号最多 32 字符'),
   body('manager_email').isString().withMessage('邮箱必填').bail().trim()
     .notEmpty().withMessage('邮箱必填').bail()
     .isEmail().withMessage('邮箱格式非法').bail()

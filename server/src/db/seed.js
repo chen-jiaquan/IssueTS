@@ -52,8 +52,8 @@ const PERMS = [
   { code: 'SECURITY_TAB_BUTTON_DATA', module: '用户与权限', name: '二级菜单·按钮权限', desc: '用户与权限-按钮权限页签', allow: ['管理员', '项目经理'] },
   { code: 'SECURITY_TAB_ALERTS', module: '用户与权限', name: '二级菜单·预警规则', desc: '用户与权限-预警规则页签', allow: ['管理员', '项目经理'] },
   { code: 'SECURITY_TAB_SETTINGS', module: '用户与权限', name: '二级菜单·系统设置', desc: '用户与权限-系统设置页签', allow: ['管理员', '项目经理'] },
-  { code: 'SECURITY_TAB_USER_MONITOR', module: '用户与权限', name: '二级菜单·用户监控', desc: '用户与权限-用户监控页签', allow: ['管理员'] },
-  { code: 'SECURITY_TAB_SYSTEM_MONITOR', module: '用户与权限', name: '二级菜单·系统状态监控', desc: '用户与权限-系统状态监控页签', allow: ['管理员'] },
+  { code: 'SECURITY_TAB_USER_MONITOR', module: '用户与权限', name: '二级菜单·用户监控', desc: '用户与权限-用户监控页签', allow: ['管理员', '项目经理', '交付顾问', '开发人员', '客户测试人员'], no_assign: false },
+  { code: 'SECURITY_TAB_SYSTEM_MONITOR', module: '用户与权限', name: '二级菜单·系统状态监控', desc: '用户与权限-系统状态监控页签', allow: ['管理员'], no_assign: true },
   { code: 'SECURITY_TAB_BACKUP', module: '用户与权限', name: '二级菜单·系统备份', desc: '用户与权限-系统备份页签（仅管理员）', allow: ['管理员'], no_assign: true },
   { code: 'SECURITY_TAB_LICENSE', module: '用户与权限', name: '二级菜单·许可管理', desc: '用户与权限-许可管理页签（仅管理员）', allow: ['管理员'], no_assign: true },
   { code: 'DATA_EXPORT', module: '数据统计', name: '导出 Excel', desc: '问题列表与统计报表导出 Excel', allow: ['管理员', '项目经理', '交付顾问'] },
@@ -239,6 +239,7 @@ async function seedActionDefaults(client) {
 export async function seed() {
   const client = await pool.connect()
   const roleCode = Object.fromEntries(ROLES.map((r) => [r.name, r.code]))
+  const forceReseed = process.env.FORCE_RESEED === '1'
   try {
     await client.query('BEGIN')
 
@@ -253,20 +254,27 @@ export async function seed() {
       )
     }
 
-    // 权限（51 项）
+    // 权限：默认只更新展示信息，不覆盖界面/迁移维护的 allow 与 no_assign。
     for (const p of PERMS) {
-      await client.query(
-        `INSERT INTO permissions(code, module, name, "desc", allow, no_assign, is_menu)
-         VALUES ($1,$2,$3,$4,$5,COALESCE($6,false),$7)
-         ON CONFLICT (code) DO UPDATE SET module=EXCLUDED.module, name=EXCLUDED.name, "desc"=EXCLUDED."desc",
-           allow=EXCLUDED.allow, no_assign=EXCLUDED.no_assign, is_menu=EXCLUDED.is_menu`,
-        [p.code, p.module, p.name, p.desc, JSON.stringify(p.allow), p.no_assign, MENU_CODES.has(p.code)],
-      )
+      const params = [p.code, p.module, p.name, p.desc, JSON.stringify(p.allow), p.no_assign, MENU_CODES.has(p.code)]
+      if (forceReseed) {
+        await client.query(
+          `INSERT INTO permissions(code, module, name, "desc", allow, no_assign, is_menu)
+           VALUES ($1,$2,$3,$4,$5,COALESCE($6,false),$7)
+           ON CONFLICT (code) DO UPDATE SET module=EXCLUDED.module, name=EXCLUDED.name, "desc"=EXCLUDED."desc",
+             allow=EXCLUDED.allow, no_assign=EXCLUDED.no_assign, is_menu=EXCLUDED.is_menu`, params)
+      } else {
+        await client.query(
+          `INSERT INTO permissions(code, module, name, "desc", allow, no_assign, is_menu)
+           VALUES ($1,$2,$3,$4,$5,COALESCE($6,false),$7)
+           ON CONFLICT (code) DO UPDATE SET module=EXCLUDED.module, name=EXCLUDED.name,
+             "desc"=EXCLUDED."desc", is_menu=EXCLUDED.is_menu`, params)
+      }
     }
 
     // 角色×权限矩阵：默认只补齐缺失项，不覆盖界面已保存的角色权限配置。
     // 仅在显式 FORCE_RESEED=1 时按 allow 全量重建。
-    if (process.env.FORCE_RESEED === '1') {
+    if (forceReseed) {
       await client.query("DELETE FROM role_permissions WHERE project_code='ALL'")
     }
     const { rows: noAssignRows } = await client.query('SELECT code FROM permissions WHERE no_assign=true')
@@ -325,19 +333,25 @@ export async function seed() {
       }
     }
 
-    // 用户（bcrypt 哈希，原型明文仅演示）
+    // 用户：默认不覆盖运行时改过的密码/状态/角色/项目；仅 FORCE_RESEED=1 时全量重置。
     for (const u of USERS) {
       const hash = bcrypt.hashSync(u.password, 10)
       const projects = u.projects === 'ALL' ? ['ALL'] : u.projects.split(',')
-      await client.query(
-        `INSERT INTO users(username, password_hash, person, personnel_code, role_code, status, projects, preset)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8,false))
-         ON CONFLICT (username) DO UPDATE SET password_hash=EXCLUDED.password_hash, person=EXCLUDED.person,
-           personnel_code=EXCLUDED.personnel_code, role_code=EXCLUDED.role_code, status=EXCLUDED.status,
-           projects=EXCLUDED.projects, preset=EXCLUDED.preset`,
-        [u.username, hash, u.person, u.personnelCode ?? null, roleCode[u.role], u.status,
-          JSON.stringify(projects), u.preset ?? false],
-      )
+      const params = [u.username, hash, u.person, u.personnelCode ?? null, roleCode[u.role], u.status,
+        JSON.stringify(projects), u.preset ?? false]
+      if (forceReseed) {
+        await client.query(
+          `INSERT INTO users(username, password_hash, person, personnel_code, role_code, status, projects, preset)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8,false))
+           ON CONFLICT (username) DO UPDATE SET password_hash=EXCLUDED.password_hash, person=EXCLUDED.person,
+             personnel_code=EXCLUDED.personnel_code, role_code=EXCLUDED.role_code, status=EXCLUDED.status,
+             projects=EXCLUDED.projects, preset=EXCLUDED.preset`, params)
+      } else {
+        await client.query(
+          `INSERT INTO users(username, password_hash, person, personnel_code, role_code, status, projects, preset)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8,false))
+           ON CONFLICT (username) DO NOTHING`, params)
+      }
     }
 
     // 通知类型 / 待办优先级

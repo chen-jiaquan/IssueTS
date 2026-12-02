@@ -1,4 +1,4 @@
-import http from './http'
+import http, { postForm, downloadBlob } from './http'
 
 // 项目 / 产品 / 人员 / 字典 / 角色（写操作由后端按二级菜单权限位把关）
 export const listProjects = (includePending = false) =>
@@ -26,30 +26,20 @@ export const createPersonnel = (d) => http.post('/archives/personnel', d)
 export const updatePersonnel = (code, d) => http.put(`/archives/personnel/${code}`, d)
 export const deletePersonnel = (code) => http.delete(`/archives/personnel/${code}`)
 
-// 人员档案导入/导出（原生 fetch：需要 blob 响应与原生 FormData）
-const authHeader = () => ({ Authorization: `Bearer ${sessionStorage.getItem('access_token')}` })
-export const exportPersonnel = async () => {
-  const res = await fetch('/api/archives/personnel/export', { headers: authHeader() })
-  if (!res.ok) throw new Error('导出失败')
-  return res.blob()
-}
-const postPersonnelFile = async (url, fd) => {
-  const res = await fetch(url, { method: 'POST', headers: authHeader(), body: fd })
-  const body = await res.json()
-  if (body.code !== 0) throw Object.assign(new Error(body.message), { body })
-  return body.data
-}
+// 人员档案导入/导出统一走 http 实例
+export const exportPersonnel = () => downloadBlob('/archives/personnel/export')
+const postPersonnelFile = (url, fd) => postForm(url, fd)
 export const personnelImportFields = () => http.get('/archives/personnel/import/fields')
 export const readPersonnelHeaders = (file) => {
   const fd = new FormData()
   fd.append('file', file)
-  return postPersonnelFile('/api/archives/personnel/import/headers', fd)
+  return postPersonnelFile('/archives/personnel/import/headers', fd)
 }
 export const importPersonnel = (file, mapping) => {
   const fd = new FormData()
   fd.append('file', file)
   fd.append('mapping', JSON.stringify(mapping || {}))
-  return postPersonnelFile('/api/archives/personnel/import', fd)
+  return postPersonnelFile('/archives/personnel/import', fd)
 }
 
 export const listDictItems = (dictKey) =>

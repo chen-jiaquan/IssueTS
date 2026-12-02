@@ -42,3 +42,11 @@ export function assertProjectsRequired(req, projects, target = {}) {
   }
   assertProjectsEditable(req, projects)
 }
+
+// 与所属项目一致：系统管理员可不填所属公司；其余角色必须填写。
+export function assertCompanyRequired(req, company) {
+  if (isSystemAdminRole(req?.profile?.role_code, req?.profile?.role)) return
+  if (!String(company ?? '').trim()) {
+    throw new HttpError(400, ERR.VALIDATION, '所属公司必填', [{ field: 'company_name' }])
+  }
+}

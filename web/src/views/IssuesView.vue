@@ -15,6 +15,11 @@ import {
   batchIssues, batchDeleteIssues, assignIssue, issueLogs, uploadImage, exportIssues,
   importIssues, importFields, readImportHeaders,
 } from '@/api/issues'
+import { prioTagType as sharedPrioTagType } from '@/constants/issueMeta'
+import {
+  allPersonnelOptions, mergePersonnel, mergeProjects, personnelCodeOf,
+  personnelNameOf, personnelOptionsFor,
+} from '@/utils/personnelLinks'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -25,17 +30,20 @@ const meta = ref({ dicts: {}, personnel: [], projects: [], fields: [], customFie
 const dictOf = (key) => meta.value.dicts[key] ?? []
 const projectOptions = computed(() => meta.value.projects ?? [])
 const PERSON_KEYS = ['reporter', 'owner', 'developer']
-const allPersonOptions = computed(() => meta.value.personnel.map((p) => p.name))
-const personOptionsFor = (project) => {
-  if (!project) return []
-  return meta.value.personnel
-    .filter((p) => Array.isArray(p.projects) && (p.projects.includes('ALL') || p.projects.includes(project)))
-    .map((p) => p.name)
+const personCodeKey = (key) => `${key}_code`
+const PERSON_CODE_KEYS = PERSON_KEYS.map(personCodeKey)
+const PERSON_CODE_LABELS = {
+  reporter_code: '提出人编码', owner_code: '负责人编码', developer_code: '开发人员编码',
 }
+const allPersonOptions = computed(() => allPersonnelOptions(meta.value.personnel))
+const personOptionsFor = (project) => personnelOptionsFor(project, meta.value.personnel, meta.value.projects)
+const personCodeOf = (name, project) => personnelCodeOf(name, project, meta.value.personnel, meta.value.projects)
+const personNameOf = (code, fallback = '') => personnelNameOf(code, meta.value.personnel, fallback)
 const customFields = computed(() => (meta.value.customFields ?? []).filter((f) => f.module !== 'plan'))
 const isCustomField = (key) => String(key).startsWith('cf_') && customFields.value.some((f) => f.key === key)
 const fieldLabel = (key) =>
-  meta.value.fields.find((f) => f.key === key)?.label
+  PERSON_CODE_LABELS[key]
+  ?? meta.value.fields.find((f) => f.key === key)?.label
   ?? customFields.value.find((f) => f.key === key)?.label
   ?? key
 
@@ -46,15 +54,16 @@ const tagStyle = (dictKey, val) => {
   if (!item) return {}
   return { color: item.color, borderColor: item.color, backgroundColor: item.color + '22' }
 }
-const prioTagType = (p) => ({ C: 'danger', H: 'warning', M: 'primary', L: 'info' })[p] ?? 'info'
+const prioTagType = sharedPrioTagType
 // API 的 pg DATE 为 UTC ISO（如 2026-11-14T16:00:00Z 表示本地 11-15），按本地日期显示
 const fmtDate = (v) => {
   if (!v) return ''
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v
   const d = new Date(v)
   if (Number.isNaN(d.getTime())) return String(v).slice(0, 10)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
-const isDateKey = (k) => dateFields.includes(k)
+const isDateKey = (k) => dateFields.value.includes(k)
 
 // ---------- 列表状态 ----------
 const loading = ref(false)
@@ -64,11 +73,11 @@ const total = ref(0)
 // 每列一个筛选状态（与后端 FILTERABLE 对齐），表头下拉与工具栏共用
 const FILTER_KEYS = [
   'seq', 'project', 'stage', 'type', 'module', 'desc', 'priority', 'impact',
-  'reporter', 'reported_at', 'owner', 'plan_start', 'plan_end', 'developer',
+  'reporter', 'reporter_code', 'reported_at', 'owner', 'owner_code', 'plan_start', 'plan_end', 'developer', 'developer_code',
   'pending_test', 'status', 'resolved_at', 'customer_test', 'customer_test_done',
 ]
 const blankFilters = () => Object.fromEntries(FILTER_KEYS.map((k) => [k, []]))
-const query = reactive({ page: 1, pageSize: 50, q: '', ...blankFilters() })
+const query = reactive({ page: 1, pageSize: 50, code: '', q: '', ...blankFilters() })
 query.project = [...auth.defaultProjects]
 // 下钻提示（值已并入 query，extra 仅用于展示提示条）
 const extra = reactive({ developer: '', module: '', type: '', overdue: '', drill: '', person: '' })
@@ -132,6 +141,7 @@ function bindColumnDrag() {
 
 const filterParams = () => {
   const p = { page: query.page, pageSize: query.pageSize }
+  if (query.code) p.code = query.code
   if (query.q) p.q = query.q
   for (const k of FILTER_KEYS) if (query[k].length) p[k] = query[k].join(',')
   if (query.timeField) p.timeField = query.timeField
@@ -175,7 +185,7 @@ function applyPageSize() {
 }
 function search() { query.page = 1; load() }
 function reset() {
-  Object.assign(query, { page: 1, q: '', timeField: '', dateFrom: '', dateTo: '', ...blankFilters() })
+  Object.assign(query, { page: 1, code: '', q: '', timeField: '', dateFrom: '', dateTo: '', ...blankFilters() })
   Object.assign(extra, { developer: '', module: '', type: '', overdue: '', drill: '', person: '' })
   load()
 }
@@ -206,8 +216,9 @@ const columns = computed(() => {
   const full = [
     { key: 'project', dict: 'project' }, { key: 'stage', dict: 'stage' }, { key: 'type', dict: 'type' },
     { key: 'module', dict: 'module' }, { key: 'desc' }, { key: 'priority', dict: 'priority' },
-    { key: 'impact', dict: 'impact' }, { key: 'reporter', person: true }, { key: 'reported_at' },
-    { key: 'owner', person: true }, { key: 'plan_end' }, { key: 'developer', person: true },
+    { key: 'impact', dict: 'impact' }, { key: 'reporter', person: true }, { key: 'reporter_code' },
+    { key: 'reported_at' }, { key: 'owner', person: true }, { key: 'owner_code' },
+    { key: 'plan_end' }, { key: 'developer', person: true }, { key: 'developer_code' },
     { key: 'pending_test', dict: 'pending_test' }, { key: 'status', dict: 'status' },
     { key: 'resolved_at' }, { key: 'customer_test', dict: 'customer_test' },
     { key: 'customer_test_done' },
@@ -235,7 +246,7 @@ const dateTreeRefs = {}
 
 const dateFilterTrees = computed(() => {
   const map = {}
-  for (const key of dateFields) {
+  for (const key of dateFields.value) {
     const dates = new Set()
     let hasEmpty = false
     for (const raw of [...(filterOpts.value[key] || []), ...(query[key] || [])]) {
@@ -274,7 +285,7 @@ const dateFilterTrees = computed(() => {
 // 已选日期还原成级联勾选：整年/整月全选时显示父节点，否则显示具体日期
 const dateFilterModels = computed(() => {
   const map = {}
-  for (const key of dateFields) {
+  for (const key of dateFields.value) {
     const selected = new Set(query[key] || [])
     const values = []
     for (const year of dateFilterTrees.value[key] || []) {
@@ -401,22 +412,32 @@ const editing = ref(null) // null=新增
 const formRef = ref()
 const form = reactive({})
 const formFields = computed(() => meta.value.fields.filter((f) => f.key !== 'track'))
-const dateFields = ['reported_at', 'plan_start', 'plan_end', 'resolved_at', 'customer_test_done']
+const dateFields = computed(() => [...new Set([
+  ...(meta.value.fields ?? []).filter((f) => f.type === 'date').map((f) => f.key),
+  ...customFields.value.filter((f) => f.type === 'date').map((f) => f.key),
+])])
 const withHistory = (key, options, includeHistory, source = editing.value) => {
   const current = includeHistory ? source?.[key] : null
-  return current && !options.includes(current) ? [current, ...options] : options
+  if (!current || options.some((o) => String(o.value) === String(current))) return options
+  return [{ value: current, label: String(current) }, ...options]
 }
 const optionsFor = (key, project, includeHistory = true, source = editing.value) => {
   if (key === 'project') {
-    return withHistory(key, projectOptions.value.map((p) => p.code), includeHistory, source)
+    return withHistory(key, projectOptions.value.map((p) => ({ value: p.code, label: `${p.code} ${p.name || p.code}` })), includeHistory, source)
   }
   if (PERSON_KEYS.includes(key)) {
     const base = project === undefined ? allPersonOptions.value : personOptionsFor(project)
-    return withHistory(key, base, includeHistory, source)
+    const fallbackProject = project === undefined ? source?.project : project
+    let current = includeHistory ? source?.[personCodeKey(key)] : ''
+    if (!current && includeHistory && source?.[key]) current = personCodeOf(source[key], fallbackProject)
+    if (current && !base.some((o) => String(o.value) === String(current))) {
+      return [{ value: current, label: personNameOf(current, source?.[key] || current) }, ...base]
+    }
+    return base
   }
   // 字典项：project_code 为空表示通用；归属项目的选项只在该项目下可见
   const items = dictOf(key).filter((d) => !d.project_code || (project && d.project_code === project))
-  return withHistory(key, items.map((d) => d.value), includeHistory, source)
+  return withHistory(key, items.map((d) => ({ value: d.value, label: d.label ?? d.value })), includeHistory, source)
 }
 // 按当前项目加载必填配置（全局必填 + 该项目专属必填）
 async function loadRequiredForProject(project) {
@@ -428,9 +449,15 @@ async function loadRequiredForProject(project) {
 watch(() => form.project, (project) => {
   if (!dialog.value || editing.value) return
   const allowed = personOptionsFor(project)
-  for (const key of PERSON_KEYS) if (form[key] && !allowed.includes(form[key])) form[key] = ''
+  for (const key of PERSON_KEYS) {
+    const codeKey = personCodeKey(key)
+    if (form[codeKey] && !allowed.some((o) => o.value === form[codeKey])) {
+      form[codeKey] = ''
+      form[key] = ''
+    }
+  }
   for (const key of Object.keys(meta.value.dicts)) {
-    if (form[key] && !optionsFor(key, project, false).includes(form[key])) form[key] = ''
+    if (form[key] && !optionsFor(key, project, false).some((o) => o.value === form[key])) form[key] = ''
   }
   loadRequiredForProject(project)
 })
@@ -440,17 +467,31 @@ function onFieldChange(key) {
     form.status = '已解决'
   }
 }
+function onFormSelectChange(key, value) {
+  if (PERSON_KEYS.includes(key)) {
+    form[personCodeKey(key)] = value || ''
+    form[key] = value ? personNameOf(value) : ''
+  } else {
+    form[key] = value
+  }
+  onFieldChange(key)
+}
 
 function openCreate() {
   editing.value = null
   Object.keys(form).forEach((k) => delete form[k])
-  for (const f of meta.value.fields) form[f.key] = ''
+  for (const f of meta.value.fields) {
+    form[f.key] = ''
+    if (PERSON_KEYS.includes(f.key)) form[personCodeKey(f.key)] = ''
+  }
+  // 单项目账号自动预填归属项目，便于按项目解析当前操作人的人员编码
+  if (Array.isArray(auth.scope) && auth.scope.length === 1) form.project = auth.scope[0]
   // 登记默认值：提出人=当前操作人、状态=未开始、提出日期=今天（本地日期）
-  form.reporter = auth.user?.person || ''
+  const reporterCode = auth.user?.personnel_code || personCodeOf(auth.user?.person, form.project)
+  form.reporter_code = reporterCode || ''
+  form.reporter = reporterCode ? personNameOf(reporterCode, auth.user?.person || '') : (auth.user?.person || '')
   form.status = '未开始'
   form.reported_at = fmtDate(new Date())
-  // 单项目账号自动预填归属项目
-  if (Array.isArray(auth.scope) && auth.scope.length === 1) form.project = auth.scope[0]
   form.track = []
   form.custom_fields = Object.fromEntries(customFields.value.map((f) => [f.key, '']))
   dialog.value = true
@@ -464,7 +505,12 @@ async function openEdit(row) {
   Object.keys(form).forEach((k) => delete form[k])
   for (const f of meta.value.fields) {
     const v = d[f.key]
-    form[f.key] = dateFields.includes(f.key) ? fmtDate(v) : (v ?? '')
+    form[f.key] = dateFields.value.includes(f.key) ? fmtDate(v) : (v ?? '')
+    if (PERSON_KEYS.includes(f.key)) {
+      const code = d[personCodeKey(f.key)] || personCodeOf(v, d.project)
+      form[personCodeKey(f.key)] = code || ''
+      form[f.key] = code ? personNameOf(code, v) : (v ?? '')
+    }
   }
   form.custom_fields = Object.fromEntries(customFields.value.map((f) => [f.key, d.custom_fields?.[f.key] ?? '']))
   form.track = Array.isArray(d.track) ? d.track : []
@@ -476,13 +522,19 @@ async function submitForm() {
   try {
     // 必填校验（档案 required-fields 配置驱动，含自定义字段 cf_*）
     for (const f of meta.value.required) {
-      const val = isCustomField(f) ? form.custom_fields?.[f] : form[f]
+      const val = isCustomField(f) ? form.custom_fields?.[f] : (PERSON_KEYS.includes(f) ? form[personCodeKey(f)] : form[f])
       if (!val || val === '') { ElMessage.warning(`「${fieldLabel(f)}」为必填项`); return }
     }
     const payload = { ...form }
+    // 人员字段以编码为准，姓名列同步回填仅用于展示
+    for (const k of PERSON_KEYS) {
+      const code = payload[personCodeKey(k)] || ''
+      payload[k] = code ? personNameOf(code, payload[k]) : null
+      payload[personCodeKey(k)] = code || null
+    }
     // 兜底：满足完成+客户测试条件时状态强制已解决
     if (payload.resolved_at && payload.customer_test === '是') payload.status = '已解决'
-    for (const k of dateFields) if (!payload[k]) payload[k] = null
+    for (const k of dateFields.value) if (!payload[k]) payload[k] = null
     // jsonb 字段归一化：track 数组 / custom_fields 对象
     payload.track = Array.isArray(payload.track) ? payload.track : []
     payload.custom_fields = (payload.custom_fields && typeof payload.custom_fields === 'object') ? payload.custom_fields : {}
@@ -529,19 +581,22 @@ const CLICK_DELAY = 220 // 等待双击判定，避免单击先打开行内编�
 const isInlineEditing = (row, key) =>
   inlineEdit.value?.seq === row.seq && inlineEdit.value?.key === key
 
-const editableKeys = computed(() => new Set(columns.value.map((c) => c.key)))
+const editableKeys = computed(() => new Set(columns.value.map((c) => c.key).filter((k) => !PERSON_CODE_KEYS.includes(k))))
 const canEditCell = (key) => auth.has('ISSUE_EDIT') && editableKeys.value.has(key)
 
 function inlineCellProps(row, key) {
   const cf = customFields.value.find((f) => f.key === key)
   let type = 'text'
-  if (dateFields.includes(key) || cf?.type === 'date') type = 'date'
+  if (dateFields.value.includes(key) || cf?.type === 'date') type = 'date'
   else if (PERSON_KEYS.includes(key) || optionsFor(key, row.project, false, row).length) type = 'select'
   else if (['desc', 'solution'].includes(key) || cf?.type === 'textarea') type = 'textarea'
   else if (cf?.type === 'number') type = 'number'
   const raw = cf ? row.custom_fields?.[key] : row[key]
+  const rawCode = PERSON_KEYS.includes(key)
+    ? (row[personCodeKey(key)] || personCodeOf(raw, row.project))
+    : raw
   return {
-    modelValue: type === 'date' ? fmtDate(raw) : (raw ?? ''),
+    modelValue: type === 'date' ? fmtDate(raw) : ((PERSON_KEYS.includes(key) ? rawCode : raw) ?? ''),
     type,
     options: type === 'select' ? optionsFor(key, row.project, true, row) : [],
   }
@@ -568,7 +623,9 @@ async function saveInlineEdit(value) {
 
   const oldRaw = cur.custom ? row.custom_fields?.[cur.key] : row[cur.key]
   const next = value === null || value === undefined ? '' : value
-  const oldValue = cur.type === 'date' ? fmtDate(oldRaw) : (oldRaw ?? '')
+  const isPerson = PERSON_KEYS.includes(cur.key)
+  const oldCode = isPerson ? (row[personCodeKey(cur.key)] || personCodeOf(oldRaw, row.project)) : ''
+  const oldValue = isPerson ? oldCode : (cur.type === 'date' ? fmtDate(oldRaw) : (oldRaw ?? ''))
   if (String(oldValue ?? '') === String(next ?? '')) return cancelInlineEdit()
 
   const required = cur.custom ? meta.value.required.includes(cur.key)
@@ -582,9 +639,18 @@ async function saveInlineEdit(value) {
   try {
     const nullable = ['stage', 'type', 'module', 'impact', 'reporter', 'owner', 'developer',
       'pending_test', 'customer_test', 'solution', 'image_url']
-    const payload = cur.custom
-      ? { custom_fields: { ...(row.custom_fields || {}), [cur.key]: next } }
-      : { [cur.key]: next === '' && (cur.type === 'date' || nullable.includes(cur.key)) ? null : next }
+    let payload
+    if (cur.custom) {
+      payload = { custom_fields: { ...(row.custom_fields || {}), [cur.key]: next } }
+    } else if (isPerson) {
+      const code = next || ''
+      payload = {
+        [cur.key]: code ? personNameOf(code, oldRaw) : null,
+        [personCodeKey(cur.key)]: code || null,
+      }
+    } else {
+      payload = { [cur.key]: next === '' && (cur.type === 'date' || nullable.includes(cur.key)) ? null : next }
+    }
     // 与卡片编辑一致：实际完成有日期且客户测试=是 → 状态自动置为已解决
     const resolvedAt = 'resolved_at' in payload ? payload.resolved_at : row.resolved_at
     const customerTest = 'customer_test' in payload ? payload.customer_test : row.customer_test
@@ -661,13 +727,14 @@ const fmtTime = (t) => String(t).slice(0, 19).replace('T', ' ')
 
 // ---------- 行内分配 ----------
 async function quickAssign(row, field) {
-  const { value } = await ElMessageBox.prompt(`为问题 #${row.seq} 指定${fieldLabel(field)}`, '行内分配', {
-    inputValue: row[field] || '',
-    inputValidator: (v) => (v && allPersonOptions.value.includes(v)) || '请从人员档案中选择',
+  const { value } = await ElMessageBox.prompt(`为问题 #${row.seq} 指定${fieldLabel(field)}（填写人员编码）`, '行内分配', {
+    inputValue: row[personCodeKey(field)] || personCodeOf(row[field], row.project),
+    inputValidator: (v) => (v && allPersonOptions.value.some((o) => o.value === v)) || '请从人员档案中选择',
     autocomplete: 'off',
   })
-  await assignIssue(row.seq, field, value)
-  ElMessage.success(`已分配：${value}（已生成通知）`)
+  const name = personNameOf(value, row[field])
+  await assignIssue(row.seq, field, name)
+  ElMessage.success(`已分配：${name}（已生成通知）`)
   load()
 }
 
@@ -703,7 +770,13 @@ const batchDialog = ref(false)
 const batchField = ref('status')
 const batchValue = ref('')
 async function applyBatch() {
-  const patch = { [batchField.value]: batchValue.value }
+  const value = dateFields.value.includes(batchField.value) && batchValue.value === '' ? null : batchValue.value
+  const patch = PERSON_KEYS.includes(batchField.value)
+    ? {
+      [batchField.value]: value ? personNameOf(value) : null,
+      [personCodeKey(batchField.value)]: value || null,
+    }
+    : { [batchField.value]: value }
   const results = await batchIssues(selected.value.map((r) => r.seq), patch)
   const failed = results.filter((r) => !r.ok)
   if (failed.length) ElMessage.warning(`${results.length - failed.length} 行成功，${failed.length} 行失败`)
@@ -801,19 +874,23 @@ async function doImport() {
 }
 
 onMounted(async () => {
-  const [cfg, required] = await Promise.all([
+  const [cfg, required, personnelArchive, projectArchive] = await Promise.all([
     http.get('/config/fields', { params: { scope: 1 } }),
     http.get('/archives/required-fields'),
+    http.get('/archives/personnel').catch(() => []),
+    http.get('/archives/projects').catch(() => []),
   ])
   meta.value.dicts = cfg.dicts
-  meta.value.personnel = cfg.personnel
-  meta.value.projects = cfg.projects || []
+  // 档案明细补充 company_name，供旧数据按姓名+项目公司解析编码
+  meta.value.personnel = mergePersonnel(cfg.personnel, (personnelArchive || []).filter((p) => p.enabled !== false))
+  meta.value.projects = mergeProjects(cfg.projects, projectArchive)
   meta.value.fields = cfg.fields
   meta.value.customFields = cfg.customFields || []
   meta.value.required = required
 
   // 统计/工作台下钻参数
   const qs = route.query
+  if (qs.code) query.code = String(qs.code)
   if (qs.q) query.q = String(qs.q)
   for (const k of ['project', 'status', 'priority', 'owner', 'reporter', 'stage', 'plan_end', 'resolved_at']) {
     if (qs[k]) query[k] = String(qs[k]).split(',')
@@ -861,6 +938,7 @@ onMounted(async () => {
         <el-option v-for="p in projectOptions" :key="p.code" :value="p.code" :label="p.code + ' ' + p.name" />
       </el-select>
       <el-button @click="search">查询</el-button>
+      <el-input v-model="query.code" placeholder="搜索单据编码" clearable style="width: 180px" @keyup.enter="search" />
       <el-input v-model="query.q" placeholder="搜索描述/方案" clearable style="width: 220px" @keyup.enter="search" />
       <el-button type="primary" :disabled="!auth.has('ISSUE_CREATE')" @click="openCreate">登记问题</el-button>
       <el-button :disabled="!auth.has('ISSUE_IMPORT')" @click="openImport">导入 Excel</el-button>
@@ -1047,16 +1125,25 @@ onMounted(async () => {
           <el-col v-for="f in formFields" :key="f.key" :span="['desc', 'solution'].includes(f.key) ? 24 : 8">
             <el-form-item :label="f.label" :required="meta.required.includes(f.key)">
               <el-select v-if="PERSON_KEYS.includes(f.key) || optionsFor(f.key, form.project).length"
-                v-model="form[f.key]" filterable :allow-create="!PERSON_KEYS.includes(f.key)" clearable
+                :model-value="PERSON_KEYS.includes(f.key) ? form[personCodeKey(f.key)] : form[f.key]"
+                filterable :allow-create="!PERSON_KEYS.includes(f.key)" clearable
                 :placeholder="PERSON_KEYS.includes(f.key) && !form.project ? '请先选择项目' : f.label"
-                style="width: 100%" @change="onFieldChange(f.key)">
-                <el-option v-for="o in optionsFor(f.key, form.project)" :key="o" :value="o" :label="o" />
+                style="width: 100%" @change="onFormSelectChange(f.key, $event)">
+                <el-option v-for="o in optionsFor(f.key, form.project)" :key="o.value" :value="o.value" :label="o.label" />
               </el-select>
               <el-date-picker v-else-if="dateFields.includes(f.key)" v-model="form[f.key]" type="date"
-                value-format="YYYY-MM-DD" style="width: 100%" @change="onFieldChange(f.key)" />
+                format="YYYY-MM-DD" value-format="YYYY-MM-DD" style="width: 100%" @change="onFieldChange(f.key)" />
               <el-input v-else-if="['desc', 'solution'].includes(f.key)" v-model="form[f.key]" type="textarea"
                 :rows="f.key === 'desc' ? 2 : 2" />
               <el-input v-else v-model="form[f.key]" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+
+        <el-row :gutter="12" style="margin-top:4px">
+          <el-col v-for="key in PERSON_CODE_KEYS" :key="key" :span="8">
+            <el-form-item :label="PERSON_CODE_LABELS[key]">
+              <el-input :model-value="form[key] || ''" disabled placeholder="选择人员后自动生成" />
             </el-form-item>
           </el-col>
         </el-row>
@@ -1140,9 +1227,10 @@ onMounted(async () => {
         </el-form-item>
         <el-form-item label="目标值">
           <el-select v-if="optionsFor(batchField, undefined, false).length" v-model="batchValue" filterable style="width: 100%">
-            <el-option v-for="o in optionsFor(batchField, undefined, false)" :key="o" :value="o" :label="o" />
+            <el-option v-for="o in optionsFor(batchField, undefined, false)" :key="o.value" :value="o.value" :label="o.label" />
           </el-select>
-          <el-date-picker v-else-if="dateFields.includes(batchField)" v-model="batchValue" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
+          <el-date-picker v-else-if="dateFields.includes(batchField)" v-model="batchValue" type="date"
+            format="YYYY-MM-DD" value-format="YYYY-MM-DD" style="width: 100%" />
           <el-input v-else v-model="batchValue" />
         </el-form-item>
       </el-form>

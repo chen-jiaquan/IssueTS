@@ -14,8 +14,10 @@ const auth = useAuthStore()
 const loading = ref(false)
 const formRef = ref()
 const form = reactive({ username: '', password: '', company: '', project: '' })
+// 未输完账号和密码前，公司与项目下拉不可用；账号密码就绪后才加载可选项。
+const credentialsReady = computed(() => Boolean(form.username.trim() && form.password))
 const rules = {
-  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
+  username: [{ required: true, message: '请输入用户编码或姓名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
 }
 const projectOptions = ref([])
@@ -25,7 +27,7 @@ const filteredProjectOptions = computed(() =>
   form.company ? projectOptions.value.filter((p) => p.company_name === form.company) : projectOptions.value)
 const registrationTexts = reactive({
   project_registration: '提交后项目档案将标记为“申请中”，管理员审核通过后生效',
-  user_registration: '名称、岗位、所属公司、手机、邮箱、所属项目必填；人员编码由系统自动生成，提交后进入人员档案待审核，通过后生成用户账号',
+  user_registration: '名称、岗位、所属公司、手机号、邮箱、所属项目必填；人员编码由系统自动生成，提交后进入人员档案待审核，通过后生成用户账号',
 })
 let lastOptionsKey = ''
 let optionsTimer = null
@@ -123,11 +125,10 @@ const applyStep = ref(0)
 const applyFormRef = ref()
 const managerFormRef = ref()
 const applyForm = reactive({
-  code: '', name: '', company_name: '', applied_at: '',
+  name: '', company_name: '', applied_at: '',
   manager_name: '', manager_phone: '', manager_email: '', password: '',
 })
 const applyRules = {
-  code: [{ max: 32, message: '项目编码最多 32 位', trigger: 'blur' }],
   name: [{ required: true, message: '请输入项目名称', trigger: 'blur' }],
   company_name: [{ required: true, message: '请输入公司名称', trigger: 'blur' }],
   applied_at: [{ required: true, message: '请选择申请时间', trigger: 'change' }],
@@ -138,7 +139,7 @@ const managerRules = {
     { required: true, message: '请输入登录密码', trigger: 'blur' },
     { min: 6, max: 64, message: '密码须为 6-64 位', trigger: 'blur' },
   ],
-  manager_phone: [{ required: true, message: '请输入手机', trigger: 'blur' }],
+  manager_phone: [{ required: true, message: '请输入手机号', trigger: 'blur' }],
   manager_email: [
     { required: true, message: '请输入邮箱', trigger: 'blur' },
     { type: 'email', message: '请输入正确的邮箱地址', trigger: 'blur' },
@@ -170,7 +171,7 @@ async function confirmExistingManager(companyName, name) {
 }
 function openApply() {
   Object.assign(applyForm, {
-    code: '', name: '', company_name: '', applied_at: localNow(),
+    name: '', company_name: '', applied_at: localNow(),
     manager_name: '', manager_phone: '', manager_email: '', password: '',
   })
   applyStep.value = 0
@@ -193,7 +194,7 @@ async function submitApply() {
     applyLoading.value = true
     const data = await submitProjectApplication({ ...applyForm, update_existing: updateExisting })
     applyVisible.value = false
-    ElMessage.success(`申请已提交，项目经理编码：${data.manager_code}`)
+    ElMessage.success(`申请已提交，项目编码：${data.code}，项目经理编码：${data.manager_code}`)
   } catch (err) {
     ElMessage.error(err.message || '提交失败')
   } finally {
@@ -205,8 +206,12 @@ async function submitApply() {
 const registerVisible = ref(false)
 const registerLoading = ref(false)
 const registerFormRef = ref()
-const registerForm = reactive({ name: '', password: '', role: '', company_name: '', group: '', phone: '', email: '', projects: [] })
+const registerForm = reactive({ name: '', password: '', role: '', company_name: '', group: '', phone: '', email: '', project: '' })
 const registerOptions = reactive({ roles: [], projects: [] })
+// 所属项目单选：选中项目后自动带出所属公司，可手动修改。
+watch(() => registerForm.project, (code) => {
+  registerForm.company_name = registerOptions.projects.find((p) => p.code === code)?.company_name || ''
+})
 const registerRules = {
   name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
   password: [
@@ -215,15 +220,15 @@ const registerRules = {
   ],
   role: [{ required: true, message: '请选择岗位', trigger: 'change' }],
   company_name: [{ required: true, message: '请输入所属公司', trigger: 'blur' }],
-  phone: [{ required: true, message: '请输入手机', trigger: 'blur' }],
+  phone: [{ required: true, message: '请输入手机号', trigger: 'blur' }],
   email: [
     { required: true, message: '请输入邮箱', trigger: 'blur' },
     { type: 'email', message: '请输入正确的邮箱地址', trigger: 'blur' },
   ],
-  projects: [{ type: 'array', required: true, min: 1, message: '请选择所属项目', trigger: 'change' }],
+  project: [{ required: true, message: '请选择所属项目', trigger: 'change' }],
 }
 async function openRegister() {
-  Object.assign(registerForm, { name: '', password: '', role: '', company_name: '', group: '', phone: '', email: '', projects: [] })
+  Object.assign(registerForm, { name: '', password: '', role: '', company_name: '', group: '', phone: '', email: '', project: '' })
   registerFormRef.value?.clearValidate()
   registerVisible.value = true
   try {
@@ -238,7 +243,8 @@ async function submitRegister() {
   await registerFormRef.value.validate()
   try {
     registerLoading.value = true
-    const data = await registerUser({ ...registerForm })
+    const { project, ...rest } = registerForm
+    const data = await registerUser({ ...rest, projects: [project] })
     registerVisible.value = false
     const lines = [
       h('div', null, `注册编码：${data.code}`),
@@ -265,23 +271,23 @@ async function submitRegister() {
     <el-card class="login-card">
       <h2>问题跟踪系统</h2>
       <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @keyup.enter="submit">
-        <el-form-item label="用户名" prop="username">
-          <el-input v-model="form.username" placeholder="username" />
+        <el-form-item label="用户编码或姓名" prop="username">
+          <el-input v-model="form.username" placeholder="用户编码或姓名" />
         </el-form-item>
         <el-form-item label="密码" prop="password">
           <el-input v-model="form.password" type="password" placeholder="password" show-password />
         </el-form-item>
         <el-form-item label="公司">
           <el-select v-model="form.company" clearable filterable style="width:100%"
-            :disabled="!form.username || !form.password"
-            placeholder="输入账号密码后选择公司（管理员可不选）">
+            :disabled="!credentialsReady"
+            placeholder="输入编码/姓名和密码后选择公司（管理员可不选）">
             <el-option v-for="name in companyOptions" :key="name" :value="name" :label="name" />
           </el-select>
         </el-form-item>
         <el-form-item label="项目">
           <el-select v-model="form.project" clearable filterable style="width:100%"
-            :disabled="!form.username || !form.password"
-            placeholder="输入账号密码后选择项目（管理员可不选）">
+            :disabled="!credentialsReady"
+            placeholder="输入编码/姓名和密码后选择项目（管理员可不选）">
             <el-option v-for="p in filteredProjectOptions" :key="p.code" :value="p.code" :label="`${p.code} ${p.name}`" />
           </el-select>
         </el-form-item>
@@ -309,8 +315,8 @@ async function submitRegister() {
       </el-steps>
 
       <el-form v-if="applyStep === 0" ref="applyFormRef" :model="applyForm" :rules="applyRules" label-width="90px">
-        <el-form-item label="项目编码" prop="code">
-          <el-input v-model="applyForm.code" maxlength="32" placeholder="留空则按系统编码规则自动生成" />
+        <el-form-item label="项目编码">
+          <el-input :model-value="'提交后按系统编码规则自动生成'" disabled />
         </el-form-item>
         <el-form-item label="项目名称" prop="name">
           <el-input v-model="applyForm.name" maxlength="128" placeholder="请输入项目名称" />
@@ -334,8 +340,8 @@ async function submitRegister() {
           <el-input v-model="applyForm.password" type="password" maxlength="64" show-password
             placeholder="请输入登录密码（6-64 位）" />
         </el-form-item>
-        <el-form-item label="手机" prop="manager_phone">
-          <el-input v-model="applyForm.manager_phone" maxlength="32" placeholder="请输入手机" />
+        <el-form-item label="手机号" prop="manager_phone">
+          <el-input v-model="applyForm.manager_phone" maxlength="32" placeholder="请输入手机号" />
         </el-form-item>
         <el-form-item label="邮箱" prop="manager_email">
           <el-input v-model="applyForm.manager_email" maxlength="128" placeholder="请输入邮箱" />
@@ -343,13 +349,13 @@ async function submitRegister() {
       </el-form>
 
       <el-descriptions v-else :column="1" border size="small">
-        <el-descriptions-item label="项目编码">{{ applyForm.code || '提交后自动生成' }}</el-descriptions-item>
+        <el-descriptions-item label="项目编码">提交后按系统编码规则自动生成</el-descriptions-item>
         <el-descriptions-item label="项目名称">{{ applyForm.name }}</el-descriptions-item>
         <el-descriptions-item label="公司名称">{{ applyForm.company_name }}</el-descriptions-item>
         <el-descriptions-item label="申请时间">{{ applyForm.applied_at }}</el-descriptions-item>
         <el-descriptions-item label="项目经理">{{ applyForm.manager_name }}（编码由系统自动生成）</el-descriptions-item>
         <el-descriptions-item label="登录密码">已设置</el-descriptions-item>
-        <el-descriptions-item label="手机">{{ applyForm.manager_phone }}</el-descriptions-item>
+        <el-descriptions-item label="手机号">{{ applyForm.manager_phone }}</el-descriptions-item>
         <el-descriptions-item label="邮箱">{{ applyForm.manager_email }}</el-descriptions-item>
       </el-descriptions>
 
@@ -377,23 +383,23 @@ async function submitRegister() {
             <el-option v-for="r in registerOptions.roles" :key="r.code" :value="r.code" :label="r.name" />
           </el-select>
         </el-form-item>
+        <el-form-item label="所属项目" prop="project">
+          <el-select v-model="registerForm.project" placeholder="请选择所属项目" style="width:100%">
+            <el-option v-for="p in registerOptions.projects" :key="p.code" :value="p.code"
+              :label="`${p.code} ${p.name}`" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="所属公司" prop="company_name">
-          <el-input v-model="registerForm.company_name" maxlength="128" placeholder="请输入所属公司" />
+          <el-input v-model="registerForm.company_name" maxlength="128" placeholder="根据所选项目自动带出，可修改" />
         </el-form-item>
         <el-form-item label="所属组">
           <el-input v-model="registerForm.group" maxlength="64" placeholder="选填" />
         </el-form-item>
-        <el-form-item label="手机" prop="phone">
-          <el-input v-model="registerForm.phone" maxlength="32" placeholder="请输入手机" />
+        <el-form-item label="手机号" prop="phone">
+          <el-input v-model="registerForm.phone" maxlength="32" placeholder="请输入手机号" />
         </el-form-item>
         <el-form-item label="邮箱" prop="email">
           <el-input v-model="registerForm.email" maxlength="128" placeholder="请输入邮箱" />
-        </el-form-item>
-        <el-form-item label="所属项目" prop="projects">
-          <el-select v-model="registerForm.projects" multiple collapse-tags placeholder="请选择所属项目" style="width:100%">
-            <el-option v-for="p in registerOptions.projects" :key="p.code" :value="p.code"
-              :label="`${p.code} ${p.name}`" />
-          </el-select>
         </el-form-item>
       </el-form>
       <template #footer>

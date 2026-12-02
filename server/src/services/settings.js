@@ -7,6 +7,7 @@ import {
   CODE_RULE_GLOBAL_LOCKED_TOKENS, DEFAULT_CODE_RULE_CONFIGS, DEFAULT_CODE_RULES,
   codeRuleConfigToPattern, codeRulePatternToConfig,
 } from '../constants/codeRules.js'
+import { parseProjectFilter } from '../utils/projectFilter.js'
 
 // 系统设置：兼容历史 app_meta 全局值；新增项目维度设置存 system_settings。
 // 读取优先级：匹配项目 > ALL > 全局(空数组) > app_meta > 默认值。
@@ -37,10 +38,7 @@ export const CODE_RULE_KEYS = {
 }
 
 const SETTING_COLS = 'id, setting_key AS key, projects, value'
-const normalizeCodes = (v) => {
-  const raw = Array.isArray(v) ? v : typeof v === 'string' && v ? v.split(',') : []
-  return [...new Set(raw.map((x) => String(x).trim()).filter(Boolean))].sort()
-}
+const normalizeCodes = (v) => [...parseProjectFilter(v)].sort()
 const normalizeProjects = (v) => normalizeCodes(v)
 const isAdminActor = (req) => isSystemAdminRole(req?.profile?.role_code, req?.profile?.role)
 

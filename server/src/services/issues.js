@@ -1,35 +1,90 @@
 // 问题服务：列表/详情/增删改/批量/分配/留痕/日志/导入导出
 import { pool } from '../db/pool.js'
 import { HttpError, ERR } from '../utils/resp.js'
-import { ISSUE_FIELDS } from '../schemas/issues.js'
+import { ISSUE_WRITABLE_FIELDS, ISSUE_FIELD_LABELS, ISSUE_PERSON_FIELD_MAP } from '../constants/issueFields.js'
 import { generateBusinessCode } from './codeGenerator.js'
 import { invalidatePivotCache } from './stats.js'
+import { assertProjectVisible } from '../middleware/scope.js'
+import { normValue, toDateStr, isDateOnly } from '../utils/date.js'
+import { parseProjectFilter, scopeWhere } from '../utils/projectFilter.js'
+import { notifyIssueAssignmentChanges, notifyIssueResolved } from './issueNotices.js'
+import {
+  text, uniqueText, assertPersonnelCode, resolvePersonRef, personNameByCode, personCodeForName,
+} from './personnelRefs.js'
 
-// 字段中文名（issue_logs.field_label / 导出表头），与原型 COLS 对应
-export const FIELD_LABELS = {
-  code: '编码', project: '项目', stage: '阶段', type: '类型', module: '模块', desc: '需求描述',
-  priority: '优先级', impact: '影响程度', reporter: '提出人', reported_at: '提出日期',
-  owner: '负责人', plan_start: '预计开始', plan_end: '预计完成',
-  developer: '开发人员', solution: '开发方案', track: '跟踪记录',
-  pending_test: '待测试', status: '状态', resolved_at: '实际完成',
-  customer_test: '客户测试', customer_test_done: '客户测试完成',
-  image_url: '图片', custom_fields: '自定义字段',
+// 字段中文名（issue_logs.field_label / 导出表头）统一来自 constants/issueFields.js
+export const FIELD_LABELS = ISSUE_FIELD_LABELS
+
+const ISSUE_DATE_FIELDS = ['reported_at', 'plan_start', 'plan_end', 'resolved_at', 'customer_test_done']
+
+// 日期字段在写入前归一为 YYYY-MM-DD；空串视为清空。
+function normalizeDateField(key, value) {
+  if (!ISSUE_DATE_FIELDS.includes(key)) return value
+  if (value === null || value === undefined || value === '') return null
+  const normalized = toDateStr(value, '')
+  if (!isDateOnly(normalized)) {
+    throw new HttpError(400, ERR.VALIDATION, `${FIELD_LABELS[key] || key} 日期格式需为 YYYY-MM-DD`, [{ field: key }])
+  }
+  return normalized
 }
 
-// 统一值规范化：Date→本地 YYYY-MM-DD（避免 UTC 偏移一天），对象/数组→JSON，空→''
-const pad = (n) => String(n).padStart(2, '0')
-const localDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-const norm = (v) => {
-  if (v === null || v === undefined) return ''
-  if (v instanceof Date) return localDate(v)
-  if (typeof v === 'object') return JSON.stringify(v)
-  return String(v)
+// 对外统一返回纯日期字符串，避免 pg DATE 被序列化成带时间的 ISO。
+function serializeIssue(row) {
+  if (!row) return row
+  const out = { ...row }
+  for (const key of ISSUE_DATE_FIELDS) {
+    if (out[key] !== null && out[key] !== undefined) out[key] = toDateStr(out[key], out[key])
+  }
+  return out
 }
 
-const toIn = (v) => String(v ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+// 提醒是主流程之外的增强，写入失败不应回滚问题单变更。
+async function safeNotify(fn) {
+  try {
+    return await fn()
+  } catch (e) {
+    console.error('[issues] 生成工作台提醒失败:', e.message)
+    return null
+  }
+}
+
+// 写入前把姓名/编码统一解析成 { 姓名列用于展示, 编码列用于关联 }。
+// 前端仍可只传姓名：能从人员档案定位时一定写入编码，查不到时保留旧自由文本。
+async function resolveIssuePersonRefs(body, old = null) {
+  const payload = { ...body }
+  for (const [key, codeKey] of Object.entries(ISSUE_PERSON_FIELD_MAP)) {
+    const hasName = Object.prototype.hasOwnProperty.call(body, key)
+    const hasCode = Object.prototype.hasOwnProperty.call(body, codeKey)
+    if (!hasName && !hasCode) continue
+    const name = hasName ? body[key] : undefined
+    const code = hasCode ? body[codeKey] : undefined
+    if (!text(name) && !text(code)) {
+      payload[key] = name ?? null
+      payload[codeKey] = null
+      continue
+    }
+    // 历史值原样带回时允许已停用档案，避免无关编辑被卡住。
+    const unchanged = old && normValue(old[key]) === normValue(name)
+      && normValue(old[codeKey]) === normValue(code)
+    const ref = await resolvePersonRef({ code, name }, { project: payload.project },
+      { field: codeKey, label: FIELD_LABELS[key], allowDisabled: !!unchanged })
+    payload[key] = ref.name || null
+    payload[codeKey] = ref.code || null
+  }
+  return payload
+}
+
+// 日志同时保存展示值与关联编码，留痕可按人员编码追溯。
+async function insertIssueLog(client, issue, seq, actor, key, before, after, beforeCode = null, afterCode = null) {
+  await client.query(
+    `INSERT INTO issue_logs(issue_id, issue_seq, changed_by, field_key, field_label,
+                            before_value, after_value, before_code, after_code)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [issue.id, seq, actor, key, FIELD_LABELS[key] ?? key,
+      before, after, beforeCode || null, afterCode || null])
+}
 
 // ---------- 单据写入时校验档案是否启用（历史值保持不变则允许） ----------
-const PERSON_ARCHIVE_KEYS = ['reporter', 'owner', 'developer']
 const DICT_ARCHIVE_KEYS = ['stage', 'type', 'module', 'priority', 'impact', 'status', 'pending_test', 'customer_test']
 
 async function assertArchiveEnabled(sql, params, label) {
@@ -40,20 +95,27 @@ async function assertArchiveEnabled(sql, params, label) {
 }
 
 export async function assertIssueArchivesEnabled(body, old = null) {
-  for (const key of PERSON_ARCHIVE_KEYS) {
+  for (const [key, codeKey] of Object.entries(ISSUE_PERSON_FIELD_MAP)) {
     const value = body[key]
-    if (!value || (old && norm(old[key]) === norm(value))) continue
-    await assertArchiveEnabled('personnel', {
-      where: 'name=$1', values: [value], field: key,
-    }, FIELD_LABELS[key])
+    const code = body[codeKey] !== undefined ? body[codeKey] : (value === undefined ? old?.[codeKey] : undefined)
+    if (!text(value) && !text(code)) continue
+    if (old && normValue(old[key]) === normValue(value) && normValue(old[codeKey]) === normValue(code)) continue
+    if (text(code)) {
+      await assertPersonnelCode(code, { field: codeKey, label: FIELD_LABELS[key] })
+    } else if (!old || normValue(old[key]) !== normValue(value)) {
+      // 无编码的历史自由文本沿用原姓名校验，避免误伤旧数据。
+      await assertArchiveEnabled('personnel', {
+        where: 'name=$1', values: [value], field: key,
+      }, FIELD_LABELS[key])
+    }
   }
-  if (body.project && (!old || norm(old.project) !== norm(body.project))) {
+  if (body.project && (!old || normValue(old.project) !== normValue(body.project))) {
     await assertArchiveEnabled('projects', { where: 'code=$1', values: [body.project], field: 'project' }, FIELD_LABELS.project)
   }
   const project = body.project ?? old?.project
   for (const key of DICT_ARCHIVE_KEYS) {
     const value = body[key]
-    if (!value || (old && norm(old[key]) === norm(value))) continue
+    if (!value || (old && normValue(old[key]) === normValue(value))) continue
     const { rows } = await pool.query(
       'SELECT enabled, project_code FROM dict_items WHERE dict_key=$1 AND value=$2', [key, value])
     if (rows.length && rows[0].enabled === false) {
@@ -70,7 +132,7 @@ export async function assertIssueArchivesEnabled(body, old = null) {
 export const EMPTY_MARK = '__EMPTY__'
 // 多值筛选条件：支持空值标记 → col IS NULL / col = ''
 function addMultiFilter(where, params, base, raw, date = false) {
-  const parts = toIn(raw)
+  const parts = parseProjectFilter(raw)
   const wantEmpty = parts.includes(EMPTY_MARK)
   const vals = parts.filter((v) => v !== EMPTY_MARK)
   const ors = []
@@ -83,22 +145,30 @@ function addMultiFilter(where, params, base, raw, date = false) {
 }
 
 // ---------- 列表/导出共用的筛选条件（表头多选筛选 + scope） ----------
-function buildIssueWhere(query, scope) {
+async function buildIssueWhere(query, scope) {
   const whereClauses = []
   const params = []
   const add = (sql, ...vals) => { params.push(...vals); whereClauses.push(sql.replace('?', `$${params.length}`)) }
 
-  if (scope) {
-    params.push(scope)
-    whereClauses.push(`project = ANY($${params.length})`)
+  const scoped = scopeWhere(scope, 'project', params.length + 1)
+  if (scoped.clause) {
+    params.push(...scoped.params)
+    whereClauses.push(scoped.clause)
   }
-  // 工作台下钻：负责人/开发负责人/提交人任一命中，保证明细与首页统计一致
-  if (query.person) {
-    const idx = params.push(query.person)
-    whereClauses.push(`(owner = $${idx} OR developer = $${idx} OR reporter = $${idx})`)
+  // 工作台下钻：负责人/开发负责人/提交人任一命中；person_code 优先，姓名仅兼容历史数据。
+  const personCode = text(query.person_code)
+  const personName = text(query.person)
+  if (personCode || personName) {
+    const refs = uniqueText([personCode, personName])
+    if (personCode) refs.push(await personNameByCode(personCode))
+    if (personName) refs.push(await personCodeForName(personName, { project: query.project }))
+    const values = uniqueText(refs)
+    const idx = params.push(values)
+    const cols = ['reporter', 'owner', 'developer'].flatMap((k) => [`${k}_code`, k])
+    whereClauses.push(`(${cols.map((c) => `${c} = ANY($${idx}::text[])`).join(' OR ')})`)
   }
   // 文本/枚举列（表头多选筛选，含空值选项）
-  for (const key of ['project', 'stage', 'type', 'module', 'priority', 'impact', 'status', 'pending_test', 'customer_test', 'reporter', 'owner', 'developer']) {
+  for (const key of ['project', 'stage', 'type', 'module', 'priority', 'impact', 'status', 'pending_test', 'customer_test', 'reporter', 'reporter_code', 'owner', 'owner_code', 'developer', 'developer_code']) {
     if (query[key] !== undefined && query[key] !== '') addMultiFilter(whereClauses, params, key, query[key])
   }
   // 日期列：pg DATE 与文本数组比较需转 text（与前端 YYYY-MM-DD 值一致）
@@ -124,6 +194,10 @@ function buildIssueWhere(query, scope) {
   for (const key of ['seq', 'desc']) {
     if (query[key] !== undefined && query[key] !== '') addMultiFilter(whereClauses, params, key === 'seq' ? 'seq' : '"desc"', query[key], key === 'seq')
   }
+  if (query.code) {
+    params.push(`%${query.code}%`)
+    whereClauses.push(`code ILIKE $${params.length}`)
+  }
   if (query.q) {
     params.push(`%${query.q}%`)
     whereClauses.push(`("desc" ILIKE $${params.length} OR solution ILIKE $${params.length})`)
@@ -146,7 +220,7 @@ function buildIssueWhere(query, scope) {
 export async function listIssues(query, scope) {
   const page = query.page ?? 1
   const pageSize = query.pageSize ?? 50
-  const { whereSql, params, sortCol, sortDir } = buildIssueWhere(query, scope)
+  const { whereSql, params, sortCol, sortDir } = await buildIssueWhere(query, scope)
 
   const countSql = `SELECT count(*)::int AS total FROM issues ${whereSql}`
   const listSql = `
@@ -155,12 +229,12 @@ export async function listIssues(query, scope) {
     ORDER BY ${sortCol} ${sortDir} NULLS LAST, seq ASC
     LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`
   const [{ rows: [c] }, { rows }] = await Promise.all([pool.query(countSql, params), pool.query(listSql, params)])
-  return { list: rows, total: c.total, page, pageSize }
+  return { list: rows.map(serializeIssue), total: c.total, page, pageSize }
 }
 
 // ---------- 导出：按 seq 游标分批读取匹配记录（limit=0 表示不限制） ----------
 export async function* iterateIssuesForExport(query, scope, { batchSize = 1000, limit = 0 } = {}) {
-  const { whereClauses, params } = buildIssueWhere(query, scope)
+  const { whereClauses, params } = await buildIssueWhere(query, scope)
   let lastSeq = 0
   let emitted = 0
   for (;;) {
@@ -187,7 +261,7 @@ export async function* iterateIssuesForExport(query, scope, { batchSize = 1000, 
 }
 
 // ---------- 表头筛选候选值（全量数据去重，跨页可选，含 scope） ----------
-const FILTER_OPT_TEXT_KEYS = ['stage', 'type', 'module', 'priority', 'impact', 'status', 'pending_test', 'customer_test', 'reporter', 'owner', 'developer']
+const FILTER_OPT_TEXT_KEYS = ['stage', 'type', 'module', 'priority', 'impact', 'status', 'pending_test', 'customer_test', 'reporter', 'reporter_code', 'owner', 'owner_code', 'developer', 'developer_code']
 const FILTER_OPT_DATE_KEYS = ['reported_at', 'plan_start', 'plan_end', 'resolved_at', 'customer_test_done']
 export async function filterOptions(scope) {
   const textKeys = FILTER_OPT_TEXT_KEYS
@@ -202,12 +276,9 @@ export async function filterOptions(scope) {
       [`count(*) FILTER (WHERE ${k} IS NULL) > 0`, `${k}__empty`],
     ]),
   ]
-  const params = []
-  let scopeSql = ''
-  if (scope) {
-    params.push(scope)
-    scopeSql = 'WHERE project = ANY($1)'
-  }
+  const scoped = scopeWhere(scope, 'project', 1)
+  const params = [...scoped.params]
+  const scopeSql = scoped.clause ? `WHERE ${scoped.clause}` : ''
   const selectSql = defs.map(([expr, alias]) => `${expr} AS "${alias}"`).join(', ')
   const { rows: [row] } = await pool.query(`SELECT ${selectSql} FROM issues ${scopeSql}`, params)
   const out = {}
@@ -226,45 +297,57 @@ export async function getIssueBySeq(seq, scope) {
   const issue = rows[0]
   if (!issue) throw new HttpError(404, ERR.NOT_FOUND, `问题 #${seq} 不存在`)
   if (scope && !scope.includes(issue.project)) throw new HttpError(403, ERR.SCOPE, `无权访问项目：${issue.project}`)
-  return issue
+  return serializeIssue(issue)
 }
 
 // ---------- 新增（留痕 __create__） ----------
 export async function createIssue(body, user) {
-  await assertIssueArchivesEnabled(body)
+  const payload = await resolveIssuePersonRefs(body)
+  await assertIssueArchivesEnabled(payload)
   const seqRow = await pool.query('SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM issues')
   const seq = seqRow.rows[0].next
-  const code = await generateBusinessCode('issue', { project: body.project, fields: body })
-  const cols = ['code', ...ISSUE_FIELDS.filter((k) => body[k] !== undefined)]
-  const vals = [code, ...cols.slice(1).map((k) => (['track', 'custom_fields'].includes(k) ? JSON.stringify(body[k] ?? null) : body[k]))]
+  const code = await generateBusinessCode('issue', { project: payload.project, fields: payload })
+  const cols = ['code', ...ISSUE_WRITABLE_FIELDS.filter((k) => payload[k] !== undefined)]
+  const vals = [code, ...cols.slice(1).map((k) => (
+    ['track', 'custom_fields'].includes(k) ? JSON.stringify(payload[k] ?? null) : normalizeDateField(k, payload[k])
+  ))]
   const { rows } = await pool.query(
     `INSERT INTO issues(seq, ${cols.map((c) => c === 'desc' ? '"desc"' : c).join(', ')}, created_by)
      VALUES ($1, ${cols.map((_, i) => `$${i + 2}`).join(', ')}, $${cols.length + 2})
      RETURNING *`,
     [seq, ...vals, user.username])
   const issue = rows[0]
-  await pool.query(
-    'INSERT INTO issue_logs(issue_id, issue_seq, changed_by, field_key, field_label, before_value, after_value) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-    [issue.id, seq, user.username, '__create__', '创建', '', String(seq)])
+  await insertIssueLog(pool, issue, seq, user.username, '__create__', '', String(seq))
+  await safeNotify(async () => {
+    await notifyIssueAssignmentChanges({
+      oldIssue: null, issue, fields: ['owner', 'developer'], labels: FIELD_LABELS, actor: user.username,
+    })
+  })
   invalidatePivotCache()
-  return issue
+  return serializeIssue(issue)
 }
 
 // ---------- 编辑（字段级留痕） ----------
 export async function updateIssue(seq, body, user, scope) {
   const old = await getIssueBySeq(seq, scope)
+  const payload = await resolveIssuePersonRefs(body, old)
+  // 目标项目必须在服务层校验，批量修改与单条编辑共用同一规则。
+  if (payload.project && payload.project !== old.project) assertProjectVisible({ scope }, payload.project)
   // 乐观锁：前端带回打开记录时的版本号；与库中不一致说明已被他人修改
-  const expected = body.version
+  const expected = payload.version
   if (expected !== undefined && Number(expected) !== Number(old.version)) {
     throw new HttpError(409, ERR.CONFLICT,
       `问题 #${seq} 已被他人修改（当前版本 ${old.version}），请刷新后重试`)
   }
-  await assertIssueArchivesEnabled(body, old)
-  const changed = ISSUE_FIELDS.filter((k) => body[k] !== undefined && norm(old[k]) !== norm(body[k]))
-  if (!changed.length) return { issue: old, changed: [] }
+  await assertIssueArchivesEnabled(payload, old)
+  const changed = ISSUE_WRITABLE_FIELDS.filter((k) => payload[k] !== undefined
+    && normValue(old[k]) !== normValue(normalizeDateField(k, payload[k])))
+  if (!changed.length) return { issue: serializeIssue(old), changed: [] }
 
   const sets = changed.map((k, i) => `${k === 'desc' ? '"desc"' : k} = $${i + 2}`)
-  const vals = changed.map((k) => (['track', 'custom_fields'].includes(k) ? JSON.stringify(body[k]) : body[k]))
+  const vals = changed.map((k) => (
+    ['track', 'custom_fields'].includes(k) ? JSON.stringify(payload[k]) : normalizeDateField(k, payload[k])
+  ))
   sets.push('version = version + 1')
   const params = [seq, ...vals]
   if (expected !== undefined) params.push(expected)
@@ -274,14 +357,17 @@ export async function updateIssue(seq, body, user, scope) {
     params)
   if (!rows.length) throw new HttpError(409, ERR.CONFLICT, `问题 #${seq} 已被他人修改，请刷新后重试`)
   const issue = rows[0]
+  const changedFields = [...new Set(changed.map((k) =>
+    Object.keys(ISSUE_PERSON_FIELD_MAP).find((name) => ISSUE_PERSON_FIELD_MAP[name] === k) || k))]
 
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    for (const k of changed) {
-      await client.query(
-        'INSERT INTO issue_logs(issue_id, issue_seq, changed_by, field_key, field_label, before_value, after_value) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-        [issue.id, seq, user.username, k, FIELD_LABELS[k] ?? k, norm(old[k]), norm(body[k])])
+    for (const k of changedFields) {
+      const codeKey = Object.keys(ISSUE_PERSON_FIELD_MAP).find((name) => ISSUE_PERSON_FIELD_MAP[name] === k)
+      await insertIssueLog(client, issue, seq, user.username, k,
+        normValue(old[k]), normValue(normalizeDateField(k, payload[k])),
+        codeKey ? old[k] : null, codeKey ? issue[k] : null)
     }
     await client.query('COMMIT')
   } catch (e) {
@@ -290,8 +376,14 @@ export async function updateIssue(seq, body, user, scope) {
   } finally {
     client.release()
   }
+  await safeNotify(async () => {
+    await notifyIssueAssignmentChanges({
+      oldIssue: old, issue, fields: ['owner', 'developer'], labels: FIELD_LABELS, actor: user.username,
+    })
+    await notifyIssueResolved({ oldIssue: old, issue, actor: user.username })
+  })
   invalidatePivotCache()
-  return { issue, changed }
+  return { issue: serializeIssue(issue), changed: changedFields }
 }
 
 // ---------- 删除 ----------
@@ -329,32 +421,35 @@ export async function batchUpdate(seqs, patch, user, scope) {
   return results
 }
 
-// ---------- 行内分配（+ 自动生成通知） ----------
-export async function assign(seq, field, value, user, scope) {
+// ---------- 行内分配（+ 自动生成工作台提醒） ----------
+export async function assign(seq, field, value, user, scope, codeValue = null) {
+  if (!['owner', 'developer'].includes(field)) {
+    throw new HttpError(400, ERR.VALIDATION, '仅负责人和开发人员支持分配提醒', [{ field }])
+  }
   const issue = await getIssueBySeq(seq, scope)
-  if (norm(issue[field]) === norm(value)) return { issue, notice: null }
-  await assertIssueArchivesEnabled({ [field]: value }, issue)
+  const codeKey = ISSUE_PERSON_FIELD_MAP[field]
+  const ref = await resolvePersonRef({ code: codeValue, name: value }, { project: issue.project },
+    { field: codeKey, label: FIELD_LABELS[field] })
+  const afterName = ref.name || null
+  const afterCode = ref.code || null
+  if (normValue(issue[field]) === normValue(afterName)
+    && normValue(issue[codeKey]) === normValue(afterCode)) return { issue, notice: null }
+  await assertIssueArchivesEnabled({ [field]: afterName, [codeKey]: afterCode }, issue)
   const { rows } = await pool.query(
-    `UPDATE issues SET ${field} = $2, updated_at = now(), version = version + 1 WHERE id = $1 RETURNING *`, [issue.id, value])
-  await pool.query(
-    'INSERT INTO issue_logs(issue_id, issue_seq, changed_by, field_key, field_label, before_value, after_value) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-    [issue.id, seq, user.username, field, FIELD_LABELS[field], norm(issue[field]), value])
-  // 通知：类型取启用的 notice_types 首项，项目与接收人取自当前问题
-  const nt = await pool.query('SELECT name FROM notice_types WHERE enabled=true ORDER BY id LIMIT 1')
-  const nRow = await pool.query(
-    `INSERT INTO notices(id, type, title, content, date, pinned, created_by, projects, recipients, "groups")
-     VALUES ($1,$2,$3,$4,CURRENT_DATE,false,$5,ARRAY[$6]::text[],ARRAY[$7]::text[],'{}'::text[]) RETURNING id`,
-    [`a${Date.now()}`, nt.rows[0]?.name ?? '通知',
-     `问题 #${seq} 分配了${FIELD_LABELS[field]}给你`,
-     `「${String(issue.desc).slice(0, 30)}」已分配：${value}（由 ${user.username} 操作）`,
-     user.username, issue.project, value])
-  return { issue: rows[0], notice: nRow.rows[0] }
+    `UPDATE issues SET ${field} = $2, ${codeKey} = $3, updated_at = now(), version = version + 1
+      WHERE id = $1 RETURNING *`, [issue.id, afterName, afterCode])
+  await insertIssueLog(pool, issue, seq, user.username, field,
+    normValue(issue[field]), normValue(afterName), issue[codeKey], afterCode)
+  const notices = await safeNotify(() => notifyIssueAssignmentChanges({
+    oldIssue: issue, issue: rows[0], fields: [field], labels: FIELD_LABELS, actor: user.username,
+  }))
+  return { issue: serializeIssue(rows[0]), notice: notices?.[0] ?? null }
 }
 
 // ---------- 单问题日志 ----------
 export const logsOfIssue = (seq) =>
   pool.query(
-    'SELECT id, changed_at, changed_by, field_key, field_label, before_value, after_value FROM issue_logs WHERE issue_seq=$1 ORDER BY changed_at DESC',
+    'SELECT id, changed_at, changed_by, field_key, field_label, before_value, after_value, before_code, after_code FROM issue_logs WHERE issue_seq=$1 ORDER BY changed_at DESC',
     [seq]).then((r) => r.rows)
 
 // ---------- 全局日志查询（筛选+分页） ----------
@@ -379,7 +474,7 @@ export async function queryLogs(query, scope) {
   const [{ rows: [c] }, { rows }] = await Promise.all([
     pool.query(`SELECT count(*)::int AS total ${base}`, params),
     pool.query(`SELECT l.changed_at, l.issue_seq, i."desc" AS issue_desc, l.changed_by,
-                l.field_key, l.field_label, l.before_value, l.after_value ${base}
+                l.field_key, l.field_label, l.before_value, l.after_value, l.before_code, l.after_code ${base}
                 ORDER BY l.changed_at DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`, params),
   ])
   return { list: rows, total: c.total, page, pageSize }

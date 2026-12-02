@@ -1,19 +1,15 @@
 // 工作日历：按年维护节假日/调休补班，并为项目计划提供工作日、人天、工时计算。
 import { pool } from '../db/pool.js'
 import { HttpError, ERR } from '../utils/resp.js'
+import { toDateStr } from '../utils/date.js'
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const DEFAULT_HOURS = 8
 const DAY_MS = 86400000
 
 const normDate = (v) => {
-  if (!v) return null
-  if (v instanceof Date) {
-    const pad = (n) => String(n).padStart(2, '0')
-    return `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`
-  }
-  const s = String(v).slice(0, 10)
-  return DATE.test(s) ? s : null
+  const s = toDateStr(v, null)
+  return s && DATE.test(s) ? s : null
 }
 const toUTC = (s) => {
   const [y, m, d] = s.split('-').map(Number)

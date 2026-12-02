@@ -7,47 +7,56 @@ import { pool } from '../db/pool.js'
 import { findUserById, profileOf } from '../services/auth.js'
 import { getIdleTimeoutMinutes, getSessionLoginProject } from '../services/sessions.js'
 
+const SIGN_OPTIONS = {
+  algorithm: 'HS256', issuer: config.jwt.issuer, audience: config.jwt.audience,
+}
+const VERIFY_OPTIONS = {
+  algorithms: ['HS256'], issuer: config.jwt.issuer, audience: config.jwt.audience,
+}
+
 export function signAccess(payload, jti = crypto.randomUUID()) {
   return jwt.sign({ ...payload, typ: 'access' }, config.jwt.secret,
-    { expiresIn: config.jwt.accessTtl, jwtid: jti })
+    { ...SIGN_OPTIONS, expiresIn: config.jwt.accessTtl, jwtid: jti })
 }
 
 export function signRefresh(payload, jti = crypto.randomUUID()) {
   return jwt.sign({ ...payload, typ: 'refresh' }, config.jwt.secret,
-    { expiresIn: config.jwt.refreshTtl, jwtid: jti })
+    { ...SIGN_OPTIONS, expiresIn: config.jwt.refreshTtl, jwtid: jti })
 }
 
-export function verifyToken(token) {
-  const payload = jwt.verify(token, config.jwt.secret) // 失败抛 TokenExpired/JsonWebTokenError
+// 验签固定 HS256 + iss/aud，防止算法混淆；expectedTyp 用于区分 access / refresh。
+export function verifyToken(token, expectedTyp) {
+  const payload = jwt.verify(token, config.jwt.secret, VERIFY_OPTIONS)
+  if (expectedTyp && payload.typ !== expectedTyp) throw new Error('bad token type')
   return payload
 }
 
-// 校验 Access Token，注入 req.auth = { uid, username, sid, jti }
-// 带 sid 的令牌会同步校验在线会话并刷新最后活跃时间，被踢下线后立即失效。
+// 校验 Access Token，注入 req.auth = { uid, username, sid, jti }。
+// access token 必须携带有效 sid，并同步校验在线会话与空闲超时，被踢下线后立即失效。
 export async function authRequired(req, res, next) {
   const header = req.headers.authorization || ''
   const token = header.startsWith('Bearer ') ? header.slice(7) : null
   if (!token) return fail(res, 401, ERR.UNAUTHORIZED, '未登录')
   try {
-    const payload = verifyToken(token)
-    if (payload.typ !== 'access') return fail(res, 401, ERR.UNAUTHORIZED, '令牌类型错误')
-    const sid = payload.sid ? Number(payload.sid) : null
-    if (sid) {
-      const idleMinutes = await getIdleTimeoutMinutes()
-      const idle = await pool.query(
-        `UPDATE user_sessions SET ended_at=now(), end_reason='idle'
-         WHERE id=$1 AND access_jti=$2 AND ended_at IS NULL AND expires_at > now()
-           AND last_seen_at < now() - make_interval(mins => $3::int)
-         RETURNING id`, [sid, payload.jti, idleMinutes],
-      )
-      if (idle.rowCount) return fail(res, 401, ERR.UNAUTHORIZED, '长时间未操作，已自动下线')
-      const { rowCount } = await pool.query(
-        `UPDATE user_sessions SET last_seen_at=now()
-         WHERE id=$1 AND access_jti=$2 AND ended_at IS NULL AND expires_at > now()`,
-        [sid, payload.jti],
-      )
-      if (!rowCount) return fail(res, 401, ERR.UNAUTHORIZED, '登录已失效，请重新登录')
+    const payload = verifyToken(token, 'access')
+    const sid = Number(payload.sid)
+    if (!Number.isInteger(sid) || sid <= 0) {
+      return fail(res, 401, ERR.UNAUTHORIZED, '令牌缺少会话标识')
     }
+    const idleMinutes = await getIdleTimeoutMinutes()
+    const idle = await pool.query(
+      `UPDATE user_sessions SET ended_at=now(), end_reason='idle'
+       WHERE id=$1 AND access_jti=$2 AND ended_at IS NULL AND expires_at > now()
+         AND last_seen_at < now() - make_interval(mins => $3::int)
+       RETURNING id`, [sid, payload.jti, idleMinutes],
+    )
+    if (idle.rowCount) return fail(res, 401, ERR.UNAUTHORIZED, '长时间未操作，已自动下线')
+    const { rowCount } = await pool.query(
+      `UPDATE user_sessions SET last_seen_at=now()
+       WHERE id=$1 AND access_jti=$2 AND ended_at IS NULL AND expires_at > now()`,
+      [sid, payload.jti],
+    )
+    if (!rowCount) return fail(res, 401, ERR.UNAUTHORIZED, '登录已失效，请重新登录')
     req.auth = { uid: Number(payload.sub), username: payload.username, sid, jti: payload.jti }
     next()
   } catch {

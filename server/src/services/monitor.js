@@ -15,6 +15,12 @@ function monitorTargets(scope, project) {
   return hit.length ? hit : ['__NONE__']
 }
 
+function parseCompanyFilter(company) {
+  const raw = Array.isArray(company) ? company : String(company ?? '').split(',')
+  const names = raw.map((name) => String(name ?? '').trim()).filter(Boolean)
+  return names.length ? [...new Set(names)] : null
+}
+
 const round = (value, digits = 1) => {
   const factor = 10 ** digits
   return Math.round(Number(value || 0) * factor) / factor
@@ -22,17 +28,8 @@ const round = (value, digits = 1) => {
 const toMb = (bytes) => round(Number(bytes || 0) / 1024 / 1024, 1)
 const toSeconds = (ms) => round(Number(ms || 0) / 1000, 0)
 
-export async function getMonitorStatus(scope, project) {
-  const targets = monitorTargets(scope, project)
-  const [dbResult, userResult, onlineResult] = await Promise.all([
-    pool.query(`
-      SELECT current_database() AS name,
-             current_setting('server_version') AS version,
-             pg_size_pretty(pg_database_size(current_database())) AS size_pretty,
-             pg_database_size(current_database())::bigint AS size_bytes,
-             COALESCE((SELECT numbackends FROM pg_stat_database WHERE datname = current_database()), 0)::int AS connections,
-             current_setting('max_connections')::int AS max_connections
-    `),
+async function fetchUserMonitor(targets, companies) {
+  const [userResult, onlineResult] = await Promise.all([
     pool.query(`
       SELECT count(*)::int AS total,
              count(*) FILTER (WHERE u.status = '启用')::int AS enabled,
@@ -41,8 +38,35 @@ export async function getMonitorStatus(scope, project) {
              count(*) FILTER (WHERE u.created_at >= now() - interval '30 days')::int AS recent_30d
       FROM users u
       WHERE ($1::text[] IS NULL OR u.projects ? 'ALL' OR u.projects ?| $1::text[])
-    `, [targets]),
-    getOnlineSessions(targets),
+        AND ($2::text[] IS NULL OR btrim(u.company_name) = ANY($2::text[]))
+    `, [targets, companies]),
+    getOnlineSessions(targets, companies),
+  ])
+  return { ...userResult.rows[0], online: onlineResult }
+}
+
+// 用户监控专用数据：只返回用户统计与在线会话，不含数据库/服务器信息。
+export async function getUserMonitorStatus(scope, project, company) {
+  return {
+    generated_at: new Date().toISOString(),
+    users: await fetchUserMonitor(monitorTargets(scope, project), parseCompanyFilter(company)),
+  }
+}
+
+export async function getMonitorStatus(scope, project, company) {
+  const targets = monitorTargets(scope, project)
+  const companies = parseCompanyFilter(company)
+  const generatedAt = new Date().toISOString()
+  const [dbResult, users] = await Promise.all([
+    pool.query(`
+      SELECT current_database() AS name,
+             current_setting('server_version') AS version,
+             pg_size_pretty(pg_database_size(current_database())) AS size_pretty,
+             pg_database_size(current_database())::bigint AS size_bytes,
+             COALESCE((SELECT numbackends FROM pg_stat_database WHERE datname = current_database()), 0)::int AS connections,
+             current_setting('max_connections')::int AS max_connections
+    `),
+    fetchUserMonitor(targets, companies),
   ])
 
   const mem = process.memoryUsage()
@@ -53,7 +77,7 @@ export async function getMonitorStatus(scope, project) {
   const load = os.loadavg()
 
   return {
-    generated_at: new Date().toISOString(),
+    generated_at: generatedAt,
     database: {
       ...dbResult.rows[0],
       size_bytes: Number(dbResult.rows[0].size_bytes),
@@ -85,9 +109,6 @@ export async function getMonitorStatus(scope, project) {
       process_heap_used_mb: toMb(mem.heapUsed),
       process_heap_total_mb: toMb(mem.heapTotal),
     },
-    users: {
-      ...userResult.rows[0],
-      online: onlineResult,
-    },
+    users,
   }
 }

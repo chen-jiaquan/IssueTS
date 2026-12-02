@@ -9,12 +9,17 @@ import http from '@/api/http'
 import { useAuthStore } from '@/store/auth'
 import { listPlans } from '@/api/projectPlans'
 import { listAggregatedTodos, listTodos, updateTodo } from '@/api/home'
+import { PRIORITY_LABELS } from '@/constants/issueMeta'
+import {
+  mergePersonnel, mergeProjects, personnelCodeOf,
+  personnelNameOf, personnelOptionsFor, personnelOptionsWith,
+} from '@/utils/personnelLinks'
 
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
 const TYPES = ['问题', '计划', '手工']
-const PRIO_LABEL = { C: '关键', H: '高', M: '中', L: '低' }
+const PRIO_LABEL = PRIORITY_LABELS
 const SOURCE_LABEL = { issue: '问题清单', plan: '项目计划', todo: '手工待办' }
 
 const rows = ref([])
@@ -25,11 +30,17 @@ const owner = ref('')
 const parseProjectCodes = (v) => [...new Set(String(v || '').split(',').map((s) => s.trim()).filter(Boolean))]
 const project = ref(parseProjectCodes(route.query.project))
 if (!project.value.length) project.value = [...auth.defaultProjects]
-const owners = ref([])
+const personnelMeta = ref([])
+const projectMeta = ref([])
+const ownerOptions = computed(() => personnelOptionsFor(undefined, personnelMeta.value, projectMeta.value))
 const projectOptions = ref([])
 const todoTypes = ref([...TYPES])
 const editDialog = ref(false)
-const editForm = reactive({ text: '', projects: [], owner: '', start_date: '', due: '', prio: 'M', type: '手工', done: false })
+const editForm = reactive({
+  text: '', projects: [], owner_code: '', owner: '', start_date: '', due: '', prio: 'M', type: '手工', done: false,
+})
+const editOwnerOptions = computed(() => personnelOptionsWith(
+  editForm.owner_code, editForm.projects?.[0], personnelMeta.value, projectMeta.value, editForm.owner))
 let editingRef = null
 
 function fmtDate(v) {
@@ -85,7 +96,10 @@ async function load() {
   loading.value = true
   try {
     const params = {}
-    if (owner.value) params.owner = owner.value
+    if (owner.value) {
+      params.owner = owner.value
+      params.owner_code = owner.value
+    }
     if (project.value.length) params.project = project.value.join(',')
     const [agg, manual, plans] = await Promise.all([
       listAggregatedTodos(params), listTodos(), listPlans({}).catch(() => []),
@@ -121,8 +135,11 @@ function openEdit(row) {
   const t = todos.value.find((x) => x.id === row.ref)
   if (!t) return ElMessage.warning('未找到该手工待办')
   editingRef = t.id
+  const code = t.owner_code || personnelCodeOf(t.owner, t.projects?.[0], personnelMeta.value, projectMeta.value)
   Object.assign(editForm, {
-    text: t.text, projects: t.projects || [], owner: t.owner || '',
+    text: t.text, projects: t.projects || [],
+    owner_code: code || '',
+    owner: t.owner || (code ? personnelNameOf(code, personnelMeta.value, '') : ''),
     start_date: fmtDate(t.start_date), due: fmtDate(t.due),
     prio: t.prio || 'M', type: t.type || '手工', done: !!t.done,
   })
@@ -130,8 +147,11 @@ function openEdit(row) {
 }
 async function saveEdit() {
   if (!editForm.text.trim()) return ElMessage.warning('内容必填')
+  const code = String(editForm.owner_code || '')
   await updateTodo(editingRef, {
     ...editForm,
+    owner_code: code,
+    owner: code ? personnelNameOf(code, personnelMeta.value, editForm.owner) : editForm.owner,
     start_date: editForm.start_date || null,
     due: editForm.due || null,
   })
@@ -142,9 +162,15 @@ async function saveEdit() {
 onMounted(async () => {
   await load()
   try {
-    const cfg = await http.get('/config/fields', { params: { scope: 1 } })
-    owners.value = [...new Set((cfg.personnel || []).map((p) => p.name).filter(Boolean))]
-    projectOptions.value = (cfg.projects || []).map((p) => ({ value: p.code, label: p.name || p.code }))
+    const [cfg, personnelArchive, projectArchive] = await Promise.all([
+      http.get('/config/fields', { params: { scope: 1 } }),
+      http.get('/archives/personnel').catch(() => []),
+      http.get('/archives/projects').catch(() => []),
+    ])
+    // 档案明细补充 company_name，供旧数据按姓名+项目公司解析编码
+    personnelMeta.value = mergePersonnel(cfg.personnel, (personnelArchive || []).filter((p) => p.enabled !== false))
+    projectMeta.value = mergeProjects(cfg.projects, projectArchive)
+    projectOptions.value = projectMeta.value.map((p) => ({ value: p.code, label: p.name || p.code }))
     const dictTypes = (cfg.dicts?.todo_type || []).filter((t) => t.enabled !== false).map((t) => t.value)
     if (dictTypes.length) todoTypes.value = dictTypes
   } catch { /* 筛选选项加载失败不影响清单 */ }
@@ -160,7 +186,7 @@ onMounted(async () => {
         <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
       </el-select>
       <el-select v-if="auth.has('PROJECT_ALL')" v-model="owner" clearable filterable placeholder="按负责人筛选" style="width: 150px" @change="load">
-        <el-option v-for="o in owners" :key="o" :value="o" :label="o" />
+        <el-option v-for="o in ownerOptions" :key="o.value" :value="o.value" :label="o.label" />
       </el-select>
       <el-button size="small" @click="load">刷新</el-button>
       <span class="hint">截止日期不晚于未来一周（含逾期），且未完成</span>
@@ -213,7 +239,11 @@ onMounted(async () => {
         <el-form-item label="项目">
           <MultiCheckboxSelect v-model="editForm.projects" :options="projectOptions" placeholder="可多选，留空则全员可见" filterable />
         </el-form-item>
-        <el-form-item label="负责人"><el-input v-model="editForm.owner" /></el-form-item>
+        <el-form-item label="负责人">
+          <el-select v-model="editForm.owner_code" filterable clearable style="width:100%" placeholder="请选择人员">
+            <el-option v-for="o in editOwnerOptions" :key="o.value" :value="o.value" :label="o.label" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="开始日期"><el-date-picker v-model="editForm.start_date" type="date" value-format="YYYY-MM-DD" style="width:100%" /></el-form-item>
         <el-form-item label="待办类型">
           <el-select v-model="editForm.type" style="width:100%">

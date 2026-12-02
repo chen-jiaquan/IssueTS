@@ -43,18 +43,18 @@ const canMatrix = auth.has(SECURITY_TAB_PERM.matrix)
 const canButtonData = auth.has(SECURITY_TAB_PERM.buttonData)
 const canAlerts = auth.has(['DASH_ALERT', SECURITY_TAB_PERM.alerts])
 const canSettings = auth.has(SECURITY_TAB_PERM.settings)
-// 监控类页签按独立权限位控制，默认仅管理员授权。
+// 用户监控按权限位开放，非管理员也可查看在线用户并强制下线；系统状态监控仍限系统管理员。
 const canUserMonitor = auth.has(SECURITY_TAB_PERM.userMonitor)
-const canSystemMonitor = auth.has(SECURITY_TAB_PERM.systemMonitor)
+const canSystemMonitor = computed(() => auth.has(SECURITY_TAB_PERM.systemMonitor) && currentIsSystemAdmin.value)
 const canBackup = computed(() => auth.has(SECURITY_TAB_PERM.backup) && currentIsSystemAdmin.value)
 const canLicense = computed(() => auth.has(SECURITY_TAB_PERM.license) && currentIsSystemAdmin.value)
-const canMonitor = canUserMonitor || canSystemMonitor
-const canSecurity = canUsers || canMatrix || canButtonData || canSettings || canMonitor || canBackup.value || canLicense.value
+const canMonitor = computed(() => canUserMonitor || canSystemMonitor.value)
+const canSecurity = canUsers || canMatrix || canButtonData || canSettings || canMonitor.value || canBackup.value || canLicense.value
 const canArchive = canRoles || canPerms || canButtonData
 const canAlert = canAlerts
 const tab = ref(canUsers ? 'users' : canRoles ? 'roles' : canPerms ? 'permissions'
   : canMatrix ? 'matrix' : canButtonData ? 'button-data' : canAlerts ? 'alerts'
-    : canSettings ? 'settings' : canMonitor ? 'monitor' : canBackup.value ? 'backup'
+    : canUserMonitor ? 'user-monitor' : canSettings ? 'settings' : canMonitor.value ? 'monitor' : canBackup.value ? 'backup'
       : canLicense.value ? 'license' : 'users')
 
 // ---------- 基础数据 ----------
@@ -71,7 +71,7 @@ const alertFormRef = ref()
 const alertSaving = ref(false)
 const alertForm = reactive({ key: '', label: '', enabled: true, days: null, projects: [] })
 const projects = ref([])
-const personnelNames = ref([])
+const personnelOptions = ref([]) // { value: personnel_code, label: 姓名 }
 const matrix = reactive({}) // role_code -> Set(perm_code)
 const savingRole = ref('')
 const loading = ref(false)
@@ -80,6 +80,7 @@ const monitor = ref(null)
 const monitorLoading = ref(false)
 const monitorAutoRefresh = ref(true)
 const monitorUpdatedAt = ref('')
+const monitorCompanyFilter = ref([])
 const portConfig = ref({
   server: { appPort: 3000, listenAddress: '0.0.0.0', env: 'development' },
   database: { host: 'localhost', port: 5432, name: 'issue_tracker', user: 'issue', poolMax: 20, passwordConfigured: false },
@@ -112,7 +113,8 @@ const pathPickerTitle = computed(() => (pathPickerMode.value === 'file' ? '选�
 
 const usersProjectFilter = ref([])
 const rolesProjectFilter = ref([])
-const matrixTargetProject = ref('ALL')
+const matrixTargetProject = ref('') // 必须先选项目，再选角色授权
+const matrixTargetRoles = ref([])
 const settingsProjectFilter = ref([])
 
 const visibleProjects = () => projects.value.filter((p) => p.enabled !== false && (!auth.scope || auth.scope.includes(p.code)))
@@ -122,6 +124,12 @@ const projectSelectOptions = computed(() => [
   ...projectOptions.value,
 ])
 const backupProjectOptions = computed(() => projectOptions.value)
+const monitorCompanyOptions = computed(() => {
+  const names = visibleProjects()
+    .map((p) => String(p.company_name ?? '').trim())
+    .filter(Boolean)
+  return [...new Set(names)].sort().map((name) => ({ value: name, label: name }))
+})
 const projectLabel = (code) => (code === 'ALL'
   ? '全部项目'
   : (projects.value.find((p) => p.code === code)?.name ?? code))
@@ -141,9 +149,17 @@ const filterByProject = (rows, selected) => {
 }
 const filteredUsers = computed(() => filterByProject(users.value, usersProjectFilter.value))
 const filteredRoles = computed(() => filterByProject(roles.value, rolesProjectFilter.value))
-// 角色权限矩阵按所选项目过滤角色列（与后端按项目过滤保持一致的本地视图）。
-const filteredMatrixRoles = computed(() => filterByProject(
-  roles.value, matrixTargetProject.value === 'ALL' ? [] : matrixTargetProject.value))
+// 角色权限矩阵：先按所选项目收敛可选角色；非管理员不展示管理员角色及其权限。
+const matrixProjectRoles = computed(() => {
+  const rows = filterByProject(
+    roles.value, matrixTargetProject.value === 'ALL' ? [] : matrixTargetProject.value)
+  return currentIsSystemAdmin.value ? rows : rows.filter((r) => !isSystemAdminRole(r.code, r.name))
+})
+// 未选择角色时只展示已有权限，不允许修改。
+const matrixRoleSelected = computed(() => matrixTargetRoles.value.length > 0)
+const filteredMatrixRoles = computed(() => matrixRoleSelected.value
+  ? matrixProjectRoles.value.filter((r) => matrixTargetRoles.value.includes(r.code))
+  : matrixProjectRoles.value)
 // 系统设置：不选项目表示全局默认（管理员可选 ALL 覆盖全部项目），非管理员只能维护具体项目。
 const settingsTargetProjects = computed(() => [...settingsProjectFilter.value])
 const settingsScopeLabel = computed(() => {
@@ -168,7 +184,8 @@ async function loadBase() {
     http.get('/archives/personnel'),
   ])
   projects.value = prj.filter((x) => x.enabled !== false)
-  personnelNames.value = pers.filter((x) => x.enabled !== false).map((x) => x.name)
+  personnelOptions.value = pers.filter((x) => x.enabled !== false && x.code && x.name)
+    .map((x) => ({ value: x.code, label: x.name }))
   // 角色列表与权限字典独立加载：任一接口失败不影响另一份数据（矩阵页需要两者）。
   if (canRoles || canMatrix) {
     try { roles.value = await listRoles() } catch { /* 单页签加载失败不阻断其他数据 */ }
@@ -366,16 +383,24 @@ async function loadAllUsers() {
 }
 
 async function loadMatrix() {
-  if (!canMatrix) return
+  if (!canMatrix || !matrixTargetProject.value) return
   const rows = await getRolePerms(matrixTargetProject.value)
   for (const r of roles.value) matrix[r.code] = new Set()
   for (const row of rows) (matrix[row.role_code] ??= new Set()).add(row.perm_code)
 }
 
+function onMatrixProjectChange() {
+  matrixTargetRoles.value = []
+  loadMatrix()
+}
+
 // ---------- 用户表单 ----------
 const userDialog = ref(false)
 const editingUser = ref(null)
-const userForm = reactive({ username: '', password: '', person: '', role_code: '', status: '启用', projects: [], preset: false })
+const userForm = reactive({
+  username: '', password: '', personnel_code: '', person: '', company_name: '',
+  role_code: '', status: '启用', projects: [], preset: false,
+})
 const isPersonnelUser = computed(() => !!editingUser.value?.personnel_code)
 const isProtectedUser = (row) => !!row && (row.username === 'admin' || !!row.preset)
 // 管理员角色（R01）仅系统预置 admin 账号可用：新增或编辑其他用户时不提供该选项。
@@ -391,14 +416,43 @@ const userProjectPlaceholder = computed(() =>
 function openUser(row = null) {
   editingUser.value = row
   Object.assign(userForm, row
-    ? { username: row.username, password: '', person: row.person || '', role_code: row.role_code, status: row.status, projects: [...(row.projects || [])], preset: !!row.preset }
-    : { username: '', password: '', person: '', role_code: selectableRoles.value[0]?.code ?? '', status: '启用', projects: [], preset: false })
+    ? {
+      username: row.username, password: '', personnel_code: row.personnel_code || '',
+      person: row.person || '', company_name: row.company_name || '', role_code: row.role_code,
+      status: row.status, projects: [...(row.projects || [])], preset: !!row.preset,
+    }
+    : {
+      username: '', password: '', personnel_code: '', person: '', company_name: '',
+      role_code: selectableRoles.value[0]?.code ?? '', status: '启用', projects: [], preset: false,
+    })
   userDialog.value = true
 }
+function onUserPersonnelChange(code) {
+  userForm.personnel_code = String(code || '')
+  userForm.person = personnelOptions.value.find((o) => o.value === userForm.personnel_code)?.label || ''
+}
+
+const companiesOfUserProjects = () => [...new Set(userForm.projects
+  .map((code) => projects.value.find((p) => p.code === code)?.company_name)
+  .filter(Boolean))]
+// 所属项目变化时带出公司；人员下推账号的公司以人员档案为准，不被项目覆盖。
+watch(() => userForm.projects, (codes) => {
+  if (isPersonnelUser.value) return
+  const companies = [...new Set(codes
+    .map((code) => projects.value.find((p) => p.code === code)?.company_name)
+    .filter(Boolean))]
+  userForm.company_name = companies.join('、')
+}, { deep: true })
 
 async function saveUser() {
   if (!userForm.username.trim()) return ElMessage.warning('用户名必填')
   if (!userForm.role_code) return ElMessage.warning('角色必填')
+  const company = String(userForm.company_name || '').trim()
+  if (userProjectRequired.value && !company) return ElMessage.warning('所属公司必填')
+  const expectedCompany = companiesOfUserProjects().join('、')
+  if (!isPersonnelUser.value && expectedCompany && company !== expectedCompany) {
+    return ElMessage.warning(`所属公司应与所选项目一致：${expectedCompany}`)
+  }
   if (!canAssignAdminRole.value) {
     const chosen = roles.value.find((r) => r.code === userForm.role_code)
     if (chosen && isSystemAdminRole(chosen.code, chosen.name)) return ElMessage.warning('管理员角色仅系统预置 admin 账号可用')
@@ -407,10 +461,11 @@ async function saveUser() {
   const name = String(userForm.person || '').trim()
   const duplicate = allUsers.value.find((u) =>
     Number(u.id) !== Number(editingUser.value?.id)
-    && String(u.person ?? '').trim().toLowerCase() === name.toLowerCase())
-  if (name && duplicate) return ElMessage.warning(`姓名「${name}」已存在，不允许重复`)
+    && String(u.person ?? '').trim().toLowerCase() === name.toLowerCase()
+    && String(u.company_name ?? '').trim() === company)
+  if (name && duplicate) return ElMessage.warning(`姓名「${name}」在公司「${company}」下已存在，不允许重复`)
   if (userProjectRequired.value && !userForm.projects.length) return ElMessage.warning('所属项目必填')
-  const payload = { ...userForm }
+  const payload = { ...userForm, personnel_code: userForm.personnel_code || null }
   try {
     if (!editingUser.value) {
       await createUser(payload)
@@ -436,12 +491,17 @@ async function toggleStatus(row) {
 }
 
 async function resetPassword(row) {
-  const { value } = await ElMessageBox.prompt(`为 ${row.username} 设置新密码（≥6 位）`, '重置密码', {
-    inputType: 'password',
-    inputValidator: (v) => (v && v.length >= 6) || '密码至少 6 位',
-  })
-  await updateUser(row.id, { ...row, password: value })
-  ElMessage.success('密码已重置')
+  try {
+    const { value } = await ElMessageBox.prompt(`为 ${row.username} 设置新密码（≥6 位）`, '重置密码', {
+      inputType: 'password',
+      inputValidator: (v) => (v && v.length >= 6) || '密码至少 6 位',
+    })
+    await updateUser(row.id, { ...row, password: value })
+    ElMessage.success('密码已重置')
+    await loadUsers()
+  } catch (err) {
+    if (err !== 'cancel' && err !== 'close') ElMessage.error(err.message || '密码重置失败')
+  }
 }
 
 async function removeUser(row) {
@@ -455,9 +515,14 @@ async function removeUser(row) {
 // ---------- 权限矩阵 ----------
 // 权限位与角色权限界面只展示菜单/页签级权限；功能级权限仍由后端鉴权，不在此配置。
 const menuPerms = computed(() => perms.value.filter((p) => p.is_menu))
+// “禁止分配”的权限行仅在矩阵包含管理员角色时展示，其他角色不展示这些行。
+const matrixPerms = computed(() => {
+  const showNoAssign = filteredMatrixRoles.value.some((r) => isSystemAdminRole(r.code, r.name))
+  return showNoAssign ? menuPerms.value : menuPerms.value.filter((p) => !p.no_assign)
+})
 const permGroups = computed(() => {
   const map = new Map()
-  for (const p of menuPerms.value) {
+  for (const p of matrixPerms.value) {
     const m = p.module || '其他'
     if (!map.has(m)) map.set(m, [])
     map.get(m).push(p)
@@ -469,7 +534,7 @@ const permGroups = computed(() => {
 const canEditRolePerms = (roleCode) => !isSystemAdminRole(roleCode) || currentIsSystemAdmin.value
 
 function togglePerm(roleCode, permCode, checked) {
-  if (!canEditRolePerms(roleCode)) return
+  if (!matrixRoleSelected.value || !canEditRolePerms(roleCode)) return
   if (!matrix[roleCode]) matrix[roleCode] = new Set()
   if (checked) matrix[roleCode].add(permCode)
   else matrix[roleCode].delete(permCode)
@@ -479,11 +544,12 @@ const assignablePerms = computed(() => menuPerms.value.filter((p) => !p.no_assig
 const roleHasAll = (roleCode) => assignablePerms.value.length > 0
   && assignablePerms.value.every((p) => matrix[roleCode]?.has(p.code))
 const setRoleAll = (roleCode) => {
-  if (!canEditRolePerms(roleCode)) return
+  if (!matrixRoleSelected.value || !canEditRolePerms(roleCode)) return
   matrix[roleCode] = new Set(roleHasAll(roleCode) ? [] : assignablePerms.value.map((p) => p.code))
 }
 
 async function saveRole(roleCode) {
+  if (!matrixRoleSelected.value) return ElMessage.warning('请先选择角色后再修改权限')
   if (!canEditRolePerms(roleCode)) return ElMessage.warning('管理员角色的权限仅系统管理员角色可修改')
   savingRole.value = roleCode
   try {
@@ -627,6 +693,8 @@ const exportLimit = ref(0)
 const planExportLimit = ref(0)
 const reportExportLimit = ref(0)
 const defaultPassword = ref('')
+const defaultPasswordMeta = ref(null)
+const defaultPasswordDisabled = computed(() => !currentIsSystemAdmin.value)
 const settingsSaving = ref(false)
 const passwordSaving = ref(false)
 const todoDueDays = ref(7)
@@ -713,14 +781,16 @@ async function loadSettings() {
   const [limit, planLimit, reportLimit, password, days, statuses, rules,
     projectFields, personnelFields, issueFields, cfg] = await Promise.all([
     getIssueExportLimit(projects), getPlanExportLimit(projects), getReportExportLimit(projects),
-    getDefaultUserPassword(projects), getTodoDueDays(projects), getTodoStatuses(projects),
+    currentIsSystemAdmin.value ? getDefaultUserPassword(projects) : Promise.resolve(null),
+    getTodoDueDays(projects), getTodoStatuses(projects),
     getCodeRules(projects), getCodeRuleFields('project'), getCodeRuleFields('personnel'),
     getCodeRuleFields('issue'), http.get('/config/fields'),
   ])
   exportLimit.value = limit
   planExportLimit.value = planLimit
   reportExportLimit.value = reportLimit
-  defaultPassword.value = password
+  defaultPassword.value = ''
+  defaultPasswordMeta.value = password
   todoDueDays.value = days
   todoStatuses.value = statuses
   Object.assign(codeRules, rules)
@@ -780,6 +850,7 @@ async function saveDefaultPassword() {
   try {
     await putDefaultUserPassword(value, settingsTargetProjects.value)
     ElMessage.success(`${settingsScopeLabel.value}：默认用户密码已保存`)
+    defaultPassword.value = ''
     await loadSettings()
   } catch (e) {
     ElMessage.error(e.message)
@@ -842,10 +913,10 @@ async function saveTodoStatuses() {
 
 // ---------- 系统状态监控 ----------
 async function loadMonitor() {
-  if (!canMonitor || monitorLoading.value) return
+  if (!canMonitor.value || monitorLoading.value) return
   monitorLoading.value = true
   try {
-    monitor.value = await getMonitorStatus(settingsTargetProjects.value)
+    monitor.value = await getMonitorStatus(settingsTargetProjects.value, monitorCompanyFilter.value)
     monitorUpdatedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   } catch (e) {
     ElMessage.error(e.message || '系统状态加载失败')
@@ -873,7 +944,7 @@ const redisConnectionCombo = computed(() => {
 })
 
 async function loadPortSettings() {
-  if (!canSystemMonitor) return
+  if (!canSystemMonitor.value) return
   try {
     portConfig.value = await getPortConfig()
   } catch (e) {
@@ -909,7 +980,7 @@ async function savePortSettings() {
 }
 
 async function loadIdleSettings() {
-  if (!canSystemMonitor) return
+  if (!canSystemMonitor.value) return
   try {
     idleTimeout.value = await getIdleTimeout()
   } catch (e) {
@@ -925,6 +996,7 @@ async function saveIdleSettings() {
   idleSaving.value = true
   try {
     idleTimeout.value = await updateIdleTimeout(minutes)
+    auth.setIdleTimeoutMinutes(idleTimeout.value.minutes)
     ElMessage.success('自动下线时间已保存，立即生效')
     await loadMonitor()
   } catch (e) {
@@ -939,7 +1011,7 @@ function toggleMonitorAuto(enabled) {
     clearInterval(monitorTimer)
     monitorTimer = null
   }
-  if (enabled && canMonitor) monitorTimer = setInterval(loadMonitor, 30000)
+  if (enabled && canMonitor.value) monitorTimer = setInterval(loadMonitor, 30000)
 }
 
 const formatUptime = (seconds) => {
@@ -1108,7 +1180,7 @@ onMounted(async () => {
     const defaults = [...auth.defaultProjects]
     usersProjectFilter.value = [...defaults]
     rolesProjectFilter.value = [...defaults]
-    matrixTargetProject.value = auth.scope ? (defaults[0] || projectOptions.value[0]?.value || '') : 'ALL'
+    matrixTargetProject.value = '' // 角色权限需先主动选择项目，再选角色授权
     settingsProjectFilter.value = [...defaults]
     if (canButtonData) {
       buttonDataProjects.value = auth.scope ? [...defaults] : ['ALL']
@@ -1148,7 +1220,9 @@ onBeforeUnmount(() => {
         </div>
         <el-table :data="filteredUsers" size="small" border stripe max-height="calc(100vh - 230px)">
           <el-table-column prop="username" label="编码" width="130" />
+          <el-table-column prop="personnel_code" label="人员编码" width="130" />
           <el-table-column prop="person" label="姓名" width="110" />
+          <el-table-column prop="company_name" label="所属公司" width="160" />
           <el-table-column label="系统预置" width="100">
             <template #default="{ row }">{{ row.preset ? '是' : '否' }}</template>
           </el-table-column>
@@ -1243,15 +1317,22 @@ onBeforeUnmount(() => {
       <!-- ========== 角色权限矩阵 ========== -->
       <el-tab-pane v-if="canMatrix" label="角色权限" name="matrix">
         <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-          title="按项目隔离配置菜单权限：ALL 为全局默认，具体项目互不影响；勾选后需点列头「保存」" />
+          title="先选择项目，再选择角色进行授权：未选择角色时权限只读；ALL 为全局默认，具体项目互不影响；勾选后需点列头「保存」" />
         <div class="toolbar">
-          <el-select v-model="matrixTargetProject" placeholder="配置项目" style="width:260px"
-            @change="loadMatrix">
+          <span class="ops-label">项目</span>
+          <el-select v-model="matrixTargetProject" placeholder="请先选择项目" style="width:260px"
+            @change="onMatrixProjectChange">
             <el-option v-for="p in projectSelectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
-          <span class="tip">当前项目：{{ projectLabel(matrixTargetProject) }}，共 {{ filteredMatrixRoles.length }} 个角色</span>
+          <span class="ops-label">角色</span>
+          <el-select v-model="matrixTargetRoles" multiple collapse-tags collapse-tags-tooltip filterable clearable
+            :disabled="!matrixTargetProject" placeholder="请先选择项目" style="width:260px">
+            <el-option v-for="r in matrixProjectRoles" :key="r.code" :value="r.code" :label="`${r.code} ${r.name}`" />
+          </el-select>
+          <span class="tip">当前项目：{{ matrixTargetProject ? projectLabel(matrixTargetProject) : '未选择' }}，共 {{ filteredMatrixRoles.length }} 个角色{{ matrixRoleSelected ? '' : '（未选角色，权限只读）' }}</span>
         </div>
-        <div class="matrix-wrap">
+        <el-empty v-if="!matrixTargetProject" description="请先选择项目，再选择角色进行授权" />
+        <div class="matrix-wrap" v-else>
           <table class="matrix">
             <thead>
               <tr>
@@ -1261,10 +1342,12 @@ onBeforeUnmount(() => {
                     <div>{{ r.code }} {{ r.name }}</div>
                     <div class="role-sub">{{ rowsOfRole(r.code) }}/{{ assignablePerms.length }} 项</div>
                     <div class="role-ops">
-                      <el-button link size="small" :disabled="!canEditRolePerms(r.code)"
-                        :title="!canEditRolePerms(r.code) ? '管理员角色的权限仅系统管理员角色可修改' : ''"
+                      <el-button link size="small" :disabled="!matrixRoleSelected || !canEditRolePerms(r.code)"
+                        :title="!matrixRoleSelected ? '请先选择角色后再修改权限'
+                          : (!canEditRolePerms(r.code) ? '管理员角色的权限仅系统管理员角色可修改' : '')"
                         @click="setRoleAll(r.code)">{{ roleHasAll(r.code) ? '清空' : '全选' }}</el-button>
-                      <el-button link size="small" type="primary" :disabled="!canEditRolePerms(r.code)"
+                      <el-button link size="small" type="primary" :disabled="!matrixRoleSelected || !canEditRolePerms(r.code)"
+                        :title="!matrixRoleSelected ? '请先选择角色后再修改权限' : ''"
                         :loading="savingRole === r.code" @click="saveRole(r.code)">保存</el-button>
                     </div>
                   </div>
@@ -1285,9 +1368,10 @@ onBeforeUnmount(() => {
                   </td>
                   <td v-for="r in filteredMatrixRoles" :key="r.code" class="cell">
                     <el-checkbox :model-value="matrix[r.code]?.has(p.code)"
-                      :disabled="!!p.no_assign || !canEditRolePerms(r.code)"
+                      :disabled="!!p.no_assign || !matrixRoleSelected || !canEditRolePerms(r.code)"
                       :title="p.no_assign ? '该权限已设为禁止分配，不可在此授权'
-                        : (!canEditRolePerms(r.code) ? '管理员角色的权限仅系统管理员角色可修改' : '')"
+                        : (!matrixRoleSelected ? '请先选择角色后再修改权限'
+                          : (!canEditRolePerms(r.code) ? '管理员角色的权限仅系统管理员角色可修改' : ''))"
                       @change="(v) => togglePerm(r.code, p.code, v)" />
                   </td>
                 </tr>
@@ -1526,12 +1610,15 @@ onBeforeUnmount(() => {
               <el-form-item label="默认用户密码">
                 <div style="display:flex; align-items:center; gap:12px; width:100%">
                   <el-input v-model="defaultPassword" type="password" show-password style="width: 220px"
-                    :disabled="settingsFieldsDisabled" placeholder="至少 6 位" />
-                  <span class="tip">人员新增/修改后下推用户的初始密码</span>
+                    :disabled="defaultPasswordDisabled" placeholder="输入新密码以覆盖（不会回显当前值）" />
+                  <span class="tip">
+                    {{ defaultPasswordDisabled ? '仅系统管理员可查看或配置' :
+                      (defaultPasswordMeta?.configured ? `已配置（长度 ${defaultPasswordMeta.length}），留空即可保持不变` : '未配置，使用内置默认密码') }}
+                  </span>
                 </div>
               </el-form-item>
               <el-form-item>
-                <el-button type="primary" :disabled="settingsFieldsDisabled" :loading="passwordSaving"
+                <el-button type="primary" :disabled="defaultPasswordDisabled" :loading="passwordSaving"
                   @click="saveDefaultPassword">保存默认密码</el-button>
               </el-form-item>
               <el-divider content-position="left">编码规则</el-divider>
@@ -1606,69 +1693,78 @@ onBeforeUnmount(() => {
               </el-form-item>
             </el-form>
           </el-tab-pane>
-          <el-tab-pane v-if="canUserMonitor" label="用户监控" name="user-monitor">
-            <div class="toolbar">
-              <el-button :loading="monitorLoading" @click="loadMonitor">刷新</el-button>
-              <span class="tip">最后更新：{{ monitorUpdatedAt || '—' }}</span>
-            </div>
-            <div class="status-counts">
-              <div class="status-count">
-                <div class="label">用户总数</div>
-                <div class="value">{{ monitor?.users?.total ?? 0 }}</div>
-              </div>
-              <div class="status-count">
-                <div class="label">启用</div>
-                <div class="value success">{{ monitor?.users?.enabled ?? 0 }}</div>
-              </div>
-              <div class="status-count">
-                <div class="label">停用</div>
-                <div class="value warning">{{ monitor?.users?.disabled ?? 0 }}</div>
-              </div>
-              <div class="status-count">
-                <div class="label">系统预置</div>
-                <div class="value">{{ monitor?.users?.preset ?? 0 }}</div>
-              </div>
-              <div class="status-count">
-                <div class="label">近 30 天新增</div>
-                <div class="value primary">{{ monitor?.users?.recent_30d ?? 0 }}</div>
-              </div>
-              <div class="status-count">
-                <div class="label">当前在线</div>
-                <div class="value primary">{{ monitor?.users?.online?.total ?? 0 }}</div>
-              </div>
-            </div>
-
-            <div class="monitor-section-title">按项目在线分布</div>
-            <el-table :data="monitor?.users?.online?.by_project || []" size="small" border>
-              <el-table-column prop="project_code" label="项目编码" width="140" />
-              <el-table-column prop="project_name" label="项目名称" min-width="180" />
-              <el-table-column prop="count" label="在线用户数" width="120" />
-            </el-table>
-
-            <div class="monitor-section-title">在线用户明细（可强制下线）</div>
-            <el-table :data="monitor?.users?.online?.sessions || []" size="small" border max-height="320">
-              <el-table-column prop="username" label="登录账号" width="130" />
-              <el-table-column prop="person" label="姓名" width="110" />
-              <el-table-column prop="role" label="角色" width="120" />
-              <el-table-column prop="project_name" label="登录项目" min-width="160" />
-              <el-table-column label="登录时间" width="170">
-                <template #default="{ row }">{{ formatDateTime(row.login_at) }}</template>
-              </el-table-column>
-              <el-table-column label="在线时长" width="120">
-                <template #default="{ row }">{{ formatDuration(row.online_seconds) }}</template>
-              </el-table-column>
-              <el-table-column label="最后活跃" width="170">
-                <template #default="{ row }">{{ formatDateTime(row.last_seen_at) }}</template>
-              </el-table-column>
-              <el-table-column label="操作" width="100" fixed="right">
-                <template #default="{ row }">
-                  <el-button link type="danger" size="small" @click="kickSession(row)">强制下线</el-button>
-                </template>
-              </el-table-column>
-            </el-table>
-            <el-empty v-if="!monitor?.users?.online?.sessions?.length" description="当前没有在线用户" />
-          </el-tab-pane>
         </el-tabs>
+      </el-tab-pane>
+
+      <!-- ========== 用户监控 ========== -->
+      <el-tab-pane v-if="canUserMonitor" label="用户监控" name="user-monitor">
+        <div class="toolbar">
+          <el-button :loading="monitorLoading" @click="loadMonitor">刷新</el-button>
+          <el-select v-model="monitorCompanyFilter" multiple collapse-tags collapse-tags-tooltip clearable
+            placeholder="按公司过滤" style="width: 260px" @change="loadMonitor">
+            <el-option v-for="c in monitorCompanyOptions" :key="c.value" :value="c.value" :label="c.label" />
+          </el-select>
+          <span class="tip">最后更新：{{ monitorUpdatedAt || '—' }}</span>
+        </div>
+        <div class="status-counts">
+          <div class="status-count">
+            <div class="label">用户总数</div>
+            <div class="value">{{ monitor?.users?.total ?? 0 }}</div>
+          </div>
+          <div class="status-count">
+            <div class="label">启用</div>
+            <div class="value success">{{ monitor?.users?.enabled ?? 0 }}</div>
+          </div>
+          <div class="status-count">
+            <div class="label">停用</div>
+            <div class="value warning">{{ monitor?.users?.disabled ?? 0 }}</div>
+          </div>
+          <div class="status-count">
+            <div class="label">系统预置</div>
+            <div class="value">{{ monitor?.users?.preset ?? 0 }}</div>
+          </div>
+          <div class="status-count">
+            <div class="label">近 30 天新增</div>
+            <div class="value primary">{{ monitor?.users?.recent_30d ?? 0 }}</div>
+          </div>
+          <div class="status-count">
+            <div class="label">当前在线</div>
+            <div class="value primary">{{ monitor?.users?.online?.total ?? 0 }}</div>
+          </div>
+        </div>
+
+        <div class="monitor-section-title">按项目在线分布</div>
+        <el-table :data="monitor?.users?.online?.by_project || []" size="small" border>
+          <el-table-column prop="project_code" label="项目编码" width="140" />
+          <el-table-column prop="project_name" label="项目名称" min-width="180" />
+          <el-table-column label="公司" min-width="160">
+            <template #default="{ row }">{{ row.company_name || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="count" label="在线用户数" width="120" />
+        </el-table>
+
+        <div class="monitor-section-title">在线用户明细（可强制下线）</div>
+        <el-table :data="monitor?.users?.online?.sessions || []" size="small" border max-height="320">
+          <el-table-column prop="username" label="登录账号" width="130" />
+          <el-table-column prop="person" label="姓名" width="110" />
+          <el-table-column prop="role" label="角色" width="120" />
+          <el-table-column prop="project_name" label="登录项目" min-width="160" />
+          <el-table-column label="登录时间" width="170">
+            <template #default="{ row }">{{ formatDateTime(row.login_at) }}</template>
+          </el-table-column>
+          <el-table-column label="在线时长" width="120">
+            <template #default="{ row }">{{ formatDuration(row.online_seconds) }}</template>
+          </el-table-column>
+          <el-table-column label="最后活跃" width="170">
+            <template #default="{ row }">{{ formatDateTime(row.last_seen_at) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="100" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="danger" size="small" @click="kickSession(row)">强制下线</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-empty v-if="!monitor?.users?.online?.sessions?.length" description="当前没有在线用户" />
       </el-tab-pane>
 
       <!-- ========== 系统状态监控 ========== -->
@@ -1950,12 +2046,15 @@ onBeforeUnmount(() => {
         </el-form-item>
         <el-form-item label="姓名">
           <div style="width:100%">
-            <el-select v-model="userForm.person" filterable allow-create clearable :disabled="isPersonnelUser"
-              style="width:100%" placeholder="姓名不允许重复">
-              <el-option v-for="n in personnelNames" :key="n" :value="n" :label="n" />
+            <el-select v-model="userForm.personnel_code" filterable clearable :disabled="isPersonnelUser"
+              style="width:100%" placeholder="同一公司下姓名不允许重复" @change="onUserPersonnelChange">
+              <el-option v-for="p in personnelOptions" :key="p.value" :value="p.value" :label="p.label" />
             </el-select>
-            <div class="tip" style="margin-top:4px">姓名不允许重复；人员下推账号请在人员档案中修改</div>
+            <div class="tip" style="margin-top:4px">同一公司下姓名不允许重复；人员下推账号请在人员档案中修改</div>
           </div>
+        </el-form-item>
+        <el-form-item label="人员编码">
+          <el-input v-model="userForm.personnel_code" disabled placeholder="选择姓名后自动带出" />
         </el-form-item>
         <el-form-item label="角色" required>
           <el-select v-model="userForm.role_code" style="width:100%">
@@ -1971,6 +2070,15 @@ onBeforeUnmount(() => {
             <div class="tip" style="margin-top:4px">
               {{ userProjectRequired ? '当前登录角色非系统管理员，所属项目必填' : '当前登录角色为系统管理员，可不填' }}
               <span v-if="isPersonnelUser">；人员下推账号请到人员档案修改</span>
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item label="所属公司" :required="userProjectRequired">
+          <div style="width:100%">
+            <el-input v-model="userForm.company_name" maxlength="128" disabled
+              placeholder="根据所选项目自动带出" />
+            <div class="tip" style="margin-top:4px">
+              {{ userProjectRequired ? '必填' : '系统管理员可不填' }}；按所选项目自动带出，多个项目以、分隔<span v-if="isPersonnelUser">；人员下推账号以人员档案为准</span>
             </div>
           </div>
         </el-form-item>

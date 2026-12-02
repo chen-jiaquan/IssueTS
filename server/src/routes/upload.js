@@ -6,14 +6,12 @@ import path from 'node:path'
 import { asyncHandler } from '../middleware/error.js'
 import { authRequired, loadProfile } from '../middleware/auth.js'
 import { hasPerm } from '../middleware/rbac.js'
-import { uploadImage } from '../services/excel.js'
+import { uploadImage, detectImageExt } from '../services/excel.js'
 import { config } from '../config/index.js'
 import { ok, fail, ERR } from '../utils/resp.js'
 
 const router = Router()
 router.use(authRequired)
-
-const EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
 
 router.post('/image', loadProfile, (req, res, next) => {
   // ISSUE_CREATE 或 ISSUE_EDIT 任一即可上传
@@ -29,7 +27,9 @@ router.post('/image', loadProfile, (req, res, next) => {
   })
 }, asyncHandler(async (req, res) => {
   if (!req.file) return fail(res, 400, ERR.VALIDATION, '缺少 file 字段')
-  const ext = EXT[req.file.mimetype] ?? (path.extname(req.file.originalname || '') || '.bin')
+  // 扩展名只由文件魔数决定，忽略客户端 mimetype 与 originalname。
+  const ext = detectImageExt(req.file.buffer)
+  if (!ext) return fail(res, 400, ERR.VALIDATION, '图片内容与声明类型不符或格式不支持')
   await mkdir(config.uploadDir, { recursive: true })
   const name = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`
   await writeFile(path.join(config.uploadDir, name), req.file.buffer)

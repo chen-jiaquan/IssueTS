@@ -179,8 +179,9 @@ export async function kickSession(id) {
   }
 }
 
-export async function getOnlineSessions(projects) {
+export async function getOnlineSessions(projects, companies) {
   const targets = projects?.length ? projects : null
+  const companyNames = companies?.length ? companies : null
   const [sessions, byProject] = await Promise.all([
     pool.query(
       `SELECT s.id, s.user_id, s.username, u.person, r.name AS role,
@@ -194,20 +195,25 @@ export async function getOnlineSessions(projects) {
        LEFT JOIN projects p ON p.code = s.login_project
        WHERE s.ended_at IS NULL AND s.expires_at > now()
          AND ($1::text[] IS NULL OR COALESCE(s.login_project, 'ALL') = ANY($1::text[]))
+         AND ($2::text[] IS NULL OR btrim(u.company_name) = ANY($2::text[]))
        ORDER BY s.login_at DESC`,
-      [targets],
+      [targets, companyNames],
     ),
     pool.query(
       `SELECT COALESCE(s.login_project, 'ALL') AS project_code,
               COALESCE(p.name, '全部项目') AS project_name,
+              COALESCE(NULLIF(btrim(p.company_name), ''), NULLIF(btrim(u.company_name), ''), '') AS company_name,
               count(*)::int AS count
        FROM user_sessions s
+       LEFT JOIN users u ON u.id = s.user_id
        LEFT JOIN projects p ON p.code = s.login_project
        WHERE s.ended_at IS NULL AND s.expires_at > now()
          AND ($1::text[] IS NULL OR COALESCE(s.login_project, 'ALL') = ANY($1::text[]))
-       GROUP BY COALESCE(s.login_project, 'ALL'), COALESCE(p.name, '全部项目')
-       ORDER BY count DESC, project_code`,
-      [targets],
+         AND ($2::text[] IS NULL OR btrim(u.company_name) = ANY($2::text[]))
+       GROUP BY COALESCE(s.login_project, 'ALL'), COALESCE(p.name, '全部项目'),
+                COALESCE(NULLIF(btrim(p.company_name), ''), NULLIF(btrim(u.company_name), ''), '')
+       ORDER BY count DESC, project_code, company_name`,
+      [targets, companyNames],
     ),
   ])
   return { total: sessions.rows.length, by_project: byProject.rows, sessions: sessions.rows }

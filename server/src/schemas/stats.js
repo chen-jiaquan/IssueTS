@@ -1,8 +1,9 @@
 // 统计/首页校验
 import { query, body, param } from 'express-validator'
+import { PIVOT_DIMS } from '../constants/statDims.js'
 
 export const pivotRules = [
-  query('dim').optional().isIn(['owner', 'project', 'status', 'module', 'priority', 'type']).withMessage('维度非法'),
+  query('dim').optional().isIn(PIVOT_DIMS).withMessage('维度非法'),
   query('personField').optional().isIn(['owner', 'developer', 'reporter']),
   query('timeField').optional().isIn(['planEnd', 'resolvedAt']),
   query('granularity').optional().isIn(['day', 'week', 'month']),
@@ -43,6 +44,10 @@ export const noticeBody = [
   body('pinned').optional().isBoolean().toBoolean(),
   body('recipients').optional().isArray(),
   body('recipients.*').optional().isString().trim().notEmpty(),
+  body('recipient_codes').optional().isArray().withMessage('recipient_codes 须为数组'),
+  body('recipient_codes.*').optional().isString().trim().isLength({ max: 32 }),
+  body('recipientCodes').optional().isArray(),
+  body('recipientCodes.*').optional().isString().trim().isLength({ max: 32 }),
   body('groups').optional().isArray(),
   body('groups.*').optional().isString().trim().notEmpty(),
 ]
@@ -52,6 +57,7 @@ export const todoBody = [
   body('projects').optional().isArray(),
   body('projects.*').optional().isString().trim().notEmpty(),
   body('owner').optional({ nullable: true }).isString(),
+  body('owner_code').optional({ nullable: true }).isString().trim().isLength({ max: 32 }).withMessage('负责人编码最多 32 字符'),
   body('start_date').optional({ nullable: true }).matches(/^\d{4}-\d{2}-\d{2}$/),
   body('due').optional({ nullable: true }).matches(/^\d{4}-\d{2}-\d{2}$/),
   body('prio').optional().isIn(['C', 'H', 'M', 'L']),
@@ -61,6 +67,7 @@ export const todoBody = [
 
 export const aggregateTodoQuery = [
   query('owner').optional().isString().trim().notEmpty(),
+  query('owner_code').optional().isString().trim().isLength({ max: 32 }),
   query('type').optional().isIn(['问题', '计划', '手工']),
   query('project').optional().isString().trim().notEmpty(),
 ]

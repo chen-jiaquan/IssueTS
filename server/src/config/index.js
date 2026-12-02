@@ -17,10 +17,18 @@ if (envFile) dotenv.config({ path: envFile })
 const num = (v, d) => (v !== undefined && v !== '' ? Number(v) : d)
 const bool = (v, d = false) => (v === undefined ? d : ['1', 'true', 'yes'].includes(String(v).toLowerCase()))
 
+const configEnvIsProduction = () => (process.env.NODE_ENV || 'development') === 'production'
+const DEFAULT_JWT_SECRET = 'dev-only-secret-change-me'
+const jwtSecret = process.env.JWT_SECRET || DEFAULT_JWT_SECRET
+if (configEnvIsProduction() && (jwtSecret === DEFAULT_JWT_SECRET || jwtSecret.length < 32)) {
+  throw new Error('[config] 生产环境必须配置 JWT_SECRET（至少 32 位随机字符串），禁止使用默认值启动')
+}
+
 export const config = {
   env: process.env.NODE_ENV || 'development',
   projectRoot: path.resolve(__dirname, '../../..'),
   port: num(process.env.APP_PORT, 3000),
+  corsOrigins: String(process.env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
   db: {
     host: process.env.POSTGRES_HOST || 'localhost',
     port: num(process.env.POSTGRES_PORT, 5432),
@@ -30,7 +38,9 @@ export const config = {
     poolMax: num(process.env.PG_POOL_MAX, 20),
   },
   jwt: {
-    secret: process.env.JWT_SECRET || 'dev-only-secret-change-me',
+    secret: jwtSecret,
+    issuer: 'issuests',
+    audience: 'issuests-web',
     accessTtl: process.env.JWT_ACCESS_TTL || '15m',
     refreshTtl: process.env.JWT_REFRESH_TTL || '7d',
   },

@@ -2,20 +2,16 @@
 import { pool } from '../db/pool.js'
 import { ERR, HttpError } from '../utils/resp.js'
 import { getRegistrationTexts, setRegistrationTexts } from './settings.js'
+import { toDateStr } from '../utils/date.js'
 
 export { getRegistrationTexts }
 export const saveRegistrationTexts = setRegistrationTexts
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 const pad = (value) => String(value).padStart(2, '0')
-const todayString = () => {
-  const now = new Date()
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-}
+const todayString = () => toDateStr(new Date(), '')
 function parseDate(value) {
-  if (value instanceof Date) {
-    return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
-  }
+  if (value instanceof Date) return toDateStr(value, null)
   const raw = typeof value === 'string' ? value.trim() : ''
   if (!DATE_PATTERN.test(raw)) return null
   const [year, month, day] = raw.split('-').map(Number)
