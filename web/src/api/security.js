@@ -20,11 +20,6 @@ export const putRolePerms = (roleCode, permCodes, project) =>
   http.put('/archives/role-permissions', { role_code: roleCode, perm_codes: permCodes, project })
 
 // 按钮权限（SECURITY_TAB_BUTTON_DATA）
-export const getRoleButtonPerms = (roleCode, project) =>
-  http.get('/archives/role-button-permissions', { params: { role_code: roleCode, project } })
-export const putRoleButtonPerms = (roleCode, permCodes, project) =>
-  http.put('/archives/role-button-permissions', { role_code: roleCode, perm_codes: permCodes, project })
-
 export const getRoleActionPerms = (roleCodes = [], projectCodes = []) => http.get('/archives/role-action-permissions', {
   params: { role_codes: roleCodes.join(','), project_codes: projectCodes.join(',') },
 })
@@ -40,7 +35,16 @@ export const putPlanExportLimit = (value, projects) =>
 export const getReportExportLimit = (project) => http.get('/config/settings/report-export-limit', projectParams(project))
 export const putReportExportLimit = (value, projects) =>
   http.put('/config/settings/report-export-limit', { value, projects })
-export const getDefaultUserPassword = (project) => http.get('/config/settings/default-user-password', projectParams(project))
+export const getExcelImportSettings = () => http.get('/config/settings/excel-import')
+export const putExcelImportSettings = (max_mb, timeout_seconds) =>
+  http.put('/config/settings/excel-import', { max_mb, timeout_seconds })
+export const getDefaultUserPassword = (project, reveal = false) => {
+  const base = projectParams(project)
+  return http.get('/config/settings/default-user-password', {
+    ...base,
+    params: { ...(base.params || {}), ...(reveal ? { reveal: '1' } : {}) },
+  })
+}
 export const putDefaultUserPassword = (value, projects) =>
   http.put('/config/settings/default-user-password', { value, projects })
 export const getCodeRuleFields = (type) =>

@@ -59,3 +59,38 @@ config/   app.env.example 部署配置模板
 ## 环境配置
 
 敏感信息走 `.env`（不入库），模板见 `.env.example`；部署态模板 `config/app.env.example`。
+
+## 生产部署：证书开关（TLS）
+
+`TLS_ENABLED` 是唯一开关，默认 `false`（HTTP，仅限本机或可信内网）。nginx 按该值选择 `nginx/nginx.conf`（HTTP）或 `nginx/nginx.ssl.conf`（HTTPS）；后端 Refresh Cookie 的 `Secure` 属性自动跟随该开关，如需单独覆盖可显式设置 `COOKIE_SECURE=true/false`。
+
+证书固定在项目根目录 `certs/`，文件名必须为 `fullchain.pem`（证书链）与 `privkey.pem`（私钥）。这两个文件已被 `.gitignore` 排除，打包/提交时不会带上。
+
+**关闭证书（默认）**
+
+```powershell
+# .env
+TLS_ENABLED=false
+docker compose --profile proxy up -d --force-recreate
+```
+
+访问 `http://<主机>:80`（端口由 `NGINX_PORT` 控制）。此时 app 端口只绑定 `127.0.0.1`，不要对外暴露。
+
+**开启证书**
+
+```powershell
+# 1. 将证书放到 certs/fullchain.pem 与 certs/privkey.pem
+# 2. .env
+TLS_ENABLED=true
+NGINX_SSL_PORT=443
+# 3. 重建 nginx（同时重启 app 以刷新 Cookie 的 Secure 属性）
+docker compose --profile proxy up -d --force-recreate
+```
+
+访问 `https://<主机>`，HTTP 80 自动跳转 HTTPS。若 `TLS_ENABLED=true` 但证书缺失或为空，nginx 容器会打印明确错误并拒绝启动，这是预期的安全行为；要么补齐证书，要么改回 `false`。
+
+切换开关后必须 `--force-recreate`，否则容器内的环境变量与 nginx 配置不会更新。打包分发时需携带 `nginx/`、`deploy/`、`docker-compose.yml` 与 `.env.example`；`certs/` 目录保留为空即可，证书在部署现场按上述约定注入。
+
+**首次登录强制改密**
+
+种子账号、人员档案下推创建的用户、管理员重置过密码的账号，首次登录都会强制弹出改密窗口。改密完成前业务接口统一返回 `40301`（`/auth/me`、`/auth/change-password`、`/auth/logout` 与只读配置接口除外）。改密后自动清除标记，无需管理员介入。

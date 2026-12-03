@@ -14,7 +14,7 @@ import {
   exportPersonnel, personnelImportFields as fetchPersonnelImportFields,
   readPersonnelHeaders, importPersonnel,
 } from '@/api/archives'
-import http from '@/api/http'
+import http, { saveBlob } from '@/api/http'
 
 const auth = useAuthStore()
 // 当前登录者是否为系统管理员：仅管理员可在人员岗位中选择管理员角色。
@@ -39,6 +39,9 @@ const formatLocalTime = (v) => {
 }
 const ARCHIVE_TAB_KEYS = ['projects', 'products', 'personnel', 'dict', 'custom', 'notice-types', 'todo-prios', 'required', 'plan-calendar']
 const canWriteTab = (key) => auth.has(ARCHIVE_TAB_PERM[key])
+const canCreateArchive = () => auth.hasButton('ARCHIVE_CREATE')
+const canEditArchive = () => auth.hasButton('ARCHIVE_EDIT')
+const canDeleteArchive = () => auth.hasButton('ARCHIVE_DELETE')
 const visibleTabKeys = computed(() => ARCHIVE_TAB_KEYS.filter((key) => canWriteTab(key)))
 const canWrite = computed(() => visibleTabKeys.value.length > 0)
 const calendarTabVisible = computed(() => canWriteTab('plan-calendar'))
@@ -178,13 +181,12 @@ const fieldRequired = (f, editingRow) => {
   return !!f.required && !editingRow
 }
 const fieldEmpty = (v) => v === '' || v == null || (Array.isArray(v) && v.length === 0)
-// 按档案 projects 数组过滤（空=不过滤；选中=projects 含该项目或 ALL）
+// 按档案 projects 数组过滤（空=通用/全局档案，始终继承给所有项目）
 const filterByArchiveProject = (rows) => {
   const selected = archiveProjectFilter.value
   if (!selected.length) return rows
-  // 所属项目含 ALL（全部项目）或与任一所选项目相交的档案才显示
-  return rows.filter((r) => Array.isArray(r.projects)
-    && (r.projects.includes('ALL') || r.projects.some((c) => selected.includes(c))))
+  return rows.filter((r) => !Array.isArray(r.projects) || !r.projects.length
+    || r.projects.includes('ALL') || r.projects.some((c) => selected.includes(c)))
 }
 
 // 固定字段 + 启用且属于该模块的自定义字段都可配置为必填；排除虚拟字段
@@ -253,11 +255,7 @@ async function doPersonnelExport() {
   exportBusy.value = true
   try {
     const blob = await exportPersonnel()
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = `人员档案-${new Date().toISOString().slice(0, 10)}.xlsx`
-    a.click()
-    URL.revokeObjectURL(a.href)
+    await saveBlob(blob, `人员档案-${new Date().toISOString().slice(0, 10)}.xlsx`)
     ElMessage.success('导出完成')
   } catch (e) {
     ElMessage.error(`导出失败：${e.message}`)
@@ -302,6 +300,7 @@ async function pickPersonnelFile(e) {
 }
 
 async function doPersonnelImport() {
+  if (!canCreateArchive() && !canEditArchive()) return
   const missing = importFieldsList.value.filter((f) => ['code', 'name'].includes(f.key) && !importMapping[f.key])
   if (missing.length) {
     ElMessage.warning(`必填列未映射：${missing.map((f) => f.label).join('、')}`)
@@ -374,6 +373,7 @@ function openDialog(tabCfg, row = null) {
 }
 
 async function saveDialog() {
+  if (!auth.hasButton(editing.value ? 'ARCHIVE_EDIT' : 'ARCHIVE_CREATE')) return
   for (const f of cfg.value.form) {
     // 必填口径与表单星号保持一致：管理员必填字段、档案项目字段、普通新增必填字段
     const required = fieldRequired(f, editing.value) || (!!f.requiredOnEdit && !!editing.value)
@@ -419,6 +419,7 @@ async function saveDialog() {
 }
 
 async function removeRow(tabCfg, row) {
+  if (!canDeleteArchive()) return
   if (isProtectedRow(tab.value, row)) return ElMessage.warning('系统预置字典项不允许删除')
   await ElMessageBox.confirm(`确认删除「${row[tabCfg.nameKey] ?? row[tabCfg.rowKey]}」？删除不可恢复。`, '删除', { type: 'warning' })
   try {
@@ -431,6 +432,7 @@ async function removeRow(tabCfg, row) {
 }
 
 async function toggleArchive(tabCfg, row) {
+  if (!canEditArchive()) return
   if (isProtectedRow(tab.value, row)) return ElMessage.warning('系统预置字典项不允许修改')
   const next = row.enabled === false
   const name = row[tabCfg.nameKey] ?? row[tabCfg.rowKey]
@@ -742,13 +744,17 @@ const isRequiredForFilter = (key) => {
   if (isGlobalRule(key)) return true
   return (ruleOf(key)?.projects || []).includes(project)
 }
+// 问题跟踪的四个核心字段后端强制必填，配置界面不允许取消，避免前后端规则冲突。
+const LOCKED_ISSUE_REQUIRED = ['project', 'desc', 'priority', 'status']
 const requiredRuleReadOnly = (key) => {
   if (!canWriteTab('required')) return true
+  if (reqModule.value === 'issue' && LOCKED_ISSUE_REQUIRED.includes(key)) return true
   if (requiredProjectFilter.value) return isGlobalRule(key)
   return auth.scope !== null
 }
 const requiredReadOnlyTip = (key) => {
   if (!canWriteTab('required')) return '当前账号为只读'
+  if (reqModule.value === 'issue' && LOCKED_ISSUE_REQUIRED.includes(key)) return '核心字段为系统必填，不可取消'
   if (requiredProjectFilter.value && isGlobalRule(key)) return '全局必填字段在所有项目生效，请到全局配置中修改'
   if (!requiredProjectFilter.value && auth.scope !== null) return '全局必填字段仅系统管理员可修改'
   return ''
@@ -786,6 +792,7 @@ function toggleRequired(key, checked) {
   reqDirty.value = true
 }
 async function saveRequired() {
+  if (!canEditArchive()) return
   try {
     const project = requiredProjectFilter.value
     if (project) {
@@ -856,7 +863,7 @@ watch(reqModule, () => { reqDirty.value = false })
         title="当前账号为只读查看；如需维护档案请联系管理员" />
     </div>
 
-    <el-tabs v-model="tab" v-loading="loading" style="margin-top:10px">
+    <el-tabs v-model="tab" v-loading="loading" class="archive-tabs" style="margin-top:10px">
       <!-- 通用表格型档案 -->
       <el-tab-pane v-for="(c, key) in visibleCFGS" :key="key" :label="{ projects: '项目', products: '产品', personnel: '人员', dict: '字典', custom: '自定义字段', 'notice-types': '通知类型', 'todo-prios': '待办优先级' }[key]" :name="key">
         <div class="toolbar">
@@ -870,13 +877,13 @@ watch(reqModule, () => { reqDirty.value = false })
             v-model="archiveProjectFilter" multiple collapse-tags clearable placeholder="按所属项目过滤" style="width:220px">
             <el-option v-for="p in visibleProjects()" :key="p.code" :value="p.code" :label="`${p.code} ${p.name}`" />
           </el-select>
-          <el-button v-if="canWriteTab(key)" type="primary" size="small" @click="openDialog(c)">新增</el-button>
+          <el-button v-if="canWriteTab(key) && canCreateArchive()" type="primary" size="small" @click="openDialog(c)">新增</el-button>
           <el-select v-if="key === 'personnel'" v-model="personnelProjectFilter" multiple collapse-tags clearable placeholder="按所属项目过滤" style="width:220px">
             <el-option v-for="p in visibleProjects()" :key="p.code" :value="p.code" :label="`${p.code} ${p.name}`" />
           </el-select>
           <template v-if="key === 'personnel' && canWriteTab(key)">
             <el-button size="small" :loading="exportBusy" @click="doPersonnelExport">导出 Excel</el-button>
-            <el-button size="small" @click="openPersonnelImport">导入 Excel</el-button>
+            <el-button v-if="canCreateArchive() || canEditArchive()" size="small" @click="openPersonnelImport">导入 Excel</el-button>
           </template>
         </div>
         <el-table :data="c.rows" size="small" border stripe max-height="calc(100vh - 230px)">
@@ -891,16 +898,16 @@ watch(reqModule, () => { reqDirty.value = false })
               <span v-else>{{ row[col.key] ?? '' }}</span>
             </template>
           </el-table-column>
-          <el-table-column v-if="canWriteTab(key)" label="操作" :width="['projects', 'personnel'].includes(key) ? 300 : 190" fixed="right">
+          <el-table-column v-if="canWriteTab(key) && (canEditArchive() || canDeleteArchive())" label="操作" :width="['projects', 'personnel'].includes(key) ? 300 : 190" fixed="right">
             <template #default="{ row }">
-              <el-button link size="small" type="primary"
+              <el-button v-if="canEditArchive()" link size="small" type="primary"
                 :disabled="isProtectedRow(key, row) || (['projects', 'personnel'].includes(key) && row.status && row.status !== '已生效')"
                 :title="['projects', 'personnel'].includes(key) && row.status && row.status !== '已生效' ? '请先审核该申请' : ''"
                 @click="openDialog(c, row)">编辑</el-button>
-              <el-button link size="small" :type="row.enabled === false ? 'success' : 'warning'"
+              <el-button v-if="canEditArchive()" link size="small" :type="row.enabled === false ? 'success' : 'warning'"
                 :disabled="isProtectedRow(key, row) || (['projects', 'personnel'].includes(key) && row.status && row.status !== '已生效')"
                 @click="toggleArchive(c, row)">{{ row.enabled === false ? '启用' : '禁用' }}</el-button>
-              <el-button link size="small" type="danger" :disabled="isProtectedRow(key, row)"
+              <el-button v-if="canDeleteArchive()" link size="small" type="danger" :disabled="isProtectedRow(key, row)"
                 :title="isProtectedRow(key, row) ? '系统预置字典项不允许删除' : ''" @click="removeRow(c, row)">删除</el-button>
               <template v-if="key === 'projects' && row.status === '申请中' && currentIsSystemAdmin">
                 <el-button link size="small" type="success" :loading="reviewBusy" @click="reviewProject(row, true)">通过</el-button>
@@ -917,7 +924,7 @@ watch(reqModule, () => { reqDirty.value = false })
 
       <!-- 必填字段 -->
       <el-tab-pane v-if="visibleTabKeys.includes('required')" label="必填字段" name="required">
-        <el-tabs v-model="reqModule" size="small" style="margin-bottom:10px">
+        <el-tabs v-model="reqModule" size="small" class="req-tabs" style="margin-bottom:10px">
           <el-tab-pane label="问题跟踪" name="issue" />
           <el-tab-pane label="项目计划" name="plan" />
         </el-tabs>
@@ -930,7 +937,7 @@ watch(reqModule, () => { reqDirty.value = false })
             ? '当前仅配置所选项目的必填字段；标记“全局”的字段由全局配置继承'
             : '全局配置：勾选后对所有项目生效；切换项目可单独配置' }}</span>
           <el-tag size="small" type="info" effect="plain">已选 {{ requiredCountTotal }} / {{ fieldOptions.length }}</el-tag>
-          <el-button v-if="canWriteTab('required')" type="primary" size="small"
+          <el-button v-if="canWriteTab('required') && canEditArchive()" type="primary" size="small"
             :disabled="!reqDirty || !canSaveRequired()" @click="saveRequired">保存配置</el-button>
         </div>
         <div class="req-groups">
@@ -987,7 +994,7 @@ watch(reqModule, () => { reqDirty.value = false })
       </el-form>
       <template #footer>
         <el-button @click="dialog = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="saveDialog">保存</el-button>
+        <el-button v-if="editing ? canEditArchive() : canCreateArchive()" type="primary" :loading="saving" @click="saveDialog">保存</el-button>
       </template>
     </el-dialog>
 
@@ -996,7 +1003,7 @@ watch(reqModule, () => { reqDirty.value = false })
       <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
         title="先选择文件并确认字段对照，再导入；按人员编码新增或更新，成功后会自动下推用户" />
       <div class="toolbar">
-        <input ref="personnelXlsxInput" type="file" accept=".xlsx,.xls" style="display:none" @change="pickPersonnelFile" />
+        <input ref="personnelXlsxInput" type="file" accept=".xlsx" style="display:none" @change="pickPersonnelFile" />
         <el-button :loading="importBusy" @click="$refs.personnelXlsxInput.click()">选择 Excel 文件</el-button>
         <span v-if="importFile" class="tip">{{ importFile.name }}（{{ importHeaders.length }} 列）</span>
       </div>
@@ -1018,7 +1025,7 @@ watch(reqModule, () => { reqDirty.value = false })
           </el-table-column>
         </el-table>
         <div style="margin-top:12px; text-align:right">
-          <el-button type="primary" :loading="importBusy" @click="doPersonnelImport">开始导入</el-button>
+          <el-button v-if="canCreateArchive() || canEditArchive()" type="primary" :loading="importBusy" @click="doPersonnelImport">开始导入</el-button>
         </div>
       </template>
       <template v-if="importResult">
@@ -1041,6 +1048,28 @@ watch(reqModule, () => { reqDirty.value = false })
 </template>
 
 <style scoped>
+/* 基础档案滚动时固定页签：一级页签吸顶，必填字段的二级页签跟在其下方 */
+.archive-tabs :deep(.el-tabs__header) {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  margin: 0;
+  padding: 6px 0 4px;
+  background: var(--el-bg-color-page, var(--bg));
+  box-shadow: 0 1px 0 var(--el-border-color-lighter);
+}
+.archive-tabs :deep(.el-tabs__content) { overflow: visible; }
+.archive-tabs :deep(.req-tabs) {
+  position: sticky;
+  top: 49px;
+  z-index: 19;
+  background: var(--el-bg-color-page, var(--bg));
+}
+.archive-tabs :deep(.req-tabs .el-tabs__header) {
+  position: static;
+  padding: 4px 0;
+  box-shadow: none;
+}
 .hd { display: flex; align-items: center; gap: 16px; }
 .toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .tip { font-size: 12px; color: var(--el-text-color-secondary); }

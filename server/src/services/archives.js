@@ -5,7 +5,7 @@ import { pool } from '../db/pool.js'
 import { HttpError, ERR } from '../utils/resp.js'
 import {
   assertProjectsEditable, assertProjectsRequired, assertCompanyRequired, isSystemAdminRole,
-  SYSTEM_ADMIN_ROLE_CODE, SYSTEM_ADMIN_ROLE_NAME,
+  assertProjectVisible, SYSTEM_ADMIN_ROLE_CODE, SYSTEM_ADMIN_ROLE_NAME,
 } from '../middleware/scope.js'
 import { isRegistrationReviewer } from '../middleware/rbac.js'
 import { getDefaultUserPassword } from './settings.js'
@@ -17,6 +17,16 @@ import { text, assertPersonnelCode } from './personnelRefs.js'
 
 const UNIQ = '23505' // unique_violation
 const FK = '23503'   // foreign_key_violation
+
+// “按钮权限”页签实际维护的权限码。镜像到 role_permissions 时只替换这些，
+// 避免把 ISSUE_ASSIGN / USER_MANAGE 等未在该页签展示的功能权限误删。
+export const MANAGED_BUTTON_CODES = new Set([
+  'PLAN_CREATE', 'PLAN_BATCH_CREATE', 'PLAN_BATCH_EDIT', 'PLAN_SAVE', 'PLAN_DELETE_SELECTED',
+  'PLAN_CLEAR_DRAFT', 'PLAN_COLUMN_SETTING', 'PLAN_LOCK', 'PLAN_HIDE_TABLE', 'PLAN_SHOW_GANTT',
+  'PLAN_LOAD_MATRIX', 'PLAN_IMPORT', 'PLAN_VERSION_CHANGE', 'PLAN_EXPORT', 'PLAN_VERSION_DELETE',
+  'ISSUE_CREATE', 'ISSUE_EDIT', 'ISSUE_DELETE', 'ISSUE_BATCH', 'ISSUE_IMPORT', 'DATA_EXPORT', 'ISSUE_LOG',
+  'ARCHIVE_CREATE', 'ARCHIVE_EDIT', 'ARCHIVE_DELETE', 'DASH_NOTICE', 'DASH_TODO',
+])
 
 function wrap(err, fallbackMsg) {
   if (err.code === UNIQ) throw new HttpError(409, ERR.CONFLICT, '编码或名称已存在')
@@ -37,6 +47,24 @@ export function assertRegistrationPassword(password) {
 const normalizeProjects = (v) =>
   [...new Set((Array.isArray(v) ? v : []).filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()))]
 
+// 写操作统一收敛项目与预置标记：非管理员只能维护具体项目，且不能写入系统预置标记。
+async function resolveWritableProjects(req, value, allowPending = false) {
+  const projects = normalizeProjects(value)
+  assertProjectsEditable(req, projects)
+  return validateProjects(projects, allowPending)
+}
+function resolvePresetFlag(req, value, existing = false) {
+  if (!isSystemAdminRole(req?.profile?.role_code, req?.profile?.role)) return existing
+  return value === undefined ? existing : !!value
+}
+function assertPersonnelVisible(req, row) {
+  if (!req?.scope || !Array.isArray(req.scope)) return
+  const own = Array.isArray(row?.projects) ? row.projects : []
+  if (!own.includes('ALL') && !own.some((p) => req.scope.includes(p))) {
+    throw new HttpError(403, ERR.SCOPE, '无权维护该人员所属的其它项目')
+  }
+}
+
 // 列表过滤项目：兼容 ?project=A&project=B 与 ?project=A,B（统一解析口径）
 const normalizeProjectFilter = parseProjectFilter
 const sameCodes = (a, b) => [...a].sort().join('|') === [...b].sort().join('|')
@@ -53,16 +81,16 @@ async function validateProjects(projects, allowPending = false) {
   return projects
 }
 
-// 项目权限过滤：scope=null（ALL 权限）不过滤；scope 数组可见 projects 与其相交、或标记为 ALL 的档案
-// 空数组 projects 不属于任何项目，对 scope 受限用户不可见。返回 { clause, params }，参数占位从 startIdx 开始
+// 项目权限过滤：scope=null（ALL 权限）不过滤；scope 数组可见全局(空数组)、ALL 或与其相交的档案。
+// 空数组 projects 表示通用/全局档案，对所有项目可见；仅维护权限受限。返回 { clause, params }。
 function scopeClause(scope, startIdx, alias = '') {
   if (scope === null || scope === undefined) return { clause: '', params: [] }
   const p = alias ? `${alias}.` : ''
-  // 空数组：不属于任何项目，对受限用户不可见
-  if (!scope.length) return { clause: ' AND FALSE', params: [] }
-  // projects 含 ALL 的档案对所有项目可见，与 projectScopeClause 语义一致。
+  // 无任何可见项目时，仍应看到通用/全局档案。
+  if (!scope.length) return { clause: ` AND cardinality(${p}projects)=0`, params: [] }
   return {
-    clause: ` AND (${p}projects && $${startIdx}::text[] OR ${p}projects @> ARRAY['ALL']::text[])`,
+    clause: ` AND (cardinality(${p}projects)=0 OR ${p}projects && $${startIdx}::text[]`
+      + ` OR ${p}projects @> ARRAY['ALL']::text[])`,
     params: [scope],
   }
 }
@@ -128,6 +156,7 @@ async function syncArchiveProjectManager(b, projectCode, req) {
 
 export async function createProject(b, req) {
   assertCompanyNameRequired(req, b.company_name)
+  await assertProjectLimit(String(b.company_name ?? '').trim())
   const code = String(b.code || '').trim()
     || await generateBusinessCode('project', { fields: b, company_name: b.company_name })
   try {
@@ -153,6 +182,7 @@ export async function createProject(b, req) {
   } catch (e) { wrap(e) }
 }
 export async function updateProject(code, b, req) {
+  assertProjectVisible(req, code)
   const existing = (await pool.query('SELECT status, company_name FROM projects WHERE code=$1', [code])).rows[0]
   if (!existing) throw new HttpError(404, ERR.NOT_FOUND, '项目不存在')
   if (existing.status !== '已生效') {
@@ -166,6 +196,7 @@ export async function updateProject(code, b, req) {
   }
   const companyName = b.company_name !== undefined ? b.company_name : existing.company_name
   assertCompanyNameRequired(req, companyName)
+  await assertProjectLimit(String(companyName ?? '').trim(), code)
   try {
     const { rows } = await pool.query(
       `UPDATE projects SET name=COALESCE($2,name), note=COALESCE($3,note), color=COALESCE($4,color),
@@ -186,7 +217,8 @@ export async function updateProject(code, b, req) {
     return (await pool.query(`SELECT ${PROJECT_COLS} FROM projects WHERE code=$1`, [code])).rows[0]
   } catch (e) { e.httpStatus ? e : wrap(e) }
 }
-export async function removeProject(code) {
+export async function removeProject(code, req) {
+  assertProjectVisible(req, code)
   const { rows } = await pool.query(
     `SELECT (SELECT count(*) FROM issues WHERE project=$1)::int AS issues,
             (SELECT count(*) FROM personnel WHERE projects ? $1)::int AS personnel`,
@@ -527,7 +559,7 @@ export async function createPersonnel(b, req, options = {}) {
       throw new HttpError(409, ERR.CONFLICT, '仅系统管理员角色可将人员岗位设为管理员', [{ field: 'role' }])
     }
   }
-  const projects = await validateProjects(normalizeProjects(b.projects))
+  const projects = await resolveWritableProjects(req, b.projects)
   const status = b.status ?? '已生效'
   let code = String(b.code || '').trim()
   if (!code) {
@@ -546,7 +578,7 @@ export async function createPersonnel(b, req, options = {}) {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE($9,0),$10,COALESCE($11,true),COALESCE($12,false),$13,$14,$15)
        RETURNING ${PERSONNEL_COLS}`,
       [code, b.name, b.role, b.group, companyName, b.color, phone, email, b.day_rate, JSON.stringify(projects),
-        b.enabled, b.preset, status, b.applied_at ?? null, options.passwordHash ?? null],
+        b.enabled, resolvePresetFlag(req, b.preset), status, b.applied_at ?? null, options.passwordHash ?? null],
     )
     // 注册申请只写人员档案，待审核通过后才下推用户账号。
     if (!options.skipUserSync && status === '已生效') {
@@ -566,8 +598,9 @@ export async function updatePersonnel(code, b, req) {
       throw new HttpError(409, ERR.CONFLICT, '仅系统管理员角色可将人员岗位设为管理员', [{ field: 'role' }])
     }
   }
-  const current = (await pool.query('SELECT name, company_name, status FROM personnel WHERE code=$1', [code])).rows[0]
+  const current = (await pool.query('SELECT name, company_name, status, preset, projects FROM personnel WHERE code=$1', [code])).rows[0]
   if (!current) throw new HttpError(404, ERR.NOT_FOUND, '人员不存在')
+  assertPersonnelVisible(req, current)
   if (current.status !== '已生效') {
     // 待审核记录不能直接启用或由非审核人编辑，防止绕过注册审批。
     if (b.enabled === true) {
@@ -577,7 +610,7 @@ export async function updatePersonnel(code, b, req) {
       throw new HttpError(403, ERR.FORBIDDEN, '该注册申请待审核，仅项目经理或管理员可维护', [{ field: 'code' }])
     }
   }
-  const projects = b.projects === undefined ? null : JSON.stringify(await validateProjects(normalizeProjects(b.projects)))
+  const projects = b.projects === undefined ? null : JSON.stringify(await resolveWritableProjects(req, b.projects))
   const companyName = b.company_name === undefined ? null : (String(b.company_name || '').trim() || null)
   const duplicate = await findPersonnelByCompanyName(
     companyName ?? current.company_name, b.name ?? current.name, code)
@@ -592,7 +625,8 @@ export async function updatePersonnel(code, b, req) {
        email=COALESCE($8,email), day_rate=COALESCE($9,day_rate), projects=COALESCE($10,projects),
        enabled=COALESCE($11,enabled), preset=COALESCE($12,preset)
      WHERE code=$1 RETURNING ${PERSONNEL_COLS}`,
-    [code, b.name, b.role, b.group, companyName, b.color, b.phone, b.email, b.day_rate, projects, b.enabled, b.preset],
+    [code, b.name, b.role, b.group, companyName, b.color, b.phone, b.email, b.day_rate, projects, b.enabled,
+      resolvePresetFlag(req, b.preset, current.preset)],
   )
   if (!rows.length) throw new HttpError(404, ERR.NOT_FOUND, '人员不存在')
   // 未生效的注册记录不触发账号下推，审核接口是唯一生成用户的入口。
@@ -613,9 +647,10 @@ export async function activatePersonnel(code) {
   return person
 }
 
-export async function removePersonnel(code) {
-  const row = (await pool.query('SELECT code FROM personnel WHERE code=$1', [code])).rows[0]
+export async function removePersonnel(code, req) {
+  const row = (await pool.query('SELECT code, projects FROM personnel WHERE code=$1', [code])).rows[0]
   if (!row) throw new HttpError(404, ERR.NOT_FOUND, '人员不存在')
+  assertPersonnelVisible(req, row)
   // 只按人员编码检查引用，避免同名人员互相误拦；姓名历史行不参与删除阻断。
   const { rows } = await pool.query(
     `SELECT
@@ -639,7 +674,17 @@ export async function removePersonnel(code) {
 // ---------- 字典项 ----------
 const DICT_COLS = 'id, dict_key, value, label, color, note, product_code, project_code, sort, enabled, preset'
 
-async function validateDictProject(code) {
+function assertDictProjectEditable(req, code) {
+  if (!code) {
+    if (!isSystemAdminRole(req?.profile?.role_code, req?.profile?.role)) {
+      throw new HttpError(403, ERR.SCOPE, '非管理员只能维护具体项目的字典项')
+    }
+    return
+  }
+  assertProjectVisible(req, code)
+}
+async function validateDictProject(code, req) {
+  assertDictProjectEditable(req, code)
   if (!code) return
   const { rows } = await pool.query('SELECT 1 FROM projects WHERE code=$1', [code])
   if (!rows[0]) throw new HttpError(400, ERR.VALIDATION, '归属项目不存在', [{ field: 'project_code' }])
@@ -662,15 +707,16 @@ export const listDictItems = (dictKey, scope) => {
     `SELECT ${DICT_COLS} FROM dict_items WHERE true ${cond} ORDER BY dict_key, sort, id`, 1), params)
     .then((r) => r.rows)
 }
-async function assertDictItemWritable(id, action) {
-  const { rows } = await pool.query('SELECT preset FROM dict_items WHERE id=$1', [id])
+async function assertDictItemWritable(id, action, req) {
+  const { rows } = await pool.query('SELECT preset, project_code FROM dict_items WHERE id=$1', [id])
   if (!rows.length) throw new HttpError(404, ERR.NOT_FOUND, '字典项不存在')
   if (rows[0].preset) throw new HttpError(409, ERR.CONFLICT, `系统预置字典项不允许${action}`)
+  assertDictProjectEditable(req, rows[0].project_code)
 }
 const SYSTEM_PRESET_DICT_KEYS = ['customer_test', 'priority', 'status', 'pending_test']
 
-export async function createDictItem(b) {
-  await validateDictProject(b.project_code)
+export async function createDictItem(b, req) {
+  await validateDictProject(b.project_code, req)
   // 系统预置字典的新增项同样按预置保护。
   const preset = SYSTEM_PRESET_DICT_KEYS.includes(b.dict_key) || !!b.preset
   try {
@@ -682,9 +728,9 @@ export async function createDictItem(b) {
     return rows[0]
   } catch (e) { wrap(e) }
 }
-export async function updateDictItem(id, b) {
-  await assertDictItemWritable(id, '编辑')
-  await validateDictProject(b.project_code)
+export async function updateDictItem(id, b, req) {
+  await assertDictItemWritable(id, '编辑', req)
+  await validateDictProject(b.project_code, req)
   const { rows } = await pool.query(
     `UPDATE dict_items SET value=COALESCE($2,value), label=COALESCE($3,label), color=COALESCE($4,color),
        note=COALESCE($5,note), product_code=COALESCE($6,product_code), project_code=COALESCE($7,project_code),
@@ -694,8 +740,8 @@ export async function updateDictItem(id, b) {
   if (!rows.length) throw new HttpError(404, ERR.NOT_FOUND, '字典项不存在')
   return rows[0]
 }
-export async function removeDictItem(id) {
-  await assertDictItemWritable(id, '删除')
+export async function removeDictItem(id, req) {
+  await assertDictItemWritable(id, '删除', req)
   const r = await pool.query('DELETE FROM dict_items WHERE id=$1', [id])
   if (!r.rowCount) throw new HttpError(404, ERR.NOT_FOUND, '字典项不存在')
 }
@@ -812,11 +858,13 @@ export function getRolePerms(scope, project) {
 }
 export async function putRolePerms(roleCode, permCodes, actor, scope, project) {
   const target = normalizeProjectFilter(project)[0] || 'ALL'
+  if (target === 'ALL' && !isSystemAdminRole(actor?.role_code, actor?.role)) {
+    throw new HttpError(403, ERR.FORBIDDEN, '无权维护全部项目角色权限')
+  }
   const role = await pool.query('SELECT code, name, projects FROM roles WHERE code=$1', [roleCode])
   if (!role.rowCount) throw new HttpError(404, ERR.NOT_FOUND, '角色不存在')
-  if (scope !== null && scope !== undefined) {
-    if (target === 'ALL') throw new HttpError(403, ERR.FORBIDDEN, '无权维护全部项目角色权限')
-    if (!scope.includes(target)) throw new HttpError(403, ERR.FORBIDDEN, `无权维护项目：${target}`)
+  if (scope !== null && scope !== undefined && target !== 'ALL' && !scope.includes(target)) {
+    throw new HttpError(403, ERR.FORBIDDEN, `无权维护项目：${target}`)
   }
   const own = role.rows[0].projects || []
   if (target !== 'ALL' && !own.includes('ALL') && !own.includes(target)) {
@@ -893,9 +941,11 @@ async function assertRoleButtonEditable(roleCode, actor, scope, target) {
   if (target !== 'ALL' && !own.includes('ALL') && !own.includes(target)) {
     throw new HttpError(403, ERR.FORBIDDEN, '角色不适用于该项目', [{ field: 'role_code' }])
   }
-  if (scope !== null && scope !== undefined) {
-    if (target === 'ALL') throw new HttpError(403, ERR.FORBIDDEN, '无权维护全部项目角色权限')
-    if (!scope.includes(target)) throw new HttpError(403, ERR.FORBIDDEN, `无权维护项目：${target}`)
+  if (target === 'ALL' && !isSystemAdminRole(actor?.role_code, actor?.role)) {
+    throw new HttpError(403, ERR.FORBIDDEN, '无权维护全部项目角色权限')
+  }
+  if (scope !== null && scope !== undefined && target !== 'ALL' && !scope.includes(target)) {
+    throw new HttpError(403, ERR.FORBIDDEN, `无权维护项目：${target}`)
   }
   const targetIsAdmin = isSystemAdminRole(role.rows[0].code, role.rows[0].name)
   if (targetIsAdmin && !isSystemAdminRole(actor?.role_code, actor?.role)) {
@@ -928,8 +978,8 @@ export async function putRoleButtonPerms(roleCode, permCodes, actor, scope, proj
   try {
     await client.query('BEGIN')
     await client.query(
-      `DELETE FROM role_permissions WHERE role_code=$1 AND project_code=$2 AND perm_code IN
-       (SELECT code FROM permissions WHERE is_menu=false AND no_assign=false)`, [roleCode, target])
+      `DELETE FROM role_permissions WHERE role_code=$1 AND project_code=$2 AND perm_code = ANY($3::text[])`,
+      [roleCode, target, [...MANAGED_BUTTON_CODES]])
     for (const pc of finalCodes) {
       await client.query(
         `INSERT INTO role_permissions(role_code, project_code, perm_code) VALUES ($1,$2,$3)
@@ -948,15 +998,17 @@ export async function putRoleButtonPerms(roleCode, permCodes, actor, scope, proj
 const splitCodes = parseProjectFilter
 
 // 角色 × 项目维度的按钮/字段权限配置，供“按钮权限”页批量读取与授权。
-export async function getRoleActionPerms(scope, roleCodes = [], projectCodes = []) {
+export async function getRoleActionPerms(scope, roleCodes = [], projectCodes = [], actor) {
+  const admin = isSystemAdminRole(actor?.role_code, actor?.role)
   const { rows: allRoles } = await pool.query('SELECT code, name, projects FROM roles ORDER BY code')
   const roles = allRoles.filter((r) => !isSystemAdminRole(r.code, r.name)
     && (!roleCodes.length || roleCodes.includes(r.code))
     && (scope == null || (r.projects || []).includes('ALL') || (r.projects || []).some((p) => scope.includes(p))))
   const { rows: allProjects } = await pool.query('SELECT code FROM projects WHERE enabled=true ORDER BY code')
+  // 显式指定的项目也要受可见范围约束：ALL 仅管理员可用；具体项目须在 scope 内（scope 为空=不受限）。
   const projects = projectCodes.length
-    ? projectCodes.filter((p) => (p === 'ALL' ? scope == null : true))
-    : (scope ? [...scope] : ['ALL', ...allProjects.map((p) => p.code)])
+    ? projectCodes.filter((p) => (p === 'ALL' ? admin : (scope === null || scope === undefined || scope.includes(p))))
+    : (scope ? [...scope] : (admin ? ['ALL', ...allProjects.map((p) => p.code)] : allProjects.map((p) => p.code)))
   if (!roles.length || !projects.length) return { grants: [] }
 
   const roleParam = roles.map((r) => r.code)
@@ -1004,11 +1056,11 @@ export async function putRoleActionPerms(payload, actor, scope) {
       fieldRules.push({ module: String(r.module), field_key: String(r.field_key), mode: r.mode })
     }
   }
+  if (!isSystemAdminRole(actor?.role_code, actor?.role) && projectCodes.includes('ALL')) {
+    throw new HttpError(403, ERR.SCOPE, '无权维护全部项目权限')
+  }
   if (scope) {
-    if (projectCodes.includes('ALL')) {
-      throw new HttpError(403, ERR.SCOPE, '无权维护全部项目权限')
-    }
-    const bad = projectCodes.find((p) => !scope.includes(p))
+    const bad = projectCodes.find((p) => p !== 'ALL' && !scope.includes(p))
     if (bad) throw new HttpError(403, ERR.SCOPE, `无权维护项目：${bad}`)
   }
   const { rows: roleRows } = await pool.query('SELECT code, name FROM roles WHERE code = ANY($1::text[])', [roleCodes])
@@ -1016,7 +1068,11 @@ export async function putRoleActionPerms(payload, actor, scope) {
   if (roleRows.some((r) => isSystemAdminRole(r.code, r.name))) {
     throw new HttpError(400, ERR.VALIDATION, '管理员角色无需配置按钮权限')
   }
-  for (const code of roleCodes) await assertRoleButtonEditable(code, actor, scope)
+  for (const code of roleCodes) {
+    for (const project of projectCodes) {
+      await assertRoleButtonEditable(code, actor, scope, project)
+    }
+  }
 
   const { rows: defs } = await pool.query(
     'SELECT code, is_menu, no_assign FROM permissions WHERE code = ANY($1::text[])', [buttonCodes])
@@ -1065,7 +1121,7 @@ export async function putRoleActionPerms(payload, actor, scope) {
       await putRoleButtonPerms(role, buttonCodes, actor, scope, project)
     }
   }
-  return getRoleActionPerms(scope, roleCodes, projectCodes)
+  return getRoleActionPerms(scope, roleCodes, projectCodes, actor)
 }
 
 // ---------- 用户 ----------
@@ -1129,8 +1185,8 @@ export async function createUser(b, req, options = {}) {
   const companyName = String(companyInput ?? '').trim() || null
   try {
     const { rows } = await pool.query(
-      `INSERT INTO users(username, password_hash, person, personnel_code, role_code, status, projects, preset, company_name)
-       VALUES ($1,$2,$3,$4,$5,COALESCE($6,'启用'),$7,COALESCE($8,false),$9)
+      `INSERT INTO users(username, password_hash, person, personnel_code, role_code, status, projects, preset, company_name, must_change_password)
+       VALUES ($1,$2,$3,$4,$5,COALESCE($6,'启用'),$7,COALESCE($8,false),$9,true)
        RETURNING id, username, person, personnel_code, role_code, status, projects, preset, company_name`,
       [username, passwordHash, personName ?? null, personnelCode,
         b.role_code, b.status, JSON.stringify(projects), b.preset, companyName])
@@ -1141,6 +1197,8 @@ export async function updateUser(id, b, req, options = {}) {
   const existing = (await pool.query(
     'SELECT username, preset, person, personnel_code, company_name, role_code, projects FROM users WHERE id=$1', [id])).rows[0]
   if (!existing) throw new HttpError(404, ERR.NOT_FOUND, '用户不存在')
+  // 目标账号必须属于当前用户可见项目，避免通过提交新的 projects 把其他项目账号“改”到自己的范围内。
+  assertPersonnelVisible(req, existing)
   const actorIsAdmin = options.fromPersonnel || isActorSystemAdmin(req)
   const isBuiltinAdmin = String(existing.username).toLowerCase() === 'admin'
   const protectedUser = existing.preset === true || isBuiltinAdmin
@@ -1206,17 +1264,21 @@ export async function updateUser(id, b, req, options = {}) {
     const { rows } = await pool.query(
       `UPDATE users SET person=COALESCE($2,person), role_code=COALESCE($3,role_code), status=COALESCE($4,status),
          projects=COALESCE($5,projects), password_hash=COALESCE($6,password_hash), preset=COALESCE($7,preset),
-         personnel_code=COALESCE($8,personnel_code), company_name=COALESCE($9,company_name)
+         personnel_code=COALESCE($8,personnel_code), company_name=COALESCE($9,company_name),
+         must_change_password=COALESCE($10::boolean, must_change_password)
        WHERE id=$1 RETURNING id, username, person, personnel_code, company_name, role_code, status, projects, preset`,
       [id, finalPerson, b.role_code, b.status, b.projects === undefined ? null : JSON.stringify(projects), hash, b.preset,
-        requestedCode || (options.fromPersonnel ? (b.personnel_code ?? null) : null), finalCompany])
+        requestedCode || (options.fromPersonnel ? (b.personnel_code ?? null) : null), finalCompany,
+        b.password ? true : null])
     if (!rows.length) throw new HttpError(404, ERR.NOT_FOUND, '用户不存在')
     return rows[0]
   } catch (e) { throw e.httpStatus ? e : wrap(e) }
 }
 export async function removeUser(id, req) {
-  const found = await pool.query('SELECT username, preset FROM users WHERE id=$1', [id])
+  const found = await pool.query('SELECT username, preset, projects FROM users WHERE id=$1', [id])
   if (!found.rows[0]) throw new HttpError(404, ERR.NOT_FOUND, '用户不存在')
+  // 删除同样受项目范围约束：不能跨项目删除其它项目账号。
+  assertPersonnelVisible(req, found.rows[0])
   const isBuiltinAdmin = String(found.rows[0].username).toLowerCase() === 'admin'
   if (isBuiltinAdmin) {
     throw new HttpError(409, ERR.CONFLICT, '内置 admin 账号不允许删除', [{ field: 'username' }])

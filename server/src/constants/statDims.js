@@ -5,14 +5,14 @@ export const DIM_FIELD = {
 }
 
 const DICT_LABELS = {
-  project: '项目', status: '状态', module: '模块', priority: '优先级', type: '类型',
+  owner: '负责人', project: '项目', status: '状态', module: '模块', priority: '优先级', type: '类型',
 }
 
-export const STAT_DIMS = [
-  { key: 'owner', label: '负责人', mode: 'person' },
-  { key: 'developer', label: '开发人员', mode: 'person' },
-  ...Object.keys(DIM_FIELD).filter((k) => k !== 'owner')
-    .map((k) => ({ key: k, label: DICT_LABELS[k] || k, mode: 'dict' })),
-]
+export const STAT_DIMS = Object.keys(DIM_FIELD)
+  .map((k) => ({
+    key: k,
+    label: DICT_LABELS[k] || k,
+    mode: k === 'owner' ? 'person' : 'dict',
+  }))
 
-export const PIVOT_DIMS = Object.keys(DIM_FIELD).concat('developer')
+export const PIVOT_DIMS = Object.keys(DIM_FIELD)

@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia'
-import { login as apiLogin, logout as apiLogout, me as apiMe } from '@/api/auth'
+import {
+  login as apiLogin, logout as apiLogout, me as apiMe, changePassword as apiChangePassword,
+} from '@/api/auth'
 import { tokens } from '@/api/http'
 
 export const useAuthStore = defineStore('auth', {
@@ -7,6 +9,7 @@ export const useAuthStore = defineStore('auth', {
     user: null, // { id, username, person, role, perms: [], projects: []|['ALL'] }
     loginProject: tokens.loginProject || null, // 登录时选择的项目，用于各页面项目过滤默认值
     idleTimeoutMinutes: 30, // 无操作自动下线时间（分钟），由登录态接口下发
+    mustChangePassword: false, // 首次登录/管理员重置后强制改密
   }),
   getters: {
     isLoggedIn: (s) => !!s.user,
@@ -39,18 +42,25 @@ export const useAuthStore = defineStore('auth', {
     },
     async login(username, password, project, company, forceLogout = false) {
       const data = await apiLogin(username, password, project, company, forceLogout)
-      tokens.save(data.accessToken, data.refreshToken)
+      tokens.save(data.accessToken)
       tokens.saveLoginProject(data.loginProject || project || null)
       this.loginProject = data.loginProject || project || null
       this.user = data.user
+      this.mustChangePassword = !!(data.mustChangePassword ?? data.user?.must_change_password)
       this.idleTimeoutMinutes = data.idleTimeoutMinutes || 30
       return data.user
     },
     // Token 刷新成功后同步最新用户档案（含角色权限），避免旧权限矩阵残留。
     setUser(user) {
       this.user = user
+      this.mustChangePassword = !!user?.must_change_password
       this.loginProject = user?.loginProject || this.loginProject
       tokens.saveLoginProject(this.loginProject)
+    },
+    async changePassword(oldPassword, newPassword) {
+      await apiChangePassword(oldPassword, newPassword)
+      this.mustChangePassword = false
+      if (this.user) this.user.must_change_password = false
     },
     setIdleTimeoutMinutes(minutes) {
       const value = Number(minutes)
@@ -62,22 +72,27 @@ export const useAuthStore = defineStore('auth', {
       try {
         const user = await apiMe()
         this.user = user
+        this.mustChangePassword = !!user?.must_change_password
         this.idleTimeoutMinutes = user?.idleTimeoutMinutes || 30
         this.loginProject = user?.loginProject || tokens.loginProject
         tokens.saveLoginProject(this.loginProject)
         return this.user
       } catch {
-        tokens.clear()
-        this.user = null
+        this.clearSession()
         return null
       }
     },
-    async logout() {
-      try { await apiLogout(tokens.refresh) } catch { /* 令牌已失效视为登出成功 */ }
+    // 本地清除登录态：令牌失效/被强制下线等自动登出场景调用，不走退出接口。
+    clearSession() {
       tokens.clear()
       this.user = null
       this.loginProject = null
       this.idleTimeoutMinutes = 30
+      this.mustChangePassword = false
+    },
+    async logout() {
+      try { await apiLogout() } catch { /* 令牌已失效视为登出成功 */ }
+      this.clearSession()
     },
   },
 })

@@ -37,7 +37,8 @@ const projectOptions = ref([])
 const todoTypes = ref([...TYPES])
 const editDialog = ref(false)
 const editForm = reactive({
-  text: '', projects: [], owner_code: '', owner: '', start_date: '', due: '', prio: 'M', type: '手工', done: false,
+  text: '', projects: [], owner_code: '', owner: '', start_date: '', due: '', prio: 'M', type: '手工',
+  done: false, meeting_board: false,
 })
 const editOwnerOptions = computed(() => personnelOptionsWith(
   editForm.owner_code, editForm.projects?.[0], personnelMeta.value, projectMeta.value, editForm.owner))
@@ -74,6 +75,7 @@ const fieldValue = {
   startDate: (r) => fmtDate(r.start_date) || '—',
   dueDate: (r) => fmtDate(r.due_date) || '—',
   status: (r) => r.status || null,
+  meetingBoard: (r) => (r.source === 'todo' ? (r.meeting_board ? '是' : '否') : null),
 }
 // 列筛选项只从当前列表数据中提取；空值作为「（空）」选项排在最后
 const columnFilters = computed(() => Object.fromEntries(Object.entries(fieldValue).map(([key, get]) => {
@@ -142,6 +144,7 @@ function openEdit(row) {
     owner: t.owner || (code ? personnelNameOf(code, personnelMeta.value, '') : ''),
     start_date: fmtDate(t.start_date), due: fmtDate(t.due),
     prio: t.prio || 'M', type: t.type || '手工', done: !!t.done,
+    meeting_board: !!t.meeting_board,
   })
   editDialog.value = true
 }
@@ -171,8 +174,6 @@ onMounted(async () => {
     personnelMeta.value = mergePersonnel(cfg.personnel, (personnelArchive || []).filter((p) => p.enabled !== false))
     projectMeta.value = mergeProjects(cfg.projects, projectArchive)
     projectOptions.value = projectMeta.value.map((p) => ({ value: p.code, label: p.name || p.code }))
-    const dictTypes = (cfg.dicts?.todo_type || []).filter((t) => t.enabled !== false).map((t) => t.value)
-    if (dictTypes.length) todoTypes.value = dictTypes
   } catch { /* 筛选选项加载失败不影响清单 */ }
 })
 </script>
@@ -222,10 +223,18 @@ onMounted(async () => {
           </template>
         </el-table-column>
         <el-table-column label="状态" width="96" prop="status" column-key="status" :filters="columnFilters.status" :filter-method="filterBy('status')" />
+        <el-table-column label="会议看板" width="100" column-key="meetingBoard" :filters="columnFilters.meetingBoard" :filter-method="filterBy('meetingBoard')">
+          <template #default="{ row }">
+            <el-tag v-if="row.source === 'todo'" size="small" :type="row.meeting_board ? 'success' : 'info'">
+              {{ row.meeting_board ? '是' : '否' }}
+            </el-tag>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="80" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.source !== 'todo' && auth.has('ISSUE_VIEW')" link size="small" @click="openRow(row)">查看</el-button>
-            <el-button v-else-if="row.source === 'todo' && auth.has('DASH_TODO')" link size="small" @click="openEdit(row)">编辑</el-button>
+            <el-button v-else-if="row.source === 'todo' && auth.hasButton('DASH_TODO')" link size="small" @click="openEdit(row)">编辑</el-button>
             <span v-else>—</span>
           </template>
         </el-table-column>
@@ -257,6 +266,10 @@ onMounted(async () => {
           </el-select>
         </el-form-item>
         <el-form-item label="已完成"><el-switch v-model="editForm.done" /></el-form-item>
+        <el-form-item label="会议看板">
+          <el-switch v-model="editForm.meeting_board" active-text="是" inactive-text="否" />
+          <span class="hint" style="margin-left:8px">标记为“是”后显示在工作台会议看板</span>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editDialog = false">取消</el-button>

@@ -325,11 +325,11 @@ export async function listNotices(profile, scope) {
   return rows
 }
 
-// 自增展示 ID（仅统计 prefix + 1~3 位数字，忽略 a<时间戳> 等历史格式）
+// 自增展示 ID（统计 prefix + 任意位数字，忽略 a<时间戳> 等历史格式）
 const nextId = async (table, prefix) => {
   const { rows } = await pool.query(`SELECT id FROM ${table}`)
   let max = 0
-  const re = new RegExp(`^${prefix}(\\d{1,3})$`)
+  const re = new RegExp(`^${prefix}(\\d+)$`)
   for (const { id } of rows) {
     const m = re.exec(String(id))
     if (m && Number(m[1]) > max) max = Number(m[1])
@@ -389,18 +389,24 @@ export async function getTodoProjects(id) {
   return rows[0].projects || []
 }
 
-export async function listTodos(scope, profile = null) {
+export async function listTodos(scope, profile = null, filters = {}) {
   const personScoped = isPersonScoped(profile, scope)
   const params = scope ? [scope] : []
   const ref = personScoped ? await profileRef(profile) : { code: '', name: '' }
   const refs = uniqueText([ref.code, ref.name])
   const personIdx = personScoped ? params.push(refs) : 0
+  const where = [scope ? '(cardinality(projects) = 0 OR projects && $1::text[])' : 'TRUE']
+  if (personScoped) {
+    where.push(`(owner_code = ANY($${personIdx}::text[]) OR owner = ANY($${personIdx}::text[]) OR owner IS NULL)`)
+  }
+  if (filters.meeting_board !== undefined && filters.meeting_board !== '') {
+    params.push(String(filters.meeting_board) === 'true' || filters.meeting_board === '1')
+    where.push(`meeting_board = $${params.length}::boolean`)
+  }
   const { rows } = await pool.query(
-    `SELECT id, text, projects, owner, owner_code, start_date, due, completed_at, prio, type, done, created_at FROM todos
-     WHERE ${scope ? `(cardinality(projects) = 0 OR projects && $1::text[])` : 'TRUE'}
-       ${personScoped
-    ? `AND (owner_code = ANY($${personIdx}::text[]) OR owner = ANY($${personIdx}::text[]) OR owner IS NULL)`
-    : ''}
+    `SELECT id, text, projects, owner, owner_code, start_date, due, completed_at, prio, type, done,
+            meeting_board, created_at FROM todos
+     WHERE ${where.join(' AND ')}
      ORDER BY done, prio, due NULLS LAST, id`, params)
   const codes = uniqueText(rows.filter((r) => !r.owner && r.owner_code).map((r) => r.owner_code))
   const nameMap = await namesByCodes(codes)
@@ -413,7 +419,8 @@ export async function listTodos(scope, profile = null) {
 // 聚合待办：问题（plan_end）+ 项目计划（end_date）+ 手工待办（due/start_date）
 // 规则：截止日期不晚于今天起一周（含逾期）、未完成，按待办类型分类。
 export async function listAggregatedTodos(scope, filters = {}, profile = null) {
-  const owner = filters.owner || null
+  // 负责人筛选优先用人员编码（避免同名误筛），旧前端只传姓名时仍兼容。
+  const owner = text(filters.owner_code) || text(filters.owner) || null
   const type = filters.type || null
   const project = filters.project || null
   const projectCodes = project
@@ -434,7 +441,8 @@ export async function listAggregatedTodos(scope, filters = {}, profile = null) {
              i."desc"::text AS title,
              COALESCE(i.owner, i.owner_code)::text AS owner, i.owner_code::text AS owner_code,
              i.plan_start AS start_date, i.plan_end AS due_date,
-             i.status::text AS status, ARRAY[i.project]::text[] AS projects, i.priority AS prio
+             i.status::text AS status, ARRAY[i.project]::text[] AS projects, i.priority AS prio,
+             NULL::boolean AS meeting_board
       FROM issues i
       CROSS JOIN LATERAL (
         SELECT COALESCE(($6::jsonb ->> i.project)::int, ($6::jsonb ->> '*')::int, 7) AS days,
@@ -455,7 +463,7 @@ export async function listAggregatedTodos(scope, filters = {}, profile = null) {
       SELECT 'plan'::text, '计划'::text, p.id::text, p.seq_no::text, NULL::text AS ref_code, p.title::text,
              COALESCE(p.owner, p.owner_code)::text AS owner, p.owner_code::text AS owner_code,
              p.start_date, p.end_date, COALESCE(p.status, '未开始')::text,
-             ARRAY[p.project]::text[], NULL::varchar
+             ARRAY[p.project]::text[], NULL::varchar, NULL::boolean AS meeting_board
       FROM project_plans p
       CROSS JOIN LATERAL (
         SELECT COALESCE(($6::jsonb ->> p.project)::int, ($6::jsonb ->> '*')::int, 7) AS days,
@@ -478,7 +486,8 @@ export async function listAggregatedTodos(scope, filters = {}, profile = null) {
       SELECT 'todo'::text, t.type::text, t.id::text, t.id::text, NULL::text AS ref_code, t.text::text,
              COALESCE(t.owner, t.owner_code)::text AS owner, t.owner_code::text AS owner_code,
              t.start_date, COALESCE(t.due, t.start_date),
-             (CASE WHEN t.done THEN '关闭' ELSE '未开始' END)::text, t.projects, NULL::varchar
+             (CASE WHEN t.done THEN '关闭' ELSE '未开始' END)::text, t.projects, NULL::varchar,
+             t.meeting_board
       FROM todos t
       CROSS JOIN LATERAL (
         SELECT COALESCE(($6::jsonb ->> COALESCE(t.projects[1], '*'))::int, ($6::jsonb ->> '*')::int, 7) AS days,
@@ -529,17 +538,20 @@ export async function createTodo(body) {
   const done = !!body.done
   const owner = await todoOwner(body)
   const { rows } = await pool.query(
-    `INSERT INTO todos(id, text, projects, owner, owner_code, start_date, due, completed_at, prio, type, done)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+    `INSERT INTO todos(id, text, projects, owner, owner_code, start_date, due, completed_at, prio, type, done,
+                       meeting_board)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
     [id, body.text, strArray(body.projects), owner.name, owner.code, body.start_date || null,
-      body.due || null, done ? ymd(new Date()) : null, body.prio || 'M', body.type || '手工', done])
+      body.due || null, done ? ymd(new Date()) : null, body.prio || 'M', body.type || '手工', done,
+      !!body.meeting_board])
   return rows[0]
 }
 
 export async function updateTodo(id, body) {
-  const current = await pool.query('SELECT done, completed_at, owner, owner_code, projects FROM todos WHERE id=$1', [id])
+  const current = await pool.query('SELECT done, completed_at, owner, owner_code, projects, meeting_board FROM todos WHERE id=$1', [id])
   if (!current.rows[0]) throw new HttpError(404, ERR.NOT_FOUND, `待办 ${id} 不存在`)
   const done = body.done === undefined ? current.rows[0].done : !!body.done
+  const meetingBoard = body.meeting_board === undefined ? !!current.rows[0].meeting_board : !!body.meeting_board
   const completedAt = done
     ? (current.rows[0].completed_at || ymd(new Date()))
     : null
@@ -547,9 +559,10 @@ export async function updateTodo(id, body) {
   const owner = await todoOwner(body, current.rows[0])
   const { rows } = await pool.query(
     `UPDATE todos SET text=$2, projects=COALESCE($3::text[], projects), owner=$4, owner_code=$5,
-       start_date=$6, due=$7, completed_at=$8, prio=$9, type=$10, done=$11 WHERE id=$1 RETURNING *`,
+       start_date=$6, due=$7, completed_at=$8, prio=$9, type=$10, done=$11, meeting_board=$12
+     WHERE id=$1 RETURNING *`,
     [id, body.text, projects, owner.name, owner.code, body.start_date ?? null, body.due ?? null, completedAt,
-      body.prio ?? 'M', body.type || '手工', done])
+      body.prio ?? 'M', body.type || '手工', done, meetingBoard])
   if (!rows[0]) throw new HttpError(404, ERR.NOT_FOUND, `待办 ${id} 不存在`)
   return rows[0]
 }

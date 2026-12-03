@@ -2,7 +2,7 @@
 import { computed, ref, nextTick } from 'vue'
 
 const props = defineProps({
-  modelValue: { type: [String, Number], default: '' },
+  modelValue: { type: [String, Number, Boolean], default: '' },
   type: { type: String, default: 'text' },
   options: { type: Array, default: () => [] },
 })
@@ -48,7 +48,9 @@ nextTick(() => {
 
 <template>
   <div class="inline-edit-cell" @click.stop @dblclick.stop>
-    <el-select v-if="type === 'select'" ref="inputRef" :model-value="modelValue" filterable clearable
+    <el-switch v-if="type === 'boolean'" ref="inputRef" :model-value="!!modelValue" size="small"
+      active-text="是" inactive-text="否" @change="commit" />
+    <el-select v-else-if="type === 'select'" ref="inputRef" :model-value="modelValue" filterable clearable
       default-first-option size="small" class="inline-edit-control"
       @change="commit" @visible-change="(v) => !v && emit('cancel')" @keydown.esc.stop="emit('cancel')">
       <el-option v-for="o in normalizedOptions" :key="o.value" :value="o.value" :label="o.label" />

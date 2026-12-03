@@ -8,13 +8,24 @@ process.env.NODE_ENV = 'test'
 const { default: app } = await import('../src/app.js')
 const { pool } = await import('../src/db/pool.js')
 const { signAccess } = await import('../src/middleware/auth.js')
-const { updateUser } = await import('../src/services/archives.js')
-const { setIdleTimeoutMinutes } = await import('../src/services/sessions.js')
+const {
+  updateUser, MANAGED_BUTTON_CODES, putRolePerms, getRoleActionPerms, putRoleActionPerms,
+} = await import('../src/services/archives.js')
+const { setIdleTimeoutMinutes, sweepIdleSessions } = await import('../src/services/sessions.js')
+const { getIssueExportLimit, setIssueExportLimit } = await import('../src/services/settings.js')
 const { createIssue, updateIssue, assign, getIssueBySeq, listIssues } = await import('../src/services/issues.js')
 const { listNotices, listAggregatedTodos } = await import('../src/services/home.js')
 const { ISSUE_FORM_FIELDS } = await import('../src/constants/issueFields.js')
 const { notifyPlanOwnerChange } = await import('../src/services/issueNotices.js')
 const { FILTERABLE } = await import('../src/schemas/issues.js')
+const {
+  nextPlanVersionNo, planCompareKey, mapPlanLinks, planVersionDeleteError, planLeafCount, snapshotStatus,
+} = await import('../src/services/projectPlanVersions.js')
+const { isLockedPlanDateStatus, shouldClearPlanVersions, resolveUpdatedPlanStatus } = await import('../src/services/projectPlans.js')
+const { assertProjectsVisible } = await import('../src/middleware/scope.js')
+const { denyReadonlyFields } = await import('../src/middleware/rbac.js')
+const { monitorTargets } = await import('../src/services/monitor.js')
+const { DEFAULT_USER_PASSWORD } = await import('../src/services/settings.js')
 
 const PERSONNEL_COLS = [
   'code', 'name', 'role', 'group', 'company_name', 'color', 'phone', 'email', 'day_rate', 'projects',
@@ -25,7 +36,7 @@ const PROJECT_COLS = [
   'status', 'applicant', 'applied_at', 'manager_code', 'manager_name', 'manager_phone', 'manager_email',
   'reviewed_by', 'reviewed_at', 'review_note',
 ]
-const USER_COLS = ['id', 'username', 'person', 'personnel_code', 'company_name', 'role_code', 'status', 'projects', 'preset']
+const USER_COLS = ['id', 'username', 'person', 'personnel_code', 'company_name', 'role_code', 'status', 'projects', 'preset', 'must_change_password']
 
 const rowsOf = (rows = []) => ({ rows, rowCount: rows.length })
 const compact = (sql) => String(sql).replace(/\s+/g, ' ').replace(/\s*=\s*/g, '=').trim()
@@ -102,6 +113,7 @@ function createDb() {
   }
   const calls = []
   let nextUserId = 3
+  let nextSettingId = 1
 
   const personnelRow = (p) => pick(p, [...PERSONNEL_COLS, 'password_hash'])
   const projectRow = (p) => pick(p, PROJECT_COLS)
@@ -146,7 +158,21 @@ function createDb() {
         .filter((r) => r.key === params[0] || r.key.startsWith(`${params[0]}:`))
         .map((r) => pick(r, ['id', 'key', 'projects', 'value'])))
     }
-    if (s.startsWith('INSERT INTO system_settings')) return rowsOf([{}])
+    if (s.startsWith('INSERT INTO system_settings')) {
+      const row = {
+        id: nextSettingId++, key: params[0], projects: asArray(params[1]), value: params[2],
+      }
+      state.settings.push(row)
+      return rowsOf([pick(row, ['id', 'key', 'projects', 'value'])])
+    }
+    if (s.startsWith('UPDATE system_settings SET value=$2')) {
+      const row = state.settings.find((r) => Number(r.id) === Number(params[0]))
+      if (row) {
+        row.value = params[1]
+        if (s.includes('projects=$3')) row.projects = asArray(params[2])
+      }
+      return rowsOf(row ? [pick(row, ['id', 'key', 'projects', 'value'])] : [])
+    }
     if (s.startsWith('SELECT value FROM app_meta WHERE key=$1') || s.includes('SELECT value FROM system_settings WHERE setting_key=$1')) {
       return rowsOf([])
     }
@@ -204,7 +230,7 @@ function createDb() {
       const user = state.users.find((u) => Number(u.id) === Number(params[0]))
       if (!user) return rowsOf([])
       const role = state.roles.find((r) => r.code === user.role_code)
-      return rowsOf([{ ...userRow(user), role_name: role?.name ?? null }])
+      return rowsOf([{ ...userRow(user), role_name: role?.name ?? null, password_hash: user.password_hash }])
     }
     if (s.startsWith('SELECT username, preset, person, personnel_code, company_name, role_code, projects FROM users WHERE id=$1')) {
       const user = state.users.find((u) => Number(u.id) === Number(params[0]))
@@ -216,7 +242,9 @@ function createDb() {
     }
     if (s.startsWith('SELECT p.code FROM role_permissions')) {
       const perms = ['R01', 'R02'].includes(params[0])
-        ? ['SECURITY_TAB_USERS', 'USER_MANAGE', 'ARCHIVE_TAB_PERSONNEL'] : []
+      ? ['SECURITY_TAB_USERS', 'SECURITY_TAB_SETTINGS', 'USER_MANAGE',
+        'ARCHIVE_TAB_PERSONNEL', 'ARCHIVE_TAB_PROJECTS',
+        'ARCHIVE_CREATE', 'ARCHIVE_EDIT', 'ARCHIVE_DELETE'] : []
       return rowsOf(perms.map((code) => ({ code })))
     }
     if (s.startsWith('SELECT perm_code FROM role_button_permissions')
@@ -225,7 +253,7 @@ function createDb() {
       || s.startsWith('SELECT key, module FROM custom_fields')) {
       return rowsOf([])
     }
-    if (s.startsWith('SELECT code FROM projects WHERE code=ANY($1)')) {
+    if (s.startsWith('SELECT code FROM projects WHERE') && s.includes('code=ANY($1)')) {
       const codes = asArray(params[0])
       return rowsOf(state.projects.filter((p) => codes.includes(p.code)
         && (!s.includes("status='已生效'") || p.status === '已生效')).map((p) => ({ code: p.code })))
@@ -238,7 +266,11 @@ function createDb() {
     }
     if (s.startsWith('SELECT count(*)::int AS n FROM projects WHERE btrim(company_name)')) {
       const company = String(params[0] || '').trim()
-      const n = state.projects.filter((p) => String(p.company_name).trim() === company && p.status !== '已拒绝').length
+      const exclude = String(params[1] || '').trim()
+      const n = state.projects.filter((p) =>
+        String(p.company_name ?? '').trim() === company
+        && p.status !== '已拒绝'
+        && (!exclude || String(p.code).trim() !== exclude)).length
       return rowsOf([{ n }])
     }
     if (s.includes("FROM license_editions WHERE code='FREE'")) {
@@ -301,6 +333,16 @@ function createDb() {
       if (index >= 0) state.projects.splice(index, 1)
       return rowsOf([])
     }
+    if (s.startsWith('UPDATE projects SET name=COALESCE')) {
+      const project = state.projects.find((p) => p.code === params[0])
+      if (!project) return rowsOf([])
+      const fields = ['name', 'note', 'color', 'contract_man_days', 'enabled', 'preset',
+        'company_name', 'manager_name', 'manager_phone', 'manager_email']
+      fields.forEach((field, i) => {
+        if (params[i + 1] !== null && params[i + 1] !== undefined) project[field] = params[i + 1]
+      })
+      return rowsOf([projectRow(project)])
+    }
     if (s.startsWith('UPDATE projects SET status=$2')) {
       const project = state.projects.find((p) => p.code === params[0])
       if (!project) return rowsOf([])
@@ -318,9 +360,16 @@ function createDb() {
       const user = {
         id: nextUserId++, username, password_hash: passwordHash, person, personnel_code: personnelCode,
         company_name: companyName ?? null, role_code: roleCode, status: status ?? '启用',
-        projects: asArray(projects), preset: Boolean(preset),
+        projects: asArray(projects), preset: Boolean(preset), must_change_password: true,
       }
       state.users.push(user)
+      return rowsOf([userRow(user)])
+    }
+    if (s.startsWith('UPDATE users SET password_hash=$1, must_change_password=')) {
+      const user = state.users.find((u) => Number(u.id) === Number(params[2]))
+      if (!user) return rowsOf([])
+      user.password_hash = params[0]
+      user.must_change_password = !!params[1]
       return rowsOf([userRow(user)])
     }
     if (s.startsWith('UPDATE users SET')) {
@@ -331,8 +380,16 @@ function createDb() {
         projects: params[4] === null ? user.projects : asArray(params[4]), password_hash: params[5] ?? user.password_hash,
         preset: params[6] ?? user.preset, personnel_code: params[7] ?? user.personnel_code,
         company_name: params[8] === undefined ? user.company_name : params[8],
+        must_change_password: params[9] === null || params[9] === undefined
+          ? user.must_change_password : params[9],
       })
       return rowsOf([userRow(user)])
+    }
+    if (s.startsWith('SELECT DISTINCT login_project FROM user_sessions')) {
+      const projects = [...new Set(state.sessions
+        .filter((x) => !x.ended_at)
+        .map((x) => x.login_project || null))]
+      return rowsOf(projects.map((login_project) => ({ login_project })))
     }
     if (s.startsWith('SELECT login_project FROM user_sessions WHERE id=$1')) {
       const session = state.sessions.find((x) => x.id === params[0])
@@ -544,12 +601,13 @@ test('注册选项只返回已生效项目，并过滤系统管理员角色', as
   assert.ok(res.data.data.roles.some((r) => r.code === 'R03'))
 })
 
-test('公开查重接口返回公司+姓名匹配结果，缺少参数时校验失败', async () => {
+test('公开查重接口只返回是否存在，缺少参数时校验失败', async () => {
   db.state.personnel.push(personnelFixture({ company_name: '演示公司', name: '张三' }))
   const query = new URLSearchParams({ company_name: '演示公司', name: '张三' })
   const found = await request(`/api/registration/duplicate?${query}`)
   assert.equal(found.status, 200)
-  assert.deepEqual(found.data.data, { exists: true, code: 'P001', name: '张三', company_name: '演示公司' })
+  // 不回传内部人员编码/公司信息，避免被匿名枚举。
+  assert.deepEqual(found.data.data, { exists: true })
 
   const missing = await request('/api/registration/duplicate?company_name=%E6%BC%94%E7%A4%BA%E5%85%AC%E5%8F%B8')
   assert.equal(missing.status, 400)
@@ -730,6 +788,48 @@ test('项目申请受公司授权项目数限制', async () => {
   assert.equal(res.status, 409)
   assert.ok(res.data.message.includes('最多管理 1 个项目'))
   assert.equal(db.state.projects.length, before)
+})
+
+test('项目档案新增项目受公司授权项目数限制', async () => {
+  db.state.editions[0].max_projects = 1
+  db.state.licenseCompanies.push({ company_name: '演示公司', edition_code: 'FREE', enabled: true })
+  db.state.projects.push(projectFixture({
+    code: 'EXIST1', name: '已有项目', company_name: '演示公司', status: '已生效', enabled: true,
+  }))
+  const before = db.state.projects.length
+  const res = await request('/api/archives/projects', {
+    method: 'POST', token: adminToken(),
+    body: { name: '超限项目', company_name: '演示公司' },
+  })
+  assert.equal(res.status, 409, JSON.stringify(res.data))
+  assert.ok(res.data.message.includes('最多管理 1 个项目'))
+  assert.equal(db.state.projects.length, before)
+})
+
+test('项目档案编辑变更公司受目标公司项目数限制', async () => {
+  db.state.editions[0].max_projects = 1
+  db.state.licenseCompanies.push({ company_name: '演示公司', edition_code: 'FREE', enabled: true })
+  db.state.projects.push(projectFixture({
+    code: 'EXIST1', name: '已有项目', company_name: '演示公司', status: '已生效', enabled: true,
+  }))
+  const res = await request('/api/archives/projects/ACTIVE1', {
+    method: 'PUT', token: adminToken(),
+    body: { name: '改名', company_name: '演示公司' },
+  })
+  assert.equal(res.status, 409, JSON.stringify(res.data))
+  assert.ok(res.data.message.includes('最多管理 1 个项目'))
+  assert.equal(db.state.projects.find((p) => p.code === 'ACTIVE1').company_name, '其他公司')
+})
+
+test('项目档案编辑未变更公司时不受项目数上限误拦截', async () => {
+  db.state.editions[0].max_projects = 1
+  db.state.licenseCompanies.push({ company_name: '其他公司', edition_code: 'FREE', enabled: true })
+  const res = await request('/api/archives/projects/ACTIVE1', {
+    method: 'PUT', token: adminToken(),
+    body: { name: '改名' },
+  })
+  assert.equal(res.status, 200, JSON.stringify(res.data))
+  assert.equal(db.state.projects.find((p) => p.code === 'ACTIVE1').name, '改名')
 })
 
 test('管理员审核通过项目申请：项目生效并下推负责人账号', async () => {
@@ -950,15 +1050,140 @@ test('人员档案允许同一人员分配不同公司的项目', async () => {
   assert.deepEqual(res.data.data.projects, ['ACTIVE1', 'ACTIVE2'])
 })
 
-test('无操作自动下线配置随登录态下发给普通用户', async () => {
-  await setIdleTimeoutMinutes(5)
+test('无操作自动下线配置按项目优先于全局并随登录态下发', async () => {
+  await setIdleTimeoutMinutes(30)
+  await setIdleTimeoutMinutes(5, { projects: ['ACTIVE1'] })
+  const session = db.state.sessions.find((s) => s.id === 2)
+  const originalProject = session.login_project
+  session.login_project = 'ACTIVE1'
   try {
     const res = await request('/api/auth/me', { token: pmToken() })
     assert.equal(res.status, 200, JSON.stringify(res.data))
     assert.equal(res.data.data.idleTimeoutMinutes, 5)
+
+    const admin = await request('/api/auth/me', { token: adminToken() })
+    assert.equal(admin.status, 200, JSON.stringify(admin.data))
+    assert.equal(admin.data.data.idleTimeoutMinutes, 30)
   } finally {
+    session.login_project = originalProject
     await setIdleTimeoutMinutes(30)
+    await setIdleTimeoutMinutes(30, { projects: ['ACTIVE1'] })
   }
+})
+
+test('项目级自动下线设置接口按项目读取并阻止非管理员写全局', async () => {
+  const written = await request('/api/config/settings/idle-timeout', {
+    method: 'PUT', token: adminToken(), body: { value: 12, projects: ['ACTIVE1'] },
+  })
+  assert.equal(written.status, 200, JSON.stringify(written.data))
+  assert.equal(written.data.data, 12)
+
+  const projectValue = await request('/api/config/settings/idle-timeout?project=ACTIVE1', { token: pmToken() })
+  assert.equal(projectValue.status, 200, JSON.stringify(projectValue.data))
+  assert.equal(projectValue.data.data, 12)
+
+  const denied = await request('/api/config/settings/idle-timeout', {
+    method: 'PUT', token: pmToken(), body: { value: 99 },
+  })
+  assert.equal(denied.status, 403, JSON.stringify(denied.data))
+
+  await setIdleTimeoutMinutes(30, { projects: ['ACTIVE1'] })
+})
+
+test('空闲会话清理按会话登录项目使用不同超时', async () => {
+  await setIdleTimeoutMinutes(30)
+  await setIdleTimeoutMinutes(7, { projects: ['ACTIVE1'] })
+  const session = db.state.sessions.find((s) => s.id === 2)
+  const originalProject = session.login_project
+  session.login_project = 'ACTIVE1'
+  try {
+    await sweepIdleSessions()
+    const updates = db.calls.filter((c) => c.sql.startsWith('UPDATE user_sessions SET ended_at')
+      && c.sql.includes('make_interval'))
+    assert.ok(updates.some((c) => c.params[0] === 7 && c.params.includes('ACTIVE1')))
+    assert.ok(updates.some((c) => c.params[0] === 30))
+  } finally {
+    session.login_project = originalProject
+    await setIdleTimeoutMinutes(30)
+    await setIdleTimeoutMinutes(30, { projects: ['ACTIVE1'] })
+  }
+})
+
+test('非管理员不能写入全局档案或越权项目配置', async () => {
+  const globalProduct = await request('/api/archives/products', {
+    method: 'POST', token: pmToken(), body: { code: 'PRODALL', projects: ['ALL'] },
+  })
+  assert.equal(globalProduct.status, 403, JSON.stringify(globalProduct.data))
+
+  const emptyProduct = await request('/api/archives/products', {
+    method: 'POST', token: pmToken(), body: { code: 'PRODGLOBAL', projects: [] },
+  })
+  assert.equal(emptyProduct.status, 403, JSON.stringify(emptyProduct.data))
+
+  const personnel = await request('/api/archives/personnel', {
+    method: 'POST', token: pmToken(), body: {
+      name: '越权人员', role: 'R03', company_name: '其他公司',
+      phone: '13700000009', email: 'cross2@example.com', projects: ['ALL'],
+    },
+  })
+  assert.equal(personnel.status, 403, JSON.stringify(personnel.data))
+
+  db.state.projects.push(projectFixture({
+    code: 'ACTIVE2', name: '其他项目', company_name: '其他公司', status: '已生效', enabled: true,
+  }))
+  const update = await request('/api/archives/projects/ACTIVE2', {
+    method: 'PUT', token: pmToken(), body: { name: '篡改项目名' },
+  })
+  assert.equal(update.status, 403, JSON.stringify(update.data))
+  const remove = await request('/api/archives/projects/ACTIVE2', {
+    method: 'DELETE', token: pmToken(),
+  })
+  assert.equal(remove.status, 403, JSON.stringify(remove.data))
+
+  const dictGlobal = await request('/api/archives/dict-items', {
+    method: 'POST', token: pmToken(), body: {
+      dict_key: 'project', value: 'DICTALL', label: '全局字典', project_code: '',
+    },
+  })
+  assert.equal(dictGlobal.status, 403, JSON.stringify(dictGlobal.data))
+  const dictOther = await request('/api/archives/dict-items', {
+    method: 'POST', token: pmToken(), body: {
+      dict_key: 'project', value: 'DICT2', label: '越权字典', project_code: 'ACTIVE2',
+    },
+  })
+  assert.equal(dictOther.status, 403, JSON.stringify(dictOther.data))
+})
+
+test('非管理员不能维护 ALL 权限模板', async () => {
+  const actor = { role_code: 'R03', role: '开发工程师' }
+  await assert.rejects(
+    () => putRolePerms('R03', ['ISSUE_VIEW'], actor, null, 'ALL'),
+    /全部项目/,
+  )
+  await assert.rejects(
+    () => putRoleActionPerms({
+      role_codes: ['R03'], project_codes: ['ALL'], button_codes: ['ISSUE_CREATE'], field_rules: [],
+    }, actor, null),
+    /全部项目/,
+  )
+})
+
+test('Excel 导入配置读取不限页签权限，写入仍限管理员', async () => {
+  const devToken = addUser({ role_code: 'R03', projects: [] })
+  const read = await request('/api/config/settings/excel-import', { token: devToken })
+  assert.equal(read.status, 200, JSON.stringify(read.data))
+
+  const write = await request('/api/config/settings/excel-import', {
+    method: 'PUT', token: pmToken(), body: { max_mb: 25, timeout_seconds: 20 },
+  })
+  assert.equal(write.status, 403, JSON.stringify(write.data))
+})
+
+test('系统设置全局值在项目范围内参与运行时解析', async () => {
+  await setIssueExportLimit(7)
+  assert.equal(await getIssueExportLimit('ACTIVE1', ['ACTIVE1']), 7)
+  await setIssueExportLimit(2, { projects: ['ACTIVE1'] })
+  assert.equal(await getIssueExportLimit('ACTIVE1', ['ACTIVE1']), 2)
 })
 
 // ---------- 问题变更工作台提醒 ----------
@@ -1194,4 +1419,173 @@ test('项目计划负责人未变更或为空时不发送提醒', async () => {
   await notifyPlanOwnerChange({ oldPlan: plan, plan, actor: 'chen.yongk' })
   await notifyPlanOwnerChange({ oldPlan: null, plan: planOwnerFixture({ owner: '', owner_code: '' }), actor: 'chen.yongk' })
   assert.equal(db.state.notices.length, 0)
+})
+
+// ---------- 项目计划版本 ----------
+
+test('项目计划版本号跳过草稿并按项目内最大值递增', () => {
+  const versions = [
+    { id: 1, version_no: 'V1' },
+    { id: 2, version_no: 'V3' },
+    { id: 3, version_no: '' },
+  ]
+  assert.equal(nextPlanVersionNo(versions), 'V4')
+  assert.equal(nextPlanVersionNo(versions, 2), 'V2')
+})
+
+test('版本对比优先按 WBS 对齐，缺失 WBS 时回退任务名称', () => {
+  assert.equal(planCompareKey({ seq_no: '1.2', title: '登录模块' }), '1.2')
+  assert.equal(planCompareKey({ title: '支付模块' }), '支付模块')
+})
+
+test('版本条数按末级计划条目统计，与项目计划 KPI 一致', () => {
+  const rows = [
+    { id: 'p1', has_children: true },
+    { id: 'p2', parent_id: 'p1', has_children: false },
+    { id: 'p3', parent_id: 'p1', has_children: false },
+    { id: 'p4', has_children: false },
+  ]
+  assert.equal(planLeafCount(rows), 3)
+  assert.equal(planLeafCount(rows.map(({ has_children, ...row }) => row)), 3)
+  assert.equal(planLeafCount([]), 0)
+})
+
+test('版本快照缺少状态时按实际日期推导', () => {
+  assert.equal(snapshotStatus({ status: '暂停' }), '暂停')
+  assert.equal(snapshotStatus({ actual_start_date: '2026-12-01' }), '进行中')
+  assert.equal(snapshotStatus({ actual_end_date: '2026-12-02' }), '已解决')
+  assert.equal(snapshotStatus({}), '未开始')
+})
+
+test('变更版本时父子与前置任务引用映射到重新分配的项目计划编号', () => {
+  const idMap = new Map([['p1', 'p11'], ['p2', 'p12'], ['p3', 'p13']])
+  const linked = mapPlanLinks({ parent_id: 'p2', predecessor: 'p1,p3' }, idMap)
+  assert.equal(linked.parentId, 'p12')
+  assert.equal(linked.predecessor, 'p11,p13')
+  const orphan = mapPlanLinks({ parent_id: 'p9', predecessor: ['p9'] }, idMap)
+  assert.equal(orphan.parentId, null)
+  assert.equal(orphan.predecessor, null)
+})
+
+test('删除版本只允许移除历史版本，当前版本与草稿保留', () => {
+  const history = [
+    { id: 1, version_no: 'V1', status: 'active', is_current: false },
+    { id: 2, version_no: 'V2', status: 'active', is_current: false },
+  ]
+  assert.equal(planVersionDeleteError(history), null)
+  assert.match(planVersionDeleteError([...history, { id: 3, version_no: 'V3', status: 'active', is_current: true }]), /V3.*当前版本/)
+  assert.match(planVersionDeleteError([{ id: 4, version_no: '', status: 'draft', is_current: true }]), /草稿.*当前版本/)
+  assert.equal(planVersionDeleteError([]), '版本不存在或已删除')
+})
+
+test('项目计划清空后清理孤立版本，仍有计划时保留版本', () => {
+  assert.equal(shouldClearPlanVersions(0), true)
+  assert.equal(shouldClearPlanVersions(1), false)
+  assert.equal(shouldClearPlanVersions(5), false)
+  assert.equal(shouldClearPlanVersions(undefined), false)
+})
+
+test('关闭和已解决状态锁定计划开始与完成时间', () => {
+  assert.equal(isLockedPlanDateStatus('关闭'), true)
+  assert.equal(isLockedPlanDateStatus('已解决'), true)
+  assert.equal(isLockedPlanDateStatus('已经解决'), false)
+  assert.equal(isLockedPlanDateStatus('进行中'), false)
+  assert.equal(isLockedPlanDateStatus(''), false)
+})
+
+test('列表显式修改状态时保存所选值，日期变化仍派生状态', () => {
+  assert.equal(resolveUpdatedPlanStatus('未开始', '进行中', null, null), '进行中')
+  assert.equal(resolveUpdatedPlanStatus('未开始', '已解决', null, null), '已解决')
+  assert.equal(resolveUpdatedPlanStatus('未开始', '暂停', null, null), '暂停')
+  assert.equal(resolveUpdatedPlanStatus('未开始', '未开始', '2026-12-01', null), '进行中')
+  assert.equal(resolveUpdatedPlanStatus('未开始', undefined, null, '2026-12-02'), '已解决')
+})
+
+test('按钮权限镜像范围只包含按钮权限页签维护的权限码', () => {
+  for (const code of ['PLAN_SAVE', 'PLAN_EXPORT', 'ISSUE_CREATE', 'ARCHIVE_EDIT', 'DASH_NOTICE']) {
+    assert.equal(MANAGED_BUTTON_CODES.has(code), true, `${code} 应由按钮权限页签维护`)
+  }
+  for (const code of ['PLAN_VIEW', 'ISSUE_VIEW', 'SECURITY_TAB_ALERTS']) {
+    assert.equal(MANAGED_BUTTON_CODES.has(code), false, `${code} 是菜单权限`)
+  }
+  for (const code of ['ISSUE_ASSIGN', 'USER_MANAGE', 'PERMISSION_MANAGE', 'DASH_ALERT']) {
+    assert.equal(MANAGED_BUTTON_CODES.has(code), false, `${code} 是未在按钮页签展示的功能权限`)
+  }
+})
+
+test('项目可见性校验拒绝跨项目对象，允许全员可见对象', () => {
+  const scoped = { scope: ['ACTIVE1'] }
+  assert.doesNotThrow(() => assertProjectsVisible(scoped, []))
+  assert.doesNotThrow(() => assertProjectsVisible(scoped, ['ACTIVE1']))
+  assert.throws(() => assertProjectsVisible(scoped, ['OTHER']), (e) => e.httpStatus === 403)
+  assert.throws(() => assertProjectsVisible({ scope: [] }, ['ACTIVE1']), (e) => e.httpStatus === 403)
+  assert.doesNotThrow(() => assertProjectsVisible({ scope: null }, ['OTHER']))
+})
+
+test('字段只读由后端写接口拦截，未提交只读字段时放行', () => {
+  const result = { status: null, body: null, next: 0 }
+  const res = {
+    locals: {},
+    status(s) { result.status = s; return this },
+    json(b) { result.body = b; return this },
+  }
+  const profile = { field_permissions: [{ module: 'issue', field_key: 'desc', mode: 'readonly' }] }
+  const mw = denyReadonlyFields('issue')
+  mw({ body: { desc: '越权修改' }, profile }, res, () => { result.next += 1 })
+  assert.equal(result.next, 0)
+  assert.equal(result.status, 403)
+  assert.equal(result.body.code, 40301)
+
+  mw({ body: { priority: 'H' }, profile }, res, () => { result.next += 1 })
+  assert.equal(result.next, 1)
+
+  mw({ body: { rows: [{ priority: 'H' }] }, profile }, res, () => { result.next += 1 })
+  assert.equal(result.next, 2)
+})
+
+test('监控目标在可见项目为空时不放行任意项目', () => {
+  assert.deepEqual(monitorTargets([], 'ACTIVE1'), ['__NONE__'])
+  assert.deepEqual(monitorTargets(['ACTIVE1'], 'OTHER'), ['__NONE__'])
+  assert.deepEqual(monitorTargets(null, 'ACTIVE1'), ['ACTIVE1'])
+})
+
+test('人员下推默认初始口令不使用公开固定值', () => {
+  assert.notEqual(DEFAULT_USER_PASSWORD, 'Issue@2026')
+  assert.ok(DEFAULT_USER_PASSWORD.length >= 6)
+})
+
+test('首次登录强制改密：改密前业务接口被拦截，成功后恢复', async () => {
+  const user = db.state.users.find((u) => u.id === 1)
+  const originalHash = user.password_hash
+  const originalFlag = user.must_change_password
+  user.password_hash = bcrypt.hashSync('OldPass@123', 10)
+  user.must_change_password = true
+  try {
+    const blocked = await request('/api/archives/users', { token: adminToken() })
+    assert.equal(blocked.status, 403, JSON.stringify(blocked.data))
+    assert.equal(blocked.data.code, 40301)
+
+    const me = await request('/api/auth/me', { token: adminToken() })
+    assert.equal(me.status, 200)
+    assert.equal(me.data.data.must_change_password, true)
+
+    const wrong = await request('/api/auth/change-password', {
+      method: 'POST', token: adminToken(),
+      body: { old_password: 'Wrong@123', new_password: 'NewPass@123' },
+    })
+    assert.equal(wrong.status, 400)
+
+    const changed = await request('/api/auth/change-password', {
+      method: 'POST', token: adminToken(),
+      body: { old_password: 'OldPass@123', new_password: 'NewPass@123' },
+    })
+    assert.equal(changed.status, 200, JSON.stringify(changed.data))
+    assert.equal(user.must_change_password, false)
+
+    const after = await request('/api/archives/users', { token: adminToken() })
+    assert.equal(after.status, 200, JSON.stringify(after.data))
+  } finally {
+    user.password_hash = originalHash
+    user.must_change_password = originalFlag
+  }
 })

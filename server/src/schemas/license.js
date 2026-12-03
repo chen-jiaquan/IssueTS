@@ -23,7 +23,7 @@ export const editionCodeRules = [
 ]
 
 export const companyRules = [
-  body('id').optional().isInt({ min: 1 }).withMessage('公司许可记录 ID 非法'),
+  body('id').optional({ nullable: true }).isInt({ min: 1 }).withMessage('公司许可记录 ID 非法'),
   body('company_name').isString().trim().notEmpty().isLength({ max: 128 }).withMessage('公司名称必填'),
   body('edition_code').optional({ nullable: true }).isString().trim(),
   body('license_count').isInt({ min: 0 }).withMessage('许可数须为非负整数'),

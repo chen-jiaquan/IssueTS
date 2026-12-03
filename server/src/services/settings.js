@@ -17,8 +17,13 @@ export const PLAN_EXPORT_LIMIT_KEY = 'plan_export_limit'
 export const DEFAULT_PLAN_EXPORT_LIMIT = 0 // 0=不限制
 export const REPORT_EXPORT_LIMIT_KEY = 'report_export_limit'
 export const DEFAULT_REPORT_EXPORT_LIMIT = 0 // 0=不限制
+export const EXCEL_IMPORT_MAX_MB_KEY = 'excel_import_max_mb'
+export const DEFAULT_EXCEL_IMPORT_MAX_MB = 20 // 所有模块 Excel 导入文件大小上限（MB）
+export const EXCEL_IMPORT_TIMEOUT_SECONDS_KEY = 'excel_import_timeout_seconds'
+export const DEFAULT_EXCEL_IMPORT_TIMEOUT_SECONDS = 15 // 所有模块 Excel 导入请求超时（秒）
 export const DEFAULT_USER_PASSWORD_KEY = 'default_user_password'
-export const DEFAULT_USER_PASSWORD = 'Issue@2026' // 人员下推用户时的初始密码（可在系统设置修改）
+// 人员下推用户的初始口令：未显式配置时使用进程启动时随机生成的值，避免使用公开固定口令。
+export const DEFAULT_USER_PASSWORD = `Iss@${crypto.randomBytes(9).toString('base64url')}`
 export const TODO_DUE_DAYS_KEY = 'todo_due_days'
 export const DEFAULT_TODO_DUE_DAYS = 7 // 待办完成时间窗口：不晚于今天 + N 天（含逾期）
 export const TODO_STATUSES_KEY = 'todo_statuses'
@@ -27,6 +32,8 @@ export const PROJECT_REGISTRATION_TEXT_KEY = 'project_registration_text'
 export const DEFAULT_PROJECT_REGISTRATION_TEXT = '提交后项目档案将标记为“申请中”，管理员审核通过后生效'
 export const USER_REGISTRATION_TEXT_KEY = 'user_registration_text'
 export const DEFAULT_USER_REGISTRATION_TEXT = '名称、岗位、所属公司、手机、邮箱、所属项目必填；人员编码由系统自动生成，提交后进入人员档案待审核，通过后生成用户账号'
+export const IDLE_TIMEOUT_KEY = 'session_idle_timeout_minutes'
+export const DEFAULT_IDLE_MINUTES = 30 // 无操作自动下线默认时间（分钟）
 
 // 编码规则：结构化配置（前缀 + 字段 + 流水号位数），内部仍转换为规则串供生成器使用。
 export { DEFAULT_CODE_RULES, DEFAULT_CODE_RULE_CONFIGS }
@@ -52,7 +59,8 @@ function assertProjectAccess(scope, codes) {
 }
 
 function assertSettingProjectsEditable(req, projects) {
-  if (isAdminActor(req)) return
+  // 内部服务调用不传 req，保持历史行为；带 req 的接口按角色判断。
+  if (!req || isAdminActor(req)) return
   if (!projects.length || projects.includes('ALL')) {
     throw new HttpError(403, ERR.SCOPE, '非管理员只能维护具体项目的系统设置')
   }
@@ -62,13 +70,13 @@ function assertSettingProjectsEditable(req, projects) {
 }
 
 function visibleSettingRows(rows, scope, canReadGlobal) {
-  // 全局配置（projects 为空）仅管理员及内部服务调用可见；非管理员只能看到 ALL 或具体项目配置。
+  // 全局配置（projects 为空）运行时始终参与解析；仅非管理员的展示请求隐藏全局行。
   const candidates = canReadGlobal ? rows : rows.filter((r) => (r.projects || []).length)
   if (scope === null || scope === undefined) return candidates
-  if (!scope.length) return []
+  if (!scope.length) return canReadGlobal ? candidates : []
   return candidates.filter((r) => {
     const own = r.projects || []
-    return own.includes('ALL') || own.some((p) => scope.includes(p))
+    return !own.length || own.includes('ALL') || own.some((p) => scope.includes(p))
   })
 }
 
@@ -97,8 +105,7 @@ function pickRow(rows, codes, scope, canReadGlobal) {
   }
   const all = candidates.find((r) => (r.projects || []).includes('ALL'))
   if (all) return all
-  if (scope !== null && scope !== undefined) return undefined
-  return canReadGlobal ? candidates.find((r) => !(r.projects || []).length) : undefined
+  return candidates.find((r) => !(r.projects || []).length)
 }
 
 async function appMetaValue(key) {
@@ -112,13 +119,25 @@ async function resolveValue(key, projects, fallback, parse, scope, req) {
   // 内部服务调用不传 req，保持历史行为；带 req 的接口按角色判断是否能读全局配置。
   const canReadGlobal = !req || isAdminActor(req)
   const row = pickRow(await rowsOf(key), codes, scope, canReadGlobal)
-  const raw = row?.value ?? (canReadGlobal && (scope === null || scope === undefined) ? await appMetaValue(key) : undefined)
+  const raw = row?.value ?? (canReadGlobal ? await appMetaValue(key) : undefined)
   return parse(raw, fallback)
 }
 
 function parseLimit(raw) {
   const value = Number(raw)
   return Number.isInteger(value) && value >= 0 ? value : DEFAULT_ISSUE_EXPORT_LIMIT
+}
+
+function parseExcelImportMaxMb(raw) {
+  const value = Number(raw)
+  return Number.isInteger(value) && value >= 1 && value <= 200
+    ? value : DEFAULT_EXCEL_IMPORT_MAX_MB
+}
+
+function parseExcelImportTimeoutSeconds(raw) {
+  const value = Number(raw)
+  return Number.isInteger(value) && value >= 1 && value <= 600
+    ? value : DEFAULT_EXCEL_IMPORT_TIMEOUT_SECONDS
 }
 
 function parsePassword(raw) {
@@ -237,6 +256,25 @@ export async function setRegistrationTexts(payload = {}, req) {
   return getRegistrationTexts()
 }
 
+const parseIdleMinutes = (raw, fallback = DEFAULT_IDLE_MINUTES) => {
+  const value = Number(raw)
+  return Number.isInteger(value) && value >= 1 && value <= 10080 ? value : fallback
+}
+
+// 自动下线时间按所选项目解析：具体项目 > ALL > 全局 > 默认值。
+export async function getIdleTimeoutMinutes(projects = [], scope = null, req = null) {
+  return resolveValue(IDLE_TIMEOUT_KEY, projects, DEFAULT_IDLE_MINUTES, parseIdleMinutes, scope, req)
+}
+
+export async function setIdleTimeoutMinutes(value, { projects, id, req } = {}) {
+  const minutes = Number(value)
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080) {
+    throw new HttpError(400, ERR.VALIDATION, '自动下线时间须为 1~10080 分钟', [{ field: 'minutes' }])
+  }
+  await upsertSetting(req, IDLE_TIMEOUT_KEY, String(minutes), projects, id)
+  return minutes
+}
+
 export async function getIssueExportLimit(projects, scope, req) {
   return resolveValue(ISSUE_EXPORT_LIMIT_KEY, projects, DEFAULT_ISSUE_EXPORT_LIMIT, parseLimit, scope, req)
 }
@@ -249,8 +287,37 @@ export async function getReportExportLimit(projects, scope, req) {
   return resolveValue(REPORT_EXPORT_LIMIT_KEY, projects, DEFAULT_REPORT_EXPORT_LIMIT, parseLimit, scope, req)
 }
 
+// Excel 导入配置对所有模块、所有项目统一生效，不提供项目维度覆盖。
+export async function getExcelImportSettings() {
+  const [max_mb, timeout_seconds] = await Promise.all([
+    resolveValue(EXCEL_IMPORT_MAX_MB_KEY, [], DEFAULT_EXCEL_IMPORT_MAX_MB,
+      parseExcelImportMaxMb, null, null),
+    resolveValue(EXCEL_IMPORT_TIMEOUT_SECONDS_KEY, [], DEFAULT_EXCEL_IMPORT_TIMEOUT_SECONDS,
+      parseExcelImportTimeoutSeconds, null, null),
+  ])
+  return { max_mb, timeout_seconds }
+}
+
+export async function setExcelImportSettings({ max_mb, timeout_seconds } = {}, { req } = {}) {
+  await Promise.all([
+    upsertSetting(req, EXCEL_IMPORT_MAX_MB_KEY, max_mb, [], null),
+    upsertSetting(req, EXCEL_IMPORT_TIMEOUT_SECONDS_KEY, timeout_seconds, [], null),
+  ])
+  return getExcelImportSettings()
+}
+
 export async function getDefaultUserPassword(projects, scope, req) {
   return resolveValue(DEFAULT_USER_PASSWORD_KEY, projects, DEFAULT_USER_PASSWORD, parsePassword, scope, req)
+}
+
+// 设置页展示用：value 仍按既有优先级解析，configured 只看是否真的存在配置行（不把回落默认值当成已配置）。
+export async function getDefaultUserPasswordMeta(projects, scope, req) {
+  const codes = normalizeCodes(projects)
+  assertProjectAccess(scope, codes)
+  const canReadGlobal = !req || isAdminActor(req)
+  const row = pickRow(await rowsOf(DEFAULT_USER_PASSWORD_KEY), codes, scope, canReadGlobal)
+  const raw = row?.value ?? (canReadGlobal ? await appMetaValue(DEFAULT_USER_PASSWORD_KEY) : undefined)
+  return { value: parsePassword(raw, DEFAULT_USER_PASSWORD), configured: !!row }
 }
 
 export async function getTodoDueDays(projects, scope, req) {

@@ -10,9 +10,14 @@ import { notFound, errorHandler } from './middleware/error.js'
 
 const app = express()
 app.disable('x-powered-by')
+// 反向代理（nginx）部署时从 X-Forwarded-For 取真实客户端 IP，用于登录限流。
+app.set('trust proxy', 1)
 
 // 只允许显式配置的前端来源跨域访问；同源部署（Vite 代理/nginx）无需 CORS 头。
-app.use(cors(config.corsOrigins.length ? { origin: config.corsOrigins } : { origin: false }))
+// credentials 允许跨域携带刷新令牌 Cookie（Cookie 仍受 SameSite 保护）。
+app.use(cors(config.corsOrigins.length
+  ? { origin: config.corsOrigins, credentials: true }
+  : { origin: false }))
 
 const connectSources = ["'self'", ...config.corsOrigins].join(' ')
 app.use((_req, res, next) => {

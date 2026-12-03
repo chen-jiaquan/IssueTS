@@ -6,7 +6,7 @@ export const ISSUE_FIELD_LABELS = Object.freeze({
   developer: '开发人员', solution: '开发方案', track: '跟踪记录',
   pending_test: '待测试', status: '状态', resolved_at: '实际完成',
   customer_test: '客户测试', customer_test_done: '客户测试完成',
-  image_url: '图片', custom_fields: '自定义字段',
+  image_url: '图片', meeting_board: '会议看板', custom_fields: '自定义字段',
 })
 
 // 可写字段白名单（FIELDS ∪ custom_fields/track/image_url）
@@ -14,7 +14,7 @@ export const ISSUE_FIELDS = Object.freeze([
   'project', 'stage', 'type', 'module', 'desc', 'priority', 'impact',
   'reporter', 'reported_at', 'owner', 'plan_start', 'plan_end',
   'developer', 'solution', 'track', 'pending_test', 'status',
-  'resolved_at', 'customer_test', 'customer_test_done', 'image_url', 'custom_fields',
+  'resolved_at', 'customer_test', 'customer_test_done', 'image_url', 'meeting_board', 'custom_fields',
 ])
 
 // 人员关联字段：姓名列仅展示，编码列为实际关联键。
@@ -36,7 +36,7 @@ export const ISSUE_COLS = Object.freeze([
   { key: 'developer', label: '开发人员' }, { key: 'solution', label: '开发方案' }, { key: 'pending_test', label: '待测试' },
   { key: 'status', label: '状态' }, { key: 'resolved_at', label: '实际完成', type: 'date' },
   { key: 'customer_test', label: '客户测试' }, { key: 'customer_test_done', label: '客户测试完成', type: 'date' },
-  { key: 'image_url', label: '图片' },
+  { key: 'image_url', label: '图片' }, { key: 'meeting_board', label: '会议看板', type: 'boolean' },
 ])
 
 export const ISSUE_FORM_FIELDS = Object.freeze([
@@ -48,4 +48,5 @@ export const ISSUE_FORM_FIELDS = Object.freeze([
   { key: 'pending_test', label: '待测试' }, { key: 'status', label: '状态', required: true },
   { key: 'resolved_at', label: '实际完成', type: 'date' }, { key: 'customer_test', label: '客户测试' },
   { key: 'customer_test_done', label: '客户测试完成', type: 'date' },
+  { key: 'meeting_board', label: '会议看板', type: 'boolean' },
 ])

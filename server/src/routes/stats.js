@@ -20,7 +20,7 @@ router.get('/load-matrix', hasPerm('LOAD_MATRIX_VIEW'), loadMatrixRules, validat
 
 router.post('/export', hasPerm('DATA_EXPORT'), exportPivotBody, validate, attachScope,
   asyncHandler(async (req, res) => {
-    const buf = await exportPivot(req.body.filters || {}, req.scope, req.body.charts || [])
+    const buf = await exportPivot(req.body.filters || {}, req.scope, req.body.charts || [], req)
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     res.setHeader('Content-Disposition', `attachment; filename="stats-${Date.now()}.xlsx"`)
     res.send(buf)

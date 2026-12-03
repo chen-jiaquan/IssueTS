@@ -1,37 +1,37 @@
 import crypto from 'node:crypto'
 import { pool } from '../db/pool.js'
 import { config } from '../config/index.js'
-import { HttpError, ERR } from '../utils/resp.js'
+import {
+  DEFAULT_IDLE_MINUTES,
+  getIdleTimeoutMinutes as resolveIdleTimeoutMinutes,
+  setIdleTimeoutMinutes as saveIdleTimeoutMinutes,
+} from './settings.js'
 
-const IDLE_KEY = 'session_idle_timeout_minutes'
-const DEFAULT_IDLE_MINUTES = 30
-let idleCache = { value: null, at: 0 }
+const idleCache = new Map()
+const idleKey = (projects) => {
+  const list = Array.isArray(projects) ? projects : projects ? [projects] : []
+  return [...new Set(list.map((p) => String(p).trim()).filter(Boolean))].sort().join('|')
+}
 
-export async function getIdleTimeoutMinutes() {
-  if (idleCache.value !== null && Date.now() - idleCache.at < 30000) return idleCache.value
+export async function getIdleTimeoutMinutes(projects = [], scope = null, req = null) {
+  const cacheable = !req && (scope === null || scope === undefined)
+  const key = idleKey(projects)
+  const now = Date.now()
+  if (cacheable) {
+    const hit = idleCache.get(key)
+    if (hit && now - hit.at < 30000) return hit.value
+  }
   let minutes = DEFAULT_IDLE_MINUTES
   try {
-    const { rows } = await pool.query(
-      `SELECT value FROM system_settings WHERE setting_key=$1 AND projects='{}'::text[]`, [IDLE_KEY],
-    )
-    const parsed = Number(rows[0]?.value)
-    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 10080) minutes = parsed
+    minutes = await resolveIdleTimeoutMinutes(projects, scope, req)
   } catch { /* 表未就绪时使用默认值 */ }
-  idleCache = { value: minutes, at: Date.now() }
+  if (cacheable) idleCache.set(key, { value: minutes, at: now })
   return minutes
 }
 
-export async function setIdleTimeoutMinutes(value) {
-  const minutes = Number(value)
-  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080) {
-    throw new HttpError(400, ERR.VALIDATION, '自动下线时间须为 1~10080 分钟', [{ field: 'minutes' }])
-  }
-  await pool.query(
-    `INSERT INTO system_settings(setting_key, projects, value) VALUES ($1,'{}'::text[],$2)
-     ON CONFLICT (setting_key, projects) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,
-    [IDLE_KEY, String(minutes)],
-  )
-  idleCache = { value: minutes, at: Date.now() }
+export async function setIdleTimeoutMinutes(value, options = {}) {
+  const minutes = await saveIdleTimeoutMinutes(value, options)
+  idleCache.clear()
   return minutes
 }
 
@@ -107,17 +107,21 @@ export async function listActiveSessions(userId) {
   return rows
 }
 
-export async function expireIdleSessions(userId, minutes) {
+export async function expireIdleSessions(userId, minutes, loginProject) {
   const params = [minutes]
-  let userClause = ''
+  let extraClause = ''
   if (userId) {
-    userClause = ' AND user_id=$2'
+    extraClause += ' AND user_id=$2'
     params.push(userId)
+  }
+  if (loginProject !== undefined) {
+    extraClause += ` AND login_project IS NOT DISTINCT FROM $${params.length + 1}`
+    params.push(loginProject || null)
   }
   const { rowCount } = await pool.query(
     `UPDATE user_sessions SET ended_at=now(), end_reason='idle'
      WHERE ended_at IS NULL AND expires_at > now()
-       AND last_seen_at < now() - make_interval(mins => $1::int)${userClause}`, params,
+       AND last_seen_at < now() - make_interval(mins => $1::int)${extraClause}`, params,
   )
   return rowCount
 }
@@ -179,8 +183,40 @@ export async function kickSession(id) {
   }
 }
 
+let idleCleanupTimer = null
+
+export async function sweepIdleSessions() {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT login_project FROM user_sessions
+     WHERE ended_at IS NULL AND expires_at > now()`)
+  let ended = 0
+  for (const row of rows) {
+    const loginProject = row.login_project || null
+    const minutes = await getIdleTimeoutMinutes(loginProject ? [loginProject] : [])
+    ended += await expireIdleSessions(null, minutes, loginProject)
+  }
+  return ended
+}
+
+export function startIdleSessionCleanup() {
+  if (idleCleanupTimer) return
+  const run = () => sweepIdleSessions().catch((err) => {
+    console.error('[sessions] 空闲会话清理失败:', err?.message || err)
+  })
+  run()
+  idleCleanupTimer = setInterval(run, 30_000)
+  idleCleanupTimer.unref?.()
+}
+
+export function stopIdleSessionCleanup() {
+  if (!idleCleanupTimer) return
+  clearInterval(idleCleanupTimer)
+  idleCleanupTimer = null
+}
+
 export async function getOnlineSessions(projects, companies) {
   const targets = projects?.length ? projects : null
+  const idleMinutes = await getIdleTimeoutMinutes(targets || [])
   const companyNames = companies?.length ? companies : null
   const [sessions, byProject] = await Promise.all([
     pool.query(
@@ -194,10 +230,11 @@ export async function getOnlineSessions(projects, companies) {
        LEFT JOIN roles r ON r.code = u.role_code
        LEFT JOIN projects p ON p.code = s.login_project
        WHERE s.ended_at IS NULL AND s.expires_at > now()
+         AND s.last_seen_at >= now() - make_interval(mins => $3::int)
          AND ($1::text[] IS NULL OR COALESCE(s.login_project, 'ALL') = ANY($1::text[]))
          AND ($2::text[] IS NULL OR btrim(u.company_name) = ANY($2::text[]))
        ORDER BY s.login_at DESC`,
-      [targets, companyNames],
+      [targets, companyNames, idleMinutes],
     ),
     pool.query(
       `SELECT COALESCE(s.login_project, 'ALL') AS project_code,
@@ -208,12 +245,13 @@ export async function getOnlineSessions(projects, companies) {
        LEFT JOIN users u ON u.id = s.user_id
        LEFT JOIN projects p ON p.code = s.login_project
        WHERE s.ended_at IS NULL AND s.expires_at > now()
+         AND s.last_seen_at >= now() - make_interval(mins => $3::int)
          AND ($1::text[] IS NULL OR COALESCE(s.login_project, 'ALL') = ANY($1::text[]))
          AND ($2::text[] IS NULL OR btrim(u.company_name) = ANY($2::text[]))
        GROUP BY COALESCE(s.login_project, 'ALL'), COALESCE(p.name, '全部项目'),
                 COALESCE(NULLIF(btrim(p.company_name), ''), NULLIF(btrim(u.company_name), ''), '')
        ORDER BY count DESC, project_code, company_name`,
-      [targets, companyNames],
+      [targets, companyNames, idleMinutes],
     ),
   ])
   return { total: sessions.rows.length, by_project: byProject.rows, sessions: sessions.rows }

@@ -1,10 +1,12 @@
 // 登录/刷新/登出/当前用户（见 docs/API契约.md 第 1 节）
 import { Router } from 'express'
+import bcrypt from 'bcryptjs'
+import { config } from '../config/index.js'
 import { pool } from '../db/pool.js'
 import { ok, fail, ERR } from '../utils/resp.js'
 import { asyncHandler } from '../middleware/error.js'
 import { validate } from '../middleware/validate.js'
-import { loginRules, refreshRules } from '../schemas/auth.js'
+import { loginRules, refreshRules, changePasswordRules } from '../schemas/auth.js'
 import { authRequired, loadProfile, signAccess, signRefresh, verifyToken } from '../middleware/auth.js'
 import {
   verifyLogin, findUserById, profileOf, assertLoginProject, assertLoginCompany, listLoginProjects,
@@ -17,18 +19,55 @@ import { getProjectCompanyName, assertOnlineUserLimit } from '../services/licens
 
 const router = Router()
 
+// Refresh Token 放入 HttpOnly Cookie：JS 无法读取，降低 XSS 窃取长期凭证的风险。
+const REFRESH_COOKIE = 'issuests_refresh'
+const readRefreshCookie = (req) => {
+  for (const part of String(req.headers?.cookie || '').split(';')) {
+    const idx = part.indexOf('=')
+    if (idx < 0) continue
+    if (part.slice(0, idx).trim() === REFRESH_COOKIE) {
+      try { return decodeURIComponent(part.slice(idx + 1).trim()) } catch { return part.slice(idx + 1).trim() }
+    }
+  }
+  return null
+}
+const parseTtlMs = (ttl) => {
+  const m = /^(\d+)([smhd])$/.exec(String(ttl || ''))
+  if (!m) return 7 * 24 * 60 * 60 * 1000
+  return Number(m[1]) * { s: 1000, m: 60000, h: 3600000, d: 86400000 }[m[2]]
+}
+// COOKIE_SECURE 优先；未显式设置时跟随 TLS_ENABLED，两者都没配才回退到“生产环境默认开启”。
+const cookieSecureRaw = process.env.COOKIE_SECURE
+const cookieSecureSet = cookieSecureRaw !== undefined && String(cookieSecureRaw).trim() !== ''
+const tlsEnabledRaw = process.env.TLS_ENABLED
+const tlsEnabled = tlsEnabledRaw === undefined || String(tlsEnabledRaw).trim() === ''
+  ? undefined
+  : ['1', 'true', 'yes'].includes(String(tlsEnabledRaw).trim().toLowerCase())
+const cookieSecure = cookieSecureSet
+  ? ['1', 'true', 'yes'].includes(String(cookieSecureRaw).trim().toLowerCase())
+  : (tlsEnabled !== undefined ? tlsEnabled : config.env === 'production')
+const refreshCookieOptions = {
+  httpOnly: true,
+  sameSite: 'strict',
+  secure: cookieSecure,
+  path: '/api/auth',
+  maxAge: parseTtlMs(config.jwt.refreshTtl),
+}
+
 // 轻量登录限流：按 IP + 账号统计失败次数，连续失败后锁定一段时间。
 const LOGIN_WINDOW_MS = 15 * 60 * 1000
 const LOGIN_MAX_FAILURES = 10
 const loginAttempts = new Map()
-const attemptKey = (req) => `${req.ip || req.socket?.remoteAddress || '?'}:${String(req.body?.username || '').trim().toLowerCase()}`
+// 优先取 nginx 写入的 X-Real-IP（由代理覆盖，客户端无法伪造），否则用 Express 解析后的 req.ip。
+const clientIp = (req) => String(req.get('x-real-ip') || req.ip || req.socket?.remoteAddress || '?').trim()
+const attemptKey = (req) => `${clientIp(req)}:${String(req.body?.username || '').trim().toLowerCase()}`
 
 function loginLimiter(req, res, next) {
   const key = attemptKey(req)
   const now = Date.now()
   const rec = loginAttempts.get(key)
   if (rec && rec.blockedUntil > now) {
-    return fail(res, 429, ERR.UNAUTHORIZED, '登录失败次数过多，请稍后再试')
+    return fail(res, 429, ERR.RATE_LIMIT, '登录失败次数过多，请稍后再试')
   }
   if (rec && now - rec.first > LOGIN_WINDOW_MS) loginAttempts.delete(key)
   // 定期清理过期记录，避免内存无限增长。
@@ -75,7 +114,8 @@ router.post('/login', loginRules, validate, loginLimiter, asyncHandler(async (re
   const user = await authenticatedUser(req)
   await assertLoginCompany(user, company, project)
   await assertLoginProject(user, project)
-  const idleMinutes = await getIdleTimeoutMinutes()
+  const loginProjectCode = String(project || '').trim()
+  const idleMinutes = await getIdleTimeoutMinutes(loginProjectCode ? [loginProjectCode] : [])
   await expireIdleSessions(user.id, idleMinutes)
   const activeSessions = await listActiveSessions(user.id)
   if (activeSessions.length && !forceLogout) {
@@ -100,18 +140,21 @@ router.post('/login', loginRules, validate, loginLimiter, asyncHandler(async (re
     accessJti,
     refreshJti,
   })
+  res.cookie(REFRESH_COOKIE, signRefresh({ sub: String(user.id), username: user.username, sid: String(session.id) }, refreshJti), refreshCookieOptions)
   ok(res, {
     accessToken: signAccess({ sub: String(user.id), username: user.username, sid: String(session.id) }, accessJti),
-    refreshToken: signRefresh({ sub: String(user.id), username: user.username, sid: String(session.id) }, refreshJti),
     loginProject: project || null,
     user: profile,
-    idleTimeoutMinutes: await getIdleTimeoutMinutes(),
+    mustChangePassword: !!profile.must_change_password,
+    idleTimeoutMinutes: idleMinutes,
   })
 }))
 
 // POST /api/auth/refresh —— 用 Refresh Token 换新 Access Token
 router.post('/refresh', refreshRules, validate, asyncHandler(async (req, res) => {
-  const { refreshToken } = req.body
+  // 优先使用 HttpOnly Cookie；body 传参仅用于兼容旧客户端。
+  const refreshToken = readRefreshCookie(req) || req.body?.refreshToken
+  if (!refreshToken) return fail(res, 401, ERR.UNAUTHORIZED, '缺少 Refresh Token')
   let payload
   try {
     payload = verifyToken(refreshToken, 'refresh')
@@ -134,13 +177,34 @@ router.post('/refresh', refreshRules, validate, asyncHandler(async (req, res) =>
     accessToken: signAccess({ sub: String(user.id), username: user.username, sid: String(session.id) }, accessJti),
     loginProject: session.login_project || null,
     user: await profileOf(user, session.login_project || null),
-    idleTimeoutMinutes: await getIdleTimeoutMinutes(),
+    idleTimeoutMinutes: await getIdleTimeoutMinutes(session.login_project ? [session.login_project] : []),
   })
 }))
 
+// POST /api/auth/change-password —— 首次登录强制改密（也可由用户主动调用）
+router.post('/change-password', authRequired, loadProfile, changePasswordRules, validate,
+  asyncHandler(async (req, res) => {
+    const { old_password: oldPassword, new_password: newPassword } = req.body
+    if (oldPassword === newPassword) {
+      return fail(res, 400, ERR.VALIDATION, '新密码不得与原密码相同', [{ field: 'new_password' }])
+    }
+    const user = await findUserById(req.auth.uid)
+    if (!user || typeof user.password_hash !== 'string') {
+      return fail(res, 401, ERR.UNAUTHORIZED, '账号不存在')
+    }
+    if (!(await bcrypt.compare(oldPassword, user.password_hash))) {
+      return fail(res, 400, ERR.VALIDATION, '原密码不正确', [{ field: 'old_password' }])
+    }
+    await pool.query('UPDATE users SET password_hash=$1, must_change_password=$2::boolean WHERE id=$3',
+      [bcrypt.hashSync(newPassword, 10), false, req.auth.uid])
+    console.info(`[audit] 用户 ${user.username} 修改了登录密码`)
+    ok(res, { mustChangePassword: false }, '密码已修改')
+  }))
+
 // POST /api/auth/logout —— 登录态；撤销传入的 Refresh Token（可选）
 router.post('/logout', authRequired, asyncHandler(async (req, res) => {
-  const refreshToken = req.body?.refreshToken
+  res.clearCookie(REFRESH_COOKIE, { path: '/api/auth', sameSite: 'strict', secure: cookieSecure })
+  const refreshToken = readRefreshCookie(req) || req.body?.refreshToken
   if (refreshToken) {
     try {
       const payload = verifyToken(refreshToken, 'refresh')
@@ -158,10 +222,11 @@ router.post('/logout', authRequired, asyncHandler(async (req, res) => {
 
 // GET /api/auth/me —— 当前用户/角色/权限位/可见项目
 router.get('/me', authRequired, loadProfile, asyncHandler(async (req, res) => {
+  const loginProject = await getSessionLoginProject(req.auth?.sid)
   ok(res, {
     ...req.profile,
-    loginProject: await getSessionLoginProject(req.auth?.sid),
-    idleTimeoutMinutes: await getIdleTimeoutMinutes(),
+    loginProject,
+    idleTimeoutMinutes: await getIdleTimeoutMinutes(loginProject ? [loginProject] : []),
   })
 }))
 

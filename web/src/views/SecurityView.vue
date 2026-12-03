@@ -2,10 +2,11 @@
 // 用户与权限：用户管理 + 角色/权限位/预警规则 + 角色权限矩阵 + 系统设置 + 系统状态监控
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { View, Hide } from '@element-plus/icons-vue'
 import BackHome from '@/components/BackHome.vue'
 import BackupPathPicker from '@/components/BackupPathPicker.vue'
 import LicenseManager from '@/components/LicenseManager.vue'
-import http from '@/api/http'
+import http, { resetImportConfig } from '@/api/http'
 import { useAuthStore } from '@/store/auth'
 import { SECURITY_TAB_PERM } from '@/permissionMenus'
 import {
@@ -14,6 +15,7 @@ import {
   getRoleActionPerms, putRoleActionPerms,
   getIssueExportLimit, putIssueExportLimit, getDefaultUserPassword, putDefaultUserPassword,
   getPlanExportLimit, putPlanExportLimit, getReportExportLimit, putReportExportLimit,
+  getExcelImportSettings, putExcelImportSettings,
   getTodoDueDays, putTodoDueDays, getTodoStatuses, putTodoStatuses,
   getCodeRuleFields, getCodeRules, putCodeRules,
 } from '@/api/security'
@@ -29,33 +31,42 @@ import {
   getBackupConfig, saveBackupConfig as saveBackupConfigApi, getBackupStats,
   listBackupRecords, runBackup as runBackupApi, restoreBackup as restoreBackupApi,
   restoreBackupFile as restoreBackupFileApi, downloadBackup as downloadBackupApi,
+  deleteBackupRecord as deleteBackupRecordApi,
 } from '@/api/backup'
 
 const auth = useAuthStore()
 const isSystemAdminRole = (code, name) => code === 'R01' || name === '管理员'
 const currentIsSystemAdmin = computed(() => isSystemAdminRole(auth.user?.role_code, auth.user?.role))
 // 二级菜单权限（一级总权限已移除，统一按页签级权限位判断）。
-const canUsers = auth.has(SECURITY_TAB_PERM.users)
-const canRoles = auth.has(SECURITY_TAB_PERM.roles)
+// 权限一律用 computed：令牌刷新后用户档案会更新，界面权限需随之重算。
+const canUsers = computed(() => auth.has(SECURITY_TAB_PERM.users))
+const canRoles = computed(() => auth.has(SECURITY_TAB_PERM.roles))
 // 权限位菜单按权限位判断；权限位字典的写操作仍由后端限制管理员。
-const canPerms = auth.has(SECURITY_TAB_PERM.permissions)
-const canMatrix = auth.has(SECURITY_TAB_PERM.matrix)
-const canButtonData = auth.has(SECURITY_TAB_PERM.buttonData)
-const canAlerts = auth.has(['DASH_ALERT', SECURITY_TAB_PERM.alerts])
-const canSettings = auth.has(SECURITY_TAB_PERM.settings)
+const canPerms = computed(() => auth.has(SECURITY_TAB_PERM.permissions))
+const canMatrix = computed(() => auth.has(SECURITY_TAB_PERM.matrix))
+const canButtonData = computed(() => auth.has(SECURITY_TAB_PERM.buttonData))
+const canUserWrite = computed(() => canUsers.value && auth.has('USER_MANAGE'))
+const canRoleWrite = computed(() => canRoles.value && auth.has('ROLE_MANAGE'))
+const canMatrixWrite = computed(() => canMatrix.value && auth.has('PERMISSION_MANAGE'))
+const canButtonWrite = computed(() => canButtonData.value && auth.has('PERMISSION_MANAGE'))
+const canPermWrite = computed(() => canPerms.value && currentIsSystemAdmin.value)
+const canAlerts = computed(() => auth.has(SECURITY_TAB_PERM.alerts))
+const canAlertWrite = computed(() => auth.has('DASH_ALERT'))
+const canSettings = computed(() => auth.has(SECURITY_TAB_PERM.settings))
 // 用户监控按权限位开放，非管理员也可查看在线用户并强制下线；系统状态监控仍限系统管理员。
-const canUserMonitor = auth.has(SECURITY_TAB_PERM.userMonitor)
+const canUserMonitor = computed(() => auth.has(SECURITY_TAB_PERM.userMonitor))
 const canSystemMonitor = computed(() => auth.has(SECURITY_TAB_PERM.systemMonitor) && currentIsSystemAdmin.value)
 const canBackup = computed(() => auth.has(SECURITY_TAB_PERM.backup) && currentIsSystemAdmin.value)
 const canLicense = computed(() => auth.has(SECURITY_TAB_PERM.license) && currentIsSystemAdmin.value)
-const canMonitor = computed(() => canUserMonitor || canSystemMonitor.value)
-const canSecurity = canUsers || canMatrix || canButtonData || canSettings || canMonitor.value || canBackup.value || canLicense.value
-const canArchive = canRoles || canPerms || canButtonData
+const canMonitor = computed(() => canUserMonitor.value || canSystemMonitor.value)
+const canSecurity = computed(() => canUsers.value || canMatrix.value || canButtonData.value
+  || canSettings.value || canMonitor.value || canBackup.value || canLicense.value)
+const canArchive = computed(() => canRoles.value || canPerms.value || canButtonData.value)
 const canAlert = canAlerts
-const tab = ref(canUsers ? 'users' : canRoles ? 'roles' : canPerms ? 'permissions'
-  : canMatrix ? 'matrix' : canButtonData ? 'button-data' : canAlerts ? 'alerts'
-    : canUserMonitor ? 'user-monitor' : canSettings ? 'settings' : canMonitor.value ? 'monitor' : canBackup.value ? 'backup'
-      : canLicense.value ? 'license' : 'users')
+const tab = ref(canUsers.value ? 'users' : canRoles.value ? 'roles' : canPerms.value ? 'permissions'
+  : canMatrix.value ? 'matrix' : canButtonData.value ? 'button-data' : canAlerts.value ? 'alerts'
+    : canUserMonitor.value ? 'user-monitor' : canSettings.value ? 'settings' : canMonitor.value ? 'monitor'
+      : canBackup.value ? 'backup' : canLicense.value ? 'license' : 'users')
 
 // ---------- 基础数据 ----------
 const users = ref([])
@@ -74,6 +85,9 @@ const projects = ref([])
 const personnelOptions = ref([]) // { value: personnel_code, label: 姓名 }
 const matrix = reactive({}) // role_code -> Set(perm_code)
 const savingRole = ref('')
+const matrixCopyDialog = ref(false)
+const matrixCopyTargets = ref([])
+const matrixCopySaving = ref(false)
 const loading = ref(false)
 
 const monitor = ref(null)
@@ -96,6 +110,7 @@ let monitorTimer = null
 const backupLoading = ref(false)
 const backupSaving = ref(false)
 const backupRunning = ref(false)
+const backupDeletingId = ref(null)
 const backupConfig = reactive({
   enabled: false, frequency: 'daily', hour: 2, minute: 0, interval_hours: 24,
   scope: 'all', projects: [], backup_dir: '', retention_days: 30,
@@ -120,7 +135,7 @@ const settingsProjectFilter = ref([])
 const visibleProjects = () => projects.value.filter((p) => p.enabled !== false && (!auth.scope || auth.scope.includes(p.code)))
 const projectOptions = computed(() => visibleProjects().map((p) => ({ value: p.code, label: `${p.code} ${p.name}` })))
 const projectSelectOptions = computed(() => [
-  ...(auth.scope ? [] : [{ value: 'ALL', label: '全部项目（ALL）' }]),
+  ...(currentIsSystemAdmin.value ? [{ value: 'ALL', label: '全部项目（ALL）' }] : []),
   ...projectOptions.value,
 ])
 const backupProjectOptions = computed(() => projectOptions.value)
@@ -172,8 +187,6 @@ const settingsScopeLabel = computed(() => {
 const settingsFieldsDisabled = computed(() =>
   !currentIsSystemAdmin.value
   && (!settingsTargetProjects.value.length || settingsTargetProjects.value.includes('ALL')))
-// 自动下线是全局会话安全配置，仅管理员可维护。
-const idleConfigDisabled = computed(() => !currentIsSystemAdmin.value)
 
 const roleName = (code) => roles.value.find((r) => r.code === code)?.name ?? code
 const roleColor = (code) => roles.value.find((r) => r.code === code)?.color
@@ -187,24 +200,24 @@ async function loadBase() {
   personnelOptions.value = pers.filter((x) => x.enabled !== false && x.code && x.name)
     .map((x) => ({ value: x.code, label: x.name }))
   // 角色列表与权限字典独立加载：任一接口失败不影响另一份数据（矩阵页需要两者）。
-  if (canRoles || canMatrix) {
+  if (canRoles.value || canMatrix.value) {
     try { roles.value = await listRoles() } catch { /* 单页签加载失败不阻断其他数据 */ }
   }
-  if (canPerms || canMatrix || canRoles) {
+  if (canPerms.value || canMatrix.value || canRoles.value) {
     try { perms.value = await listPermissions() } catch { /* 权限字典加载失败单独处理 */ }
   }
-  if (canAlerts) {
+  if (canAlerts.value) {
     await loadAlertOptions()
     await loadAlerts()
   }
-  if (canButtonData) {
+  if (canButtonData.value) {
     try {
       const cfg = await http.get('/config/fields', { params: { scope: 1 } })
       customFields.value = cfg.customFields || []
     } catch { /* 自定义字段加载失败不阻断页面其他数据 */ }
     const assignableRoles = (list) => (list || []).filter((r) => !isSystemAdminRole(r.code, r.name))
     try {
-      buttonDataRoleOptions.value = assignableRoles(await listRoles('ALL'))
+      buttonDataRoleOptions.value = assignableRoles(await listRoles())
     } catch {
       buttonDataRoleOptions.value = assignableRoles(roles.value)
     }
@@ -212,18 +225,23 @@ async function loadBase() {
 }
 
 async function loadRoles() {
-  if (!canRoles && !canMatrix) return
+  if (!canRoles.value && !canMatrix.value) return
   roles.value = await listRoles()
 }
 
 async function loadAlertOptions() {
-  if (!canAlerts) return
+  if (!canAlerts.value) return
   try { alertRuleOptions.value = await listAlertRuleOptions(alertModule.value) } catch { /* 选项加载失败不阻断规则列表 */ }
 }
 
 async function loadAlerts() {
-  if (!canAlerts) return
+  if (!canAlerts.value) return
   alertRules.value = await listAlertRules(alertProjectFilter.value, alertModule.value)
+}
+
+function onAlertProjectChange(value) {
+  alertProjectFilter.value = value ? [value] : []
+  loadAlerts()
 }
 
 async function onAlertModuleChange() {
@@ -304,6 +322,7 @@ const alertFormRules = {
 }
 
 async function saveAlertRule(row) {
+  if (!canAlertWrite) return
   if (row.preset) return ElMessage.warning('系统预置预警规则不允许修改')
   const snapshot = { ...row }
   try {
@@ -339,6 +358,7 @@ function onAlertKeyChange() {
 }
 
 async function saveNewAlertRule() {
+  if (!canAlertWrite) return
   if (alertFormRef.value) await alertFormRef.value.validate()
   const option = alertOptionOf(alertForm.key)
   alertSaving.value = true
@@ -361,6 +381,7 @@ async function saveNewAlertRule() {
 }
 
 async function removeAlertRule(row) {
+  if (!canAlertWrite) return
   if (row.preset) return ElMessage.warning('系统预置预警规则不允许删除')
   await ElMessageBox.confirm(`确认删除规则「${row.label}」？`, '删除', { type: 'warning' })
   try {
@@ -373,17 +394,17 @@ async function removeAlertRule(row) {
 }
 
 async function loadUsers() {
-  if (!canUsers) return
+  if (!canUsers.value) return
   users.value = await listUsers(usersProjectFilter.value)
 }
 
 async function loadAllUsers() {
-  if (!canUsers) return
+  if (!canUsers.value) return
   allUsers.value = await listUsers()
 }
 
 async function loadMatrix() {
-  if (!canMatrix || !matrixTargetProject.value) return
+  if (!canMatrix.value || !matrixTargetProject.value) return
   const rows = await getRolePerms(matrixTargetProject.value)
   for (const r of roles.value) matrix[r.code] = new Set()
   for (const row of rows) (matrix[row.role_code] ??= new Set()).add(row.perm_code)
@@ -392,6 +413,10 @@ async function loadMatrix() {
 function onMatrixProjectChange() {
   matrixTargetRoles.value = []
   loadMatrix()
+}
+
+function onMatrixRoleChange(value) {
+  matrixTargetRoles.value = value ? [value] : []
 }
 
 // ---------- 用户表单 ----------
@@ -531,7 +556,7 @@ const permGroups = computed(() => {
 })
 
 // 管理员角色（R01）的权限列仅系统管理员角色可修改。
-const canEditRolePerms = (roleCode) => !isSystemAdminRole(roleCode) || currentIsSystemAdmin.value
+const canEditRolePerms = (roleCode) => !isSystemAdminRole(roleCode, roleName(roleCode)) || currentIsSystemAdmin.value
 
 function togglePerm(roleCode, permCode, checked) {
   if (!matrixRoleSelected.value || !canEditRolePerms(roleCode)) return
@@ -566,13 +591,54 @@ async function saveRole(roleCode) {
 
 const rowsOfRole = (roleCode) => assignablePerms.value.filter((p) => matrix[roleCode]?.has(p.code)).length
 
+// 复制仅以当前项目+角色过滤条件选中的角色为来源，目标限定同一项目内可编辑的非管理员角色。
+const matrixCopyRoleOptions = computed(() => matrixProjectRoles.value.filter((r) =>
+  r.code !== matrixTargetRoles.value[0] && !isSystemAdminRole(r.code, r.name) && canEditRolePerms(r.code)))
+
+function openMatrixCopyDialog() {
+  const source = matrixTargetRoles.value[0]
+  if (!source || !matrixTargetProject.value) return ElMessage.warning('请先选择项目和角色')
+  if (!canEditRolePerms(source)) return ElMessage.warning('管理员角色的权限仅系统管理员角色可修改')
+  matrixCopyTargets.value = []
+  matrixCopyDialog.value = true
+}
+
+async function copyMatrixPerms() {
+  const source = matrixTargetRoles.value[0]
+  if (!source || !matrixTargetProject.value) return ElMessage.warning('请先选择项目和角色')
+  if (!matrixCopyTargets.value.length) return ElMessage.warning('请选择要复制到的角色')
+  const sourceCodes = [...(matrix[source] || [])]
+  if (!canEditRolePerms(source)) return ElMessage.warning('管理员角色的权限仅系统管理员角色可修改')
+  const assignable = new Set(assignablePerms.value.map((p) => p.code))
+  const codes = sourceCodes.filter((c) => assignable.has(c))
+  matrixCopySaving.value = true
+  try {
+    for (const target of matrixCopyTargets.value) {
+      if (!canEditRolePerms(target)) continue
+      await putRolePerms(target, codes, matrixTargetProject.value)
+    }
+    ElMessage.success(`已从 ${roleName(source)} 复制 ${codes.length} 项菜单权限到 ${matrixCopyTargets.value.length} 个角色`)
+    matrixCopyDialog.value = false
+    matrixCopyTargets.value = []
+    await loadMatrix()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    matrixCopySaving.value = false
+  }
+}
+
 // ---------- 按钮权限 ----------
 const BUTTON_GROUP_DEFS = [
-  { code: 'plan', label: '项目计划', codes: ['PLAN_CREATE', 'PLAN_IMPORT', 'PLAN_EDIT', 'PLAN_DELETE', 'PLAN_EXPORT'] },
+  { code: 'plan', label: '项目计划', codes: ['PLAN_CREATE', 'PLAN_BATCH_CREATE', 'PLAN_BATCH_EDIT',
+    'PLAN_SAVE', 'PLAN_DELETE_SELECTED', 'PLAN_CLEAR_DRAFT', 'PLAN_COLUMN_SETTING', 'PLAN_LOCK',
+    'PLAN_HIDE_TABLE', 'PLAN_SHOW_GANTT', 'PLAN_LOAD_MATRIX', 'PLAN_IMPORT',
+    'PLAN_VERSION_CHANGE', 'PLAN_EXPORT', 'PLAN_VERSION_DELETE'] },
   { code: 'issue', label: '问题跟踪', codes: ['ISSUE_CREATE', 'ISSUE_EDIT', 'ISSUE_DELETE',
     'ISSUE_BATCH', 'ISSUE_IMPORT', 'DATA_EXPORT', 'ISSUE_LOG'] },
   { code: 'stats', label: '统计报表', codes: ['DATA_EXPORT'] },
   { code: 'archive', label: '基础档案设置', codes: ['ARCHIVE_CREATE', 'ARCHIVE_EDIT', 'ARCHIVE_DELETE'] },
+  { code: 'dashboard', label: '工作台按钮权限', codes: ['DASH_NOTICE', 'DASH_TODO'] },
 ]
 const FIELD_MODE_OPTIONS = [
   { value: 'edit', label: '可编辑' },
@@ -585,7 +651,7 @@ const FIELD_PERM_DEFS = {
     { key: 'start_date', label: '开始日期' }, { key: 'end_date', label: '完成日期' },
     { key: 'actual_start_date', label: '实际开始' }, { key: 'actual_end_date', label: '实际完成' },
     { key: 'day_rate', label: '人天单价' }, { key: 'adjusted_hours', label: '调整工时' },
-    { key: 'note', label: '备注' },
+    { key: 'meeting_board', label: '会议看板' }, { key: 'note', label: '备注' },
   ],
   issue: [
     { key: 'stage', label: '阶段' }, { key: 'type', label: '类型' }, { key: 'module', label: '模块' },
@@ -595,6 +661,7 @@ const FIELD_PERM_DEFS = {
     { key: 'developer', label: '开发人员' }, { key: 'solution', label: '开发方案' }, { key: 'pending_test', label: '待测试' },
     { key: 'resolved_at', label: '实际完成' }, { key: 'customer_test', label: '客户测试' },
     { key: 'customer_test_done', label: '客户测试完成' },
+    { key: 'meeting_board', label: '会议看板' },
   ],
   stats: [], archive: [],
 }
@@ -610,6 +677,9 @@ for (const g of BUTTON_GROUP_DEFS) {
 }
 const buttonDataLoading = ref(false)
 const buttonDataSaving = ref(false)
+const buttonCopyDialog = ref(false)
+const buttonCopyTargets = ref([])
+const buttonCopySaving = ref(false)
 const buttonPermDefs = computed(() => perms.value.filter((p) => !p.is_menu && !p.no_assign))
 const groupPermDefs = (groupCode) => {
   const codes = BUTTON_GROUP_DEFS.find((g) => g.code === groupCode)?.codes || []
@@ -633,8 +703,22 @@ const fieldDefsOf = (groupCode) => {
 const canEditButtonRoles = computed(() => buttonDataRoles.value.length > 0
   && buttonDataRoles.value.every((code) => canEditRolePerms(code)))
 
+// 复制目标限定当前项目范围内可编辑的非管理员角色，来源为当前选中的单个角色。
+const buttonCopyRoleOptions = computed(() => {
+  const selected = buttonDataProjects.value
+  const all = selected.includes('ALL')
+  const source = buttonDataRoles.value[0]
+  return buttonDataRoleOptions.value.filter((r) => {
+    if (!all && selected.length) {
+      const own = roles.value.find((x) => x.code === r.code)?.projects || r.projects || []
+      if (!own.includes('ALL') && !selected.some((p) => own.includes(p))) return false
+    }
+    return r.code !== source && canEditRolePerms(r.code) && !isSystemAdminRole(r.code, r.name)
+  })
+})
+
 async function loadRoleButtonData() {
-  if (!canButtonData || !buttonDataRoles.value.length || !buttonDataProjects.value.length) return
+  if (!canButtonData.value || !buttonDataRoles.value.length || !buttonDataProjects.value.length) return
   buttonDataLoading.value = true
   try {
     const res = await getRoleActionPerms(buttonDataRoles.value, buttonDataProjects.value)
@@ -659,7 +743,55 @@ async function loadRoleButtonData() {
     buttonDataLoading.value = false
   }
 }
-watch([buttonDataRoles, buttonDataProjects], () => { if (canButtonData) loadRoleButtonData() })
+watch([buttonDataRoles, buttonDataProjects], () => { if (canButtonData.value) loadRoleButtonData() })
+
+function onButtonDataProjectChange(value) {
+  buttonDataProjects.value = value ? [value] : []
+}
+
+function onButtonDataRoleChange(value) {
+  buttonDataRoles.value = value ? [value] : []
+}
+
+function openButtonCopyDialog() {
+  const source = buttonDataRoles.value[0]
+  if (!source || !buttonDataProjects.value.length) return ElMessage.warning('请先选择项目和角色')
+  if (!canEditButtonRoles.value) return ElMessage.warning('当前角色不可编辑')
+  buttonCopyTargets.value = []
+  buttonCopyDialog.value = true
+}
+
+async function copyButtonPerms() {
+  const source = buttonDataRoles.value[0]
+  if (!source || !buttonDataProjects.value.length) return ElMessage.warning('请先选择项目和角色')
+  if (!buttonCopyTargets.value.length) return ElMessage.warning('请选择要复制到的角色')
+  buttonCopySaving.value = true
+  try {
+    const res = await getRoleActionPerms([source], buttonDataProjects.value)
+    const grants = res?.grants || []
+    const buttonCodes = [...new Set(grants.flatMap((g) => g.button_codes || []))]
+    const fieldRulesMap = new Map()
+    for (const rule of grants.flatMap((g) => g.field_rules || [])) {
+      fieldRulesMap.set(`${rule.module}:${rule.field_key}`, {
+        module: rule.module, field_key: rule.field_key, mode: rule.mode,
+      })
+    }
+    await putRoleActionPerms({
+      role_codes: buttonCopyTargets.value,
+      project_codes: buttonDataProjects.value,
+      button_codes: buttonCodes,
+      field_rules: [...fieldRulesMap.values()],
+    })
+    ElMessage.success(`已从 ${roleName(source)} 复制 ${buttonCodes.length} 项按钮权限、${fieldRulesMap.size} 项字段权限到 ${buttonCopyTargets.value.length} 个角色`)
+    buttonCopyDialog.value = false
+    buttonCopyTargets.value = []
+    await loadRoleButtonData()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    buttonCopySaving.value = false
+  }
+}
 
 async function saveButtonData() {
   if (!canEditButtonRoles.value) return ElMessage.warning('管理员角色的权限仅系统管理员角色可修改')
@@ -692,9 +824,15 @@ const settingsSubTab = ref('plan')
 const exportLimit = ref(0)
 const planExportLimit = ref(0)
 const reportExportLimit = ref(0)
+const importMaxMb = ref(20)
+const importTimeoutSeconds = ref(15)
+const importSaving = ref(false)
 const defaultPassword = ref('')
 const defaultPasswordMeta = ref(null)
-const defaultPasswordDisabled = computed(() => !currentIsSystemAdmin.value)
+const defaultPasswordType = ref('password')
+const canConfigureDefaultPassword = computed(() => canSettings.value && auth.has('USER_MANAGE'))
+const defaultPasswordDisabled = computed(() =>
+  !canConfigureDefaultPassword.value || settingsFieldsDisabled.value)
 const settingsSaving = ref(false)
 const passwordSaving = ref(false)
 const todoDueDays = ref(7)
@@ -776,12 +914,13 @@ function codeRulePreview(config, type) {
 }
 
 async function loadSettings() {
-  if (!canSettings) return
+  if (!canSettings.value) return
   const projects = settingsTargetProjects.value
-  const [limit, planLimit, reportLimit, password, days, statuses, rules,
+  const [limit, planLimit, reportLimit, importCfg, password, days, statuses, rules,
     projectFields, personnelFields, issueFields, cfg] = await Promise.all([
     getIssueExportLimit(projects), getPlanExportLimit(projects), getReportExportLimit(projects),
-    currentIsSystemAdmin.value ? getDefaultUserPassword(projects) : Promise.resolve(null),
+    currentIsSystemAdmin.value ? getExcelImportSettings() : Promise.resolve(null),
+    canConfigureDefaultPassword.value ? getDefaultUserPassword(projects) : Promise.resolve(null),
     getTodoDueDays(projects), getTodoStatuses(projects),
     getCodeRules(projects), getCodeRuleFields('project'), getCodeRuleFields('personnel'),
     getCodeRuleFields('issue'), http.get('/config/fields'),
@@ -789,7 +928,12 @@ async function loadSettings() {
   exportLimit.value = limit
   planExportLimit.value = planLimit
   reportExportLimit.value = reportLimit
+  if (importCfg) {
+    importMaxMb.value = importCfg.max_mb
+    importTimeoutSeconds.value = importCfg.timeout_seconds
+  }
   defaultPassword.value = ''
+  defaultPasswordType.value = 'password'
   defaultPasswordMeta.value = password
   todoDueDays.value = days
   todoStatuses.value = statuses
@@ -800,6 +944,9 @@ async function loadSettings() {
   codeRuleFieldsByType.issue = issueFields
   todoStatusOptions.value = (cfg.dicts?.status || []).map((s) => s.value)
 }
+
+const alertRuleDisabled = (row) => row.preset || !canAlertWrite
+  || (!currentIsSystemAdmin.value && (row.projects || []).includes('ALL'))
 
 function checkSettingsTarget() {
   const codes = settingsTargetProjects.value
@@ -842,6 +989,11 @@ const saveIssueExportLimit = () => saveExportLimit('issue')
 const savePlanExportLimit = () => saveExportLimit('plan')
 const saveReportExportLimit = () => saveExportLimit('report')
 
+function toggleDefaultPasswordType() {
+  if (defaultPasswordDisabled.value) return
+  defaultPasswordType.value = defaultPasswordType.value === 'password' ? 'text' : 'password'
+}
+
 async function saveDefaultPassword() {
   const value = String(defaultPassword.value || '').trim()
   if (value.length < 6 || value.length > 64) return ElMessage.warning('默认密码须为 6~64 位')
@@ -856,6 +1008,28 @@ async function saveDefaultPassword() {
     ElMessage.error(e.message)
   } finally {
     passwordSaving.value = false
+  }
+}
+
+async function saveImportSettings() {
+  const maxMb = Number(importMaxMb.value)
+  const timeoutSeconds = Number(importTimeoutSeconds.value)
+  if (!Number.isInteger(maxMb) || maxMb < 1 || maxMb > 200) {
+    return ElMessage.warning('导入文件大小上限须为 1~200 MB')
+  }
+  if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 600) {
+    return ElMessage.warning('导入超时须为 1~600 秒')
+  }
+  importSaving.value = true
+  try {
+    await putExcelImportSettings(maxMb, timeoutSeconds)
+    resetImportConfig()
+    ElMessage.success('Excel 导入配置已保存，对所有模块生效')
+    await loadSettings()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    importSaving.value = false
   }
 }
 
@@ -925,8 +1099,10 @@ async function loadMonitor() {
   }
 }
 
-function onSettingsProjectChange() {
+function onSettingsProjectChange(value) {
+  settingsProjectFilter.value = value ? [value] : []
   loadSettings()
+  loadIdleSettings()
   loadMonitor()
 }
 
@@ -980,12 +1156,20 @@ async function savePortSettings() {
 }
 
 async function loadIdleSettings() {
-  if (!canSystemMonitor.value) return
+  if (!canSettings.value) return
   try {
-    idleTimeout.value = await getIdleTimeout()
+    const minutes = await getIdleTimeout(settingsTargetProjects.value)
+    idleTimeout.value = { minutes }
   } catch (e) {
     ElMessage.error(e.message || '自动下线配置加载失败')
   }
+}
+
+function idleTargetAppliesToSession(projects) {
+  const codes = projects || []
+  if (codes.includes('ALL')) return true
+  if (auth.loginProject && codes.includes(auth.loginProject)) return true
+  return (!auth.loginProject || auth.loginProject === 'ALL') && !codes.length && currentIsSystemAdmin.value
 }
 
 async function saveIdleSettings() {
@@ -993,11 +1177,16 @@ async function saveIdleSettings() {
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080) {
     return ElMessage.warning('自动下线时间须为 1~10080 分钟')
   }
+  if (!checkSettingsTarget()) return
   idleSaving.value = true
   try {
-    idleTimeout.value = await updateIdleTimeout(minutes)
-    auth.setIdleTimeoutMinutes(idleTimeout.value.minutes)
-    ElMessage.success('自动下线时间已保存，立即生效')
+    const saved = await updateIdleTimeout(minutes, settingsTargetProjects.value)
+    idleTimeout.value = { minutes: saved }
+    if (idleTargetAppliesToSession(settingsTargetProjects.value)) {
+      auth.setIdleTimeoutMinutes(saved)
+    }
+    ElMessage.success(`${settingsScopeLabel.value}：自动下线时间已保存，立即生效`)
+    await loadIdleSettings()
     await loadMonitor()
   } catch (e) {
     ElMessage.error(e.message || '自动下线配置保存失败')
@@ -1142,6 +1331,23 @@ async function restoreBackupRecord(row) {
   }
 }
 
+async function removeBackupRecord(row) {
+  await ElMessageBox.confirm(
+    `确认删除备份 #${row.id}？\n备份文件将一并删除，操作不可恢复。`,
+    '删除备份记录', { type: 'warning', confirmButtonText: '确认删除' },
+  )
+  backupDeletingId.value = row.id
+  try {
+    await deleteBackupRecordApi(row.id)
+    ElMessage.success('备份记录已删除')
+    await loadBackup()
+  } catch (e) {
+    ElMessage.error(e.message || '备份记录删除失败')
+  } finally {
+    backupDeletingId.value = null
+  }
+}
+
 function openPathPicker(target) {
   pathPickerTarget.value = target
   pathPickerMode.value = target === 'restore' ? 'file' : 'dir'
@@ -1182,7 +1388,7 @@ onMounted(async () => {
     rolesProjectFilter.value = [...defaults]
     matrixTargetProject.value = '' // 角色权限需先主动选择项目，再选角色授权
     settingsProjectFilter.value = [...defaults]
-    if (canButtonData) {
+    if (canButtonData.value) {
       buttonDataProjects.value = auth.scope ? [...defaults] : ['ALL']
       buttonDataRoles.value = buttonDataRoleOptions.value[0]?.code
         ? [buttonDataRoleOptions.value[0].code] : []
@@ -1212,7 +1418,7 @@ onBeforeUnmount(() => {
       <!-- ========== 用户管理 ========== -->
       <el-tab-pane v-if="canUsers" label="用户管理" name="users">
         <div class="toolbar">
-          <el-button type="primary" @click="openUser()">新增用户</el-button>
+          <el-button v-if="canUserWrite" type="primary" @click="openUser()">新增用户</el-button>
           <el-select v-model="usersProjectFilter" multiple collapse-tags clearable placeholder="按所属项目过滤" style="width:240px" @change="loadUsers">
             <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
@@ -1243,14 +1449,14 @@ onBeforeUnmount(() => {
           </el-table-column>
           <el-table-column label="操作" width="230" fixed="right">
             <template #default="{ row }">
-              <el-button link size="small" type="primary" @click="openUser(row)">编辑</el-button>
-              <el-button link size="small" @click="resetPassword(row)">重置密码</el-button>
-              <el-button link size="small" :type="row.status === '启用' ? 'warning' : 'success'"
+              <el-button v-if="canUserWrite" link size="small" type="primary" @click="openUser(row)">编辑</el-button>
+              <el-button v-if="canUserWrite" link size="small" @click="resetPassword(row)">重置密码</el-button>
+              <el-button v-if="canUserWrite" link size="small" :type="row.status === '启用' ? 'warning' : 'success'"
                 :disabled="isProtectedUser(row)" :title="isProtectedUser(row) ? '系统预置账号不允许停用' : ''"
                 @click="toggleStatus(row)">
                 {{ row.status === '启用' ? '停用' : '启用' }}
               </el-button>
-              <el-button link size="small" type="danger" :disabled="isProtectedUser(row)"
+              <el-button v-if="canUserWrite" link size="small" type="danger" :disabled="isProtectedUser(row)"
                 :title="isProtectedUser(row) ? '系统预置账号不允许删除' : ''" @click="removeUser(row)">删除</el-button>
             </template>
           </el-table-column>
@@ -1260,7 +1466,7 @@ onBeforeUnmount(() => {
       <!-- ========== 角色档案 ========== -->
       <el-tab-pane v-if="canRoles" label="角色" name="roles">
         <div class="toolbar">
-          <el-button type="primary" @click="openRole()">新增角色</el-button>
+          <el-button v-if="canRoleWrite" type="primary" @click="openRole()">新增角色</el-button>
           <el-select v-model="rolesProjectFilter" multiple collapse-tags clearable placeholder="按所属项目过滤" style="width:240px" @change="loadRoles">
             <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
@@ -1289,9 +1495,9 @@ onBeforeUnmount(() => {
           </el-table-column>
           <el-table-column label="操作" width="130" fixed="right">
             <template #default="{ row }">
-              <el-button link size="small" type="primary" :disabled="isProtectedRole(row)"
+              <el-button v-if="canRoleWrite" link size="small" type="primary" :disabled="isProtectedRole(row)"
                 :title="isProtectedRole(row) ? '系统预置角色不允许编辑' : ''" @click="openRole(row)">编辑</el-button>
-              <el-button link size="small" type="danger" :disabled="isProtectedRole(row)"
+              <el-button v-if="canRoleWrite" link size="small" type="danger" :disabled="isProtectedRole(row)"
                 :title="isProtectedRole(row) ? '系统预置角色不允许删除' : ''" @click="removeRole(row)">删除</el-button>
             </template>
           </el-table-column>
@@ -1307,7 +1513,7 @@ onBeforeUnmount(() => {
           <el-table-column prop="name" label="名称" width="200" />
           <el-table-column label="禁止分配" width="100">
             <template #default="{ row }">
-              <el-switch v-model="row.no_assign" :disabled="!canPerms" @change="togglePermNoAssign(row)" />
+              <el-switch v-model="row.no_assign" :disabled="!canPermWrite" @change="togglePermNoAssign(row)" />
             </template>
           </el-table-column>
           <el-table-column prop="desc" label="描述" />
@@ -1325,10 +1531,12 @@ onBeforeUnmount(() => {
             <el-option v-for="p in projectSelectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
           <span class="ops-label">角色</span>
-          <el-select v-model="matrixTargetRoles" multiple collapse-tags collapse-tags-tooltip filterable clearable
-            :disabled="!matrixTargetProject" placeholder="请先选择项目" style="width:260px">
+          <el-select :model-value="matrixTargetRoles[0] || ''" filterable clearable
+            :disabled="!matrixTargetProject" placeholder="请先选择项目" style="width:260px" @change="onMatrixRoleChange">
             <el-option v-for="r in matrixProjectRoles" :key="r.code" :value="r.code" :label="`${r.code} ${r.name}`" />
           </el-select>
+          <el-button v-if="canMatrixWrite" :disabled="!matrixTargetRoles.length || !matrixTargetProject"
+            title="将当前角色在本项目的菜单权限复制到其他角色" @click="openMatrixCopyDialog">复制</el-button>
           <span class="tip">当前项目：{{ matrixTargetProject ? projectLabel(matrixTargetProject) : '未选择' }}，共 {{ filteredMatrixRoles.length }} 个角色{{ matrixRoleSelected ? '' : '（未选角色，权限只读）' }}</span>
         </div>
         <el-empty v-if="!matrixTargetProject" description="请先选择项目，再选择角色进行授权" />
@@ -1342,11 +1550,11 @@ onBeforeUnmount(() => {
                     <div>{{ r.code }} {{ r.name }}</div>
                     <div class="role-sub">{{ rowsOfRole(r.code) }}/{{ assignablePerms.length }} 项</div>
                     <div class="role-ops">
-                      <el-button link size="small" :disabled="!matrixRoleSelected || !canEditRolePerms(r.code)"
+                      <el-button v-if="canMatrixWrite" link size="small" :disabled="!matrixRoleSelected || !canEditRolePerms(r.code)"
                         :title="!matrixRoleSelected ? '请先选择角色后再修改权限'
                           : (!canEditRolePerms(r.code) ? '管理员角色的权限仅系统管理员角色可修改' : '')"
                         @click="setRoleAll(r.code)">{{ roleHasAll(r.code) ? '清空' : '全选' }}</el-button>
-                      <el-button link size="small" type="primary" :disabled="!matrixRoleSelected || !canEditRolePerms(r.code)"
+                      <el-button v-if="canMatrixWrite" link size="small" type="primary" :disabled="!matrixRoleSelected || !canEditRolePerms(r.code)"
                         :title="!matrixRoleSelected ? '请先选择角色后再修改权限' : ''"
                         :loading="savingRole === r.code" @click="saveRole(r.code)">保存</el-button>
                     </div>
@@ -1384,20 +1592,22 @@ onBeforeUnmount(() => {
       <!-- ========== 按钮权限 ========== -->
       <el-tab-pane v-if="canButtonData" label="按钮权限" name="button-data">
         <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-          title="按项目和角色批量授权：管理员角色默认拥有全部权限，无需在此配置；选择多个项目、多个非管理员角色后统一配置。" />
+          title="按项目和角色批量授权：管理员角色默认拥有全部权限，无需在此配置；选择一个项目、多个非管理员角色后统一配置。" />
         <div class="toolbar">
           <span class="ops-label">项目</span>
-          <el-select v-model="buttonDataProjects" multiple collapse-tags collapse-tags-tooltip filterable clearable
-            placeholder="全部项目" style="width:280px">
+          <el-select :model-value="buttonDataProjects[0] || ''" filterable clearable
+            placeholder="全部项目" style="width:280px" @change="onButtonDataProjectChange">
             <el-option v-for="p in projectSelectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
           <span class="ops-label">角色</span>
-          <el-select v-model="buttonDataRoles" multiple collapse-tags collapse-tags-tooltip filterable clearable
-            placeholder="全部角色" style="width:260px">
+          <el-select :model-value="buttonDataRoles[0] || ''" filterable clearable
+            placeholder="全部角色" style="width:260px" @change="onButtonDataRoleChange">
             <el-option v-for="r in buttonDataRoleOptions" :key="r.code" :value="r.code" :label="`${r.code} ${r.name}`" />
           </el-select>
+          <el-button v-if="canButtonWrite" :disabled="!buttonDataRoles.length || !buttonDataProjects.length"
+            title="将当前角色在本项目的按钮和字段权限复制到其他角色" @click="openButtonCopyDialog">复制</el-button>
           <el-button :loading="buttonDataLoading" @click="loadRoleButtonData">刷新配置</el-button>
-          <el-button type="primary" :loading="buttonDataSaving" :disabled="!canEditButtonRoles" @click="saveButtonData">
+          <el-button v-if="canButtonWrite" type="primary" :loading="buttonDataSaving" :disabled="!canEditButtonRoles" @click="saveButtonData">
             保存授权
           </el-button>
           <span class="tip">批量授权按页签配置；每个页签上半部分为按钮权限，下半部分为字段权限。</span>
@@ -1447,11 +1657,11 @@ onBeforeUnmount(() => {
           <el-tab-pane label="项目计划" name="plan" />
         </el-tabs>
         <div class="toolbar">
-          <el-select v-model="alertProjectFilter" multiple collapse-tags clearable filterable
-            placeholder="按项目过滤预警规则" style="width:260px" @change="loadAlerts">
+          <el-select :model-value="alertProjectFilter[0] || ''" clearable filterable
+            placeholder="按项目过滤预警规则" style="width:260px" @change="onAlertProjectChange">
             <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
-          <el-button type="primary" @click="openAlertDialog">追加常规预警</el-button>
+          <el-button v-if="canAlertWrite" type="primary" @click="openAlertDialog">追加常规预警</el-button>
           <span class="tip">全局已配置的规则不再出现在追加列表；项目级规则覆盖全部项目规则；系统预置规则只读</span>
         </div>
         <el-table :data="alertRules" size="small" border max-height="calc(100vh - 230px)">
@@ -1468,19 +1678,19 @@ onBeforeUnmount(() => {
           </el-table-column>
           <el-table-column label="启用" width="80">
             <template #default="{ row }">
-              <el-switch v-model="row.enabled" :disabled="row.preset" @change="saveAlertRule(row)" />
+              <el-switch v-model="row.enabled" :disabled="alertRuleDisabled(row)" @change="saveAlertRule(row)" />
             </template>
           </el-table-column>
           <el-table-column label="阈值(天)" width="120">
             <template #default="{ row }">
               <el-input-number v-if="alertNeedsDays(row.key)" v-model="row.days" :min="1" :max="365" size="small"
-                :disabled="row.preset" @change="saveAlertRule(row)" />
+                :disabled="alertRuleDisabled(row)" @change="saveAlertRule(row)" />
               <span v-else class="tip">—</span>
             </template>
           </el-table-column>
           <el-table-column label="操作" width="90" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="!row.preset" link type="danger" size="small" @click="removeAlertRule(row)">删除</el-button>
+              <el-button v-if="!alertRuleDisabled(row)" link type="danger" size="small" @click="removeAlertRule(row)">删除</el-button>
               <span v-else class="tip">—</span>
             </template>
           </el-table-column>
@@ -1514,7 +1724,7 @@ onBeforeUnmount(() => {
           </el-form>
           <template #footer>
             <el-button @click="alertDialog = false">取消</el-button>
-            <el-button type="primary" :loading="alertSaving" @click="saveNewAlertRule">追加</el-button>
+            <el-button v-if="canAlertWrite" type="primary" :loading="alertSaving" @click="saveNewAlertRule">追加</el-button>
           </template>
         </el-dialog>
       </el-tab-pane>
@@ -1522,7 +1732,7 @@ onBeforeUnmount(() => {
       <!-- ========== 系统设置 ========== -->
       <el-tab-pane v-if="canSettings" label="系统设置" name="settings">
         <div class="toolbar">
-          <el-select v-model="settingsProjectFilter" multiple collapse-tags clearable placeholder="按项目过滤设置" style="width:260px"
+          <el-select :model-value="settingsProjectFilter[0] || ''" clearable placeholder="按项目过滤设置" style="width:260px"
             @change="onSettingsProjectChange">
             <el-option v-for="p in projectSelectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
@@ -1609,10 +1819,19 @@ onBeforeUnmount(() => {
             <el-form label-width="140px" style="max-width: 560px">
               <el-form-item label="默认用户密码">
                 <div style="display:flex; align-items:center; gap:12px; width:100%">
-                  <el-input v-model="defaultPassword" type="password" show-password style="width: 220px"
-                    :disabled="defaultPasswordDisabled" placeholder="输入新密码以覆盖（不会回显当前值）" />
+                  <el-input v-model="defaultPassword" :type="defaultPasswordType"
+                    :disabled="defaultPasswordDisabled" style="width: 220px"
+                    placeholder="输入新密码以覆盖，留空保持不变">
+                    <template #suffix>
+                      <el-icon v-if="!defaultPasswordDisabled" class="default-password-eye"
+                        @click="toggleDefaultPasswordType">
+                        <View v-if="defaultPasswordType === 'password'" />
+                        <Hide v-else />
+                      </el-icon>
+                    </template>
+                  </el-input>
                   <span class="tip">
-                    {{ defaultPasswordDisabled ? '仅系统管理员可查看或配置' :
+                    {{ defaultPasswordDisabled ? '需具备用户管理权限并选择具体项目' :
                       (defaultPasswordMeta?.configured ? `已配置（长度 ${defaultPasswordMeta.length}），留空即可保持不变` : '未配置，使用内置默认密码') }}
                   </span>
                 </div>
@@ -1621,6 +1840,26 @@ onBeforeUnmount(() => {
                 <el-button type="primary" :disabled="defaultPasswordDisabled" :loading="passwordSaving"
                   @click="saveDefaultPassword">保存默认密码</el-button>
               </el-form-item>
+              <template v-if="currentIsSystemAdmin">
+                <el-divider content-position="left">Excel 导入</el-divider>
+                <div class="tip" style="margin-bottom:12px">以下配置对所有模块的 Excel 导入统一生效。</div>
+                <el-form-item label="文件大小上限">
+                  <div style="display:flex; align-items:center; gap:10px">
+                    <el-input-number v-model="importMaxMb" :min="1" :max="200" controls-position="right" style="width:110px" />
+                    <span>MB</span>
+                  </div>
+                </el-form-item>
+                <el-form-item label="导入请求超时">
+                  <div style="display:flex; align-items:center; gap:10px">
+                    <el-input-number v-model="importTimeoutSeconds" :min="1" :max="600"
+                      controls-position="right" style="width:110px" />
+                    <span>秒</span>
+                  </div>
+                </el-form-item>
+                <el-form-item>
+                  <el-button type="primary" :loading="importSaving" @click="saveImportSettings">保存导入配置</el-button>
+                </el-form-item>
+              </template>
               <el-divider content-position="left">编码规则</el-divider>
               <div class="tip" style="margin-bottom: 12px">
                 按“开头字母 + 日期/单据字段 + 流水号位数”配置；全局默认的“项目/所属项目”为必选，不可移除，其他字段可在具体项目中调整。流水号按项目隔离（项目编码按公司隔离）。
@@ -1683,12 +1922,12 @@ onBeforeUnmount(() => {
               <el-form-item label="无操作自动下线（分钟）">
                 <div style="display:flex; align-items:center; gap:12px; width:100%">
                   <el-input-number v-model="idleTimeout.minutes" :min="1" :max="10080"
-                    :disabled="idleConfigDisabled" controls-position="right" style="width: 220px" />
+                    :disabled="settingsFieldsDisabled" controls-position="right" style="width: 220px" />
                   <span class="tip">在线用户超过该时间无操作将自动下线</span>
                 </div>
               </el-form-item>
               <el-form-item>
-                <el-button type="primary" :disabled="idleConfigDisabled" :loading="idleSaving"
+                <el-button type="primary" :disabled="settingsFieldsDisabled" :loading="idleSaving"
                   @click="saveIdleSettings">保存自动下线配置</el-button>
               </el-form-item>
             </el-form>
@@ -2010,12 +2249,16 @@ onBeforeUnmount(() => {
                   <template #default="{ row }">{{ formatDateTime(row.started_at) }}</template>
                 </el-table-column>
                 <el-table-column prop="triggered_by" label="触发人" width="120" />
-                <el-table-column label="操作" width="140" fixed="right">
+                <el-table-column label="操作" width="200" fixed="right">
                   <template #default="{ row }">
                     <el-button link type="primary" size="small" :disabled="row.status !== 'success'"
                       @click="downloadBackupRecord(row)">下载</el-button>
-                    <el-button link type="danger" size="small" :disabled="row.status !== 'success'"
+                    <el-button link type="warning" size="small" :disabled="row.status !== 'success'"
                       @click="restoreBackupRecord(row)">恢复</el-button>
+                    <el-button link type="danger" size="small"
+                      :disabled="row.status === 'running' || backupDeletingId === row.id"
+                      :loading="backupDeletingId === row.id"
+                      @click="removeBackupRecord(row)">删除</el-button>
                   </template>
                 </el-table-column>
               </el-table>
@@ -2137,6 +2380,38 @@ onBeforeUnmount(() => {
       </template>
     </el-dialog>
 
+    <el-dialog v-model="matrixCopyDialog" title="复制角色菜单权限" width="480px" destroy-on-close>
+      <div class="tip" style="margin-bottom:12px">
+        来源：{{ matrixTargetProject ? projectLabel(matrixTargetProject) : '—' }} / {{ roleName(matrixTargetRoles[0] || '') }}。
+        仅可复制到当前项目范围内可编辑的非管理员角色。
+      </div>
+      <el-select v-model="matrixCopyTargets" multiple collapse-tags collapse-tags-tooltip filterable clearable
+        placeholder="选择目标角色" style="width:100%">
+        <el-option v-for="r in matrixCopyRoleOptions" :key="r.code" :value="r.code" :label="`${r.code} ${r.name}`" />
+      </el-select>
+      <template #footer>
+        <el-button @click="matrixCopyDialog = false">取消</el-button>
+        <el-button type="primary" :loading="matrixCopySaving" :disabled="!matrixCopyTargets.length"
+          @click="copyMatrixPerms">确认复制</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="buttonCopyDialog" title="复制角色按钮权限" width="480px" destroy-on-close>
+      <div class="tip" style="margin-bottom:12px">
+        来源：{{ buttonDataProjects[0] ? projectLabel(buttonDataProjects[0]) : '—' }} / {{ roleName(buttonDataRoles[0] || '') }}。
+        将同时复制按钮权限和字段权限，仅可复制到当前项目范围内可编辑的非管理员角色。
+      </div>
+      <el-select v-model="buttonCopyTargets" multiple collapse-tags collapse-tags-tooltip filterable clearable
+        placeholder="选择目标角色" style="width:100%">
+        <el-option v-for="r in buttonCopyRoleOptions" :key="r.code" :value="r.code" :label="`${r.code} ${r.name}`" />
+      </el-select>
+      <template #footer>
+        <el-button @click="buttonCopyDialog = false">取消</el-button>
+        <el-button type="primary" :loading="buttonCopySaving" :disabled="!buttonCopyTargets.length"
+          @click="copyButtonPerms">确认复制</el-button>
+      </template>
+    </el-dialog>
+
     <BackupPathPicker v-model="pathPickerVisible" :mode="pathPickerMode" :title="pathPickerTitle"
       :initial-path="pathPickerInitial" @confirm="onPathPickerConfirm" />
   </div>
@@ -2182,4 +2457,5 @@ onBeforeUnmount(() => {
 .desc { font-size: 11px; color: var(--el-text-color-secondary); }
 .no-assign-row { opacity: 0.6; }
 .no-assign-tag { margin-left: 6px; font-size: 11px; color: var(--el-color-danger); border: 1px solid var(--el-color-danger); border-radius: 3px; padding: 0 4px; }
+.default-password-eye { cursor: pointer; }
 </style>

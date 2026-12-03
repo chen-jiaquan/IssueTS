@@ -6,16 +6,29 @@ import multer from 'multer'
 import crypto from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { FIELD_LABELS, iterateIssuesForExport } from './issues.js'
+import { FIELD_LABELS as ISSUE_FIELD_LABELS, iterateIssuesForExport } from './issues.js'
 import { ISSUE_PERSON_FIELD_MAP } from '../constants/issueFields.js'
 import { resolvePersonRefs } from './personnelRefs.js'
-import { getIssueExportLimit } from './settings.js'
+import { getIssueExportLimit, getExcelImportSettings } from './settings.js'
 import { pool } from '../db/pool.js'
 import { config } from '../config/index.js'
 import { HttpError, ERR } from '../utils/resp.js'
 import { createPersonnel, updatePersonnel } from './archives.js'
 import { generateBusinessCode } from './codeGenerator.js'
 import { toDateStr } from '../utils/date.js'
+
+// 导入失败清单：写入私有目录，只能通过带 HMAC 签名的短链下载（30 分钟有效）。
+const FAIL_URL_TTL_MS = 30 * 60 * 1000
+const signFailToken = (name, exp) => crypto.createHmac('sha256', config.jwt.secret).update(`${name}:${exp}`).digest('hex')
+const failFileUrl = (name) => {
+  const exp = Date.now() + FAIL_URL_TTL_MS
+  return `/api/upload/import-failure/${name}?exp=${exp}&token=${signFailToken(name, exp)}`
+}
+async function saveFailFile(name, buffer) {
+  await mkdir(config.failFileDir, { recursive: true })
+  await writeFile(path.join(config.failFileDir, name), buffer)
+  return failFileUrl(name)
+}
 
 // ---------- multer ----------
 // 声明类型只做第一层过滤；最终以文件魔数为准，禁止 SVG/HTML 等可执行内容。
@@ -44,26 +57,46 @@ const imageUpload = multer({
     cb(null, true)
   },
 })
-const anyUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } })
-
+// Excel 导入大小上限来自系统设置（通用页签），所有模块共用同一份配置。
 export const uploadImage = imageUpload.single('file')
-export const uploadSingle = anyUpload.single('file')
+export const uploadSingle = (req, res, next) => {
+  getExcelImportSettings()
+    .then(({ max_mb }) => {
+      const upload = multer({
+        storage: multer.memoryStorage(),
+        limits: { fileSize: max_mb * 1024 * 1024 },
+      }).single('file')
+      upload(req, res, (err) => {
+        if (err?.code === 'LIMIT_FILE_SIZE') err.limitMb = max_mb
+        next(err)
+      })
+    })
+    .catch(next)
+}
 
+// 人员编码列同时作为导出/导入的一等列；姓名列保留历史表头兼容。
+const FIELD_LABELS = {
+  ...ISSUE_FIELD_LABELS,
+  reporter_code: '提出人编码',
+  owner_code: '负责人编码',
+  developer_code: '开发人员编码',
+}
 // 导出列（COLS 去虚拟列：seq 保留为业务序号）
 const EXPORT_KEYS = ['seq', 'project', 'stage', 'type', 'module', 'desc', 'priority', 'impact',
-  'reporter', 'reported_at', 'owner', 'plan_start', 'plan_end', 'developer', 'solution',
-  'pending_test', 'status', 'resolved_at', 'customer_test', 'customer_test_done']
+  'reporter', 'reporter_code', 'reported_at', 'owner', 'owner_code', 'plan_start', 'plan_end',
+  'developer', 'developer_code', 'solution', 'pending_test', 'status', 'resolved_at',
+  'customer_test', 'customer_test_done']
 // 中文表头（导入映射）
 const HEADER_TO_KEY = Object.fromEntries(Object.entries(FIELD_LABELS).map(([k, v]) => [v, k]))
 
 const fmt = (v) => toDateStr(v, v ?? '')
 
-export async function exportExcel(query, scope) {
+export async function exportExcel(query, scope, req) {
   const wb = new ExcelJS.Workbook()
   const ws = wb.addWorksheet('问题跟踪')
   ws.columns = EXPORT_KEYS.map((k) => ({ header: FIELD_LABELS[k] ?? k, key: k, width: k === 'desc' || k === 'solution' ? 40 : 14 }))
   // 按当前筛选条件（含所选项目）分批读取；系统设置 limit=0 时导出全部记录
-  const limit = await getIssueExportLimit(query.project)
+  const limit = await getIssueExportLimit(query.project, scope, req)
   for await (const row of iterateIssuesForExport(query, scope, { limit })) {
     ws.addRow(Object.fromEntries(EXPORT_KEYS.map((k) => [k, fmt(row[k])])))
   }
@@ -78,7 +111,8 @@ const DATE_KEYS = ['reported_at', 'plan_start', 'plan_end', 'resolved_at', 'cust
 // issues 表 varchar 长度约束（避免超长值写库时整批失败）
 const MAX_LEN = {
   project: 32, stage: 64, type: 64, module: 64, priority: 8, impact: 8,
-  reporter: 64, owner: 64, developer: 64, pending_test: 8, status: 32,
+  reporter: 64, reporter_code: 32, owner: 64, owner_code: 32, developer: 64, developer_code: 32,
+  pending_test: 8, status: 32,
   customer_test: 8, image_url: 512,
 }
 const validDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) &&
@@ -135,10 +169,8 @@ async function buildStructuralFailFile(buffer, message) {
       sheet.addRow([...heads.map((h) => cellValue(vals[h.col])), message])
     }
   }
-  const name = `import-failed-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.xlsx`
-  await mkdir(config.uploadDir, { recursive: true })
-  await writeFile(path.join(config.uploadDir, name), Buffer.from(await out.xlsx.writeBuffer()))
-  return `/uploads/${name}`
+  const name = `import-failed-${Date.now()}-${crypto.randomBytes(16).toString('hex')}.xlsx`
+  return saveFailFile(name, Buffer.from(await out.xlsx.writeBuffer()))
 }
 export const structuralFail = async (buffer, message) =>
   new HttpError(400, ERR.VALIDATION, message, { failUrl: await buildStructuralFailFile(buffer, message) })
@@ -154,10 +186,8 @@ export async function buildFailFile(buffer, ws, headers, failedRows, errors) {
     const detail = errors.filter((e) => e.row === row.row).map((e) => `${e.field}：${e.message}`).join('；')
     out.addRow([...headers.map((h) => cellValue(vals[h.col])), detail])
   }
-  const name = `import-failed-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.xlsx`
-  await mkdir(config.uploadDir, { recursive: true })
-  await writeFile(path.join(config.uploadDir, name), Buffer.from(await wb.xlsx.writeBuffer()))
-  return `/uploads/${name}`
+  const name = `import-failed-${Date.now()}-${crypto.randomBytes(16).toString('hex')}.xlsx`
+  return saveFailFile(name, Buffer.from(await wb.xlsx.writeBuffer()))
 }
 
 // mapping: { 目标字段key: Excel表头文字 }，由前端字段对照界面提交
@@ -259,12 +289,13 @@ export async function importExcel(buffer, req, mapping) {
     let seq = ((await client.query('SELECT COALESCE(MAX(seq),0)+1 AS n FROM issues')).rows[0].n) - 1
     for (const row of valid) {
       seq += 1
-      // 导入的姓名按项目/公司解析为人员编码；姓名列保留展示。
+      // 导入时人员编码列优先；只有姓名列时按项目/公司解析历史姓名，姓名列始终保留展示值。
       for (const [nameKey, codeKey] of Object.entries(ISSUE_PERSON_FIELD_MAP)) {
         const nameValue = row[nameKey]
         const codeValue = row[codeKey]
         if (nameValue === undefined && codeValue === undefined) continue
-        const ref = await resolvePersonRefs(codeValue ? [codeValue] : [], nameValue ? [nameValue] : [],
+        const ref = await resolvePersonRefs(codeValue ? [codeValue] : [],
+          codeValue ? [] : (nameValue ? [nameValue] : []),
           { project: row.project }, {}, client)
         if (ref.codes[0]) row[codeKey] = ref.codes[0]
         else if (nameValue !== undefined) row[codeKey] = null
@@ -463,8 +494,8 @@ export async function importPersonnelExcel(buffer, req, mapping) {
   let imported = 0
   for (const row of valid) {
     try {
-      if (existingByCode.has(row.code)) await updatePersonnel(row.code, row._data)
-      else await createPersonnel(row._data)
+      if (existingByCode.has(row.code)) await updatePersonnel(row.code, row._data, req)
+      else await createPersonnel(row._data, req)
       imported += 1
     } catch (e) {
       errors.push({ row: row.row, field: '写入', message: e.message })

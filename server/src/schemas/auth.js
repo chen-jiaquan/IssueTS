@@ -10,6 +10,13 @@ export const loginRules = [
   body('forceLogout').optional().isBoolean().withMessage('forceLogout 须为布尔值'),
 ]
 
+// refreshToken 优先从 HttpOnly Cookie 读取，body 传参仅为兼容旧客户端，故这里允许缺省。
 export const refreshRules = [
-  body('refreshToken').isString().notEmpty().withMessage('refreshToken 必填'),
+  body('refreshToken').optional().isString().notEmpty().withMessage('refreshToken 格式非法'),
+]
+
+// 首次登录/管理员重置后的改密：长度口径与用户管理保持一致（6-64 位）。
+export const changePasswordRules = [
+  body('old_password').isString().notEmpty().withMessage('原密码必填'),
+  body('new_password').isString().isLength({ min: 6, max: 64 }).withMessage('新密码须为 6-64 位'),
 ]

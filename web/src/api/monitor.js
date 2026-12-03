@@ -14,5 +14,6 @@ export const getMonitorStatus = (projects, companies) => http.get('/monitor/stat
 export const kickOnlineSession = (id) => http.post(`/monitor/sessions/${id}/kick`)
 export const getPortConfig = () => http.get('/monitor/ports')
 export const updatePortConfig = (data) => http.put('/monitor/ports', data)
-export const getIdleTimeout = () => http.get('/monitor/idle-timeout')
-export const updateIdleTimeout = (minutes) => http.put('/monitor/idle-timeout', { minutes })
+export const getIdleTimeout = (projects) => http.get('/config/settings/idle-timeout', monitorParams(projects))
+export const updateIdleTimeout = (minutes, projects) =>
+  http.put('/config/settings/idle-timeout', { value: minutes, projects })

@@ -4,12 +4,13 @@ import { config } from '../config/index.js'
 import { getOnlineSessions } from './sessions.js'
 import { parseProjectFilter } from '../utils/projectFilter.js'
 
-function monitorTargets(scope, project) {
+export function monitorTargets(scope, project) {
   const selected = parseProjectFilter(project)
   const requested = selected.length && !selected.includes('ALL') ? selected : null
   if (!scope) return requested
   const scoped = scope.filter((code) => code !== 'ALL')
-  if (!scoped.length) return requested
+  // 可见项目为空表示没有任何可见项目，不能回退为“请求什么就放行什么”。
+  if (!scoped.length) return ['__NONE__']
   if (!requested) return scoped
   const hit = requested.filter((code) => scoped.includes(code))
   return hit.length ? hit : ['__NONE__']

@@ -28,7 +28,6 @@ export const planBody = [
   body('adjusted_hours').optional().isFloat({ min: -100000000, max: 100000000 }),
   body('day_rate').optional().isFloat({ min: 0, max: 100000000 }),
   body('amount').optional().isFloat({ min: 0, max: 100000000000 }),
-  body('planned_amount').optional().isFloat({ min: 0, max: 100000000000 }),
   body('actual_amount').optional().isFloat({ min: 0, max: 100000000000 }),
   body('hours').optional().isFloat({ min: 0 }),
   body('man_days').optional().isFloat({ min: 0 }),
@@ -36,6 +35,7 @@ export const planBody = [
   body('note').optional({ nullable: true }).isString(),
   body('category').optional({ nullable: true }).isString().isLength({ max: 100 }),
   body('predecessor').optional({ nullable: true }).isString(),
+  body('meeting_board').optional().isBoolean().toBoolean(),
   body('custom_fields').optional({ nullable: true }).isObject().withMessage('自定义字段须为对象'),
 ]
 export const planIdParam = [param('id').isString().trim().notEmpty()]
@@ -76,7 +76,6 @@ const batchItemRules = [
   body('rows.*.adjusted_hours').optional().isFloat({ min: -100000000, max: 100000000 }),
   body('rows.*.day_rate').optional().isFloat({ min: 0, max: 100000000 }),
   body('rows.*.amount').optional().isFloat({ min: 0, max: 100000000000 }),
-  body('rows.*.planned_amount').optional().isFloat({ min: 0, max: 100000000000 }),
   body('rows.*.actual_amount').optional().isFloat({ min: 0, max: 100000000000 }),
   body('rows.*.hours').optional().isFloat({ min: 0 }),
   body('rows.*.man_days').optional().isFloat({ min: 0 }),
@@ -84,11 +83,29 @@ const batchItemRules = [
   body('rows.*.note').optional({ nullable: true }).isString(),
   body('rows.*.category').optional({ nullable: true }).isString().isLength({ max: 100 }),
   body('rows.*.predecessor').optional({ nullable: true }).isString(),
+  body('rows.*.meeting_board').optional().isBoolean().toBoolean(),
   body('rows.*.custom_fields').optional({ nullable: true }).isObject().withMessage('自定义字段须为对象'),
 ]
 export const batchPlanBody = [
   body('rows').isArray({ min: 1 }).withMessage('rows 必须为非空数组'),
   ...batchItemRules,
+]
+
+export const versionProjectQuery = [
+  query('project').isString().trim().notEmpty().withMessage('项目必填'),
+]
+export const versionCompareQuery = [
+  query('project').isString().trim().notEmpty().withMessage('项目必填'),
+  query('ids').isString().trim().notEmpty().withMessage('版本必选'),
+]
+export const versionChangeBody = [
+  body('project').isString().trim().notEmpty().withMessage('项目必填'),
+  body('version_id').isInt({ min: 1 }).withMessage('请选择要变更的版本'),
+]
+export const versionIdParam = [param('id').isInt({ min: 1 }).withMessage('版本编号非法')]
+export const versionDeleteQuery = [
+  query('project').isString().trim().notEmpty().withMessage('项目必填'),
+  query('ids').isString().trim().notEmpty().withMessage('请选择要删除的版本'),
 ]
 
 export const calendarYearParam = [param('year').isInt({ min: 2000, max: 2100 })]

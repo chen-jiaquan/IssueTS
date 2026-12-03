@@ -159,7 +159,9 @@ function onEffectiveDateChange(value) {
 async function saveCompany() {
   companySaving.value = true
   try {
-    await saveLicenseCompany(companyForm)
+    const payload = { ...companyForm }
+    if (!payload.id) delete payload.id
+    await saveLicenseCompany(payload)
     ElMessage.success('公司许可信息已保存')
     companyDialog.value = false
     await loadAll()

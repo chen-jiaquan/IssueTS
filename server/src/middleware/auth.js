@@ -43,7 +43,8 @@ export async function authRequired(req, res, next) {
     if (!Number.isInteger(sid) || sid <= 0) {
       return fail(res, 401, ERR.UNAUTHORIZED, '令牌缺少会话标识')
     }
-    const idleMinutes = await getIdleTimeoutMinutes()
+    const loginProject = await getSessionLoginProject(sid)
+    const idleMinutes = await getIdleTimeoutMinutes(loginProject ? [loginProject] : [])
     const idle = await pool.query(
       `UPDATE user_sessions SET ended_at=now(), end_reason='idle'
        WHERE id=$1 AND access_jti=$2 AND ended_at IS NULL AND expires_at > now()
@@ -64,6 +65,14 @@ export async function authRequired(req, res, next) {
   }
 }
 
+// 首次登录强制改密期间，只允许访问改密、维持登录态与只读元数据接口。
+const PASSWORD_SETUP_PATHS = new Set(['/api/auth/me', '/api/auth/change-password', '/api/auth/logout'])
+const canBypassPasswordSetup = (req) => {
+  const url = String(req.originalUrl || '').split('?')[0]
+  return PASSWORD_SETUP_PATHS.has(url)
+    || (req.method === 'GET' && url.startsWith('/api/config'))
+}
+
 // 加载当前用户档案（角色/权限位/可见项目），供 rbac/scope 使用
 // 每请求查库保证停用/改权即时生效；高频接口可后续接 Redis 缓存
 export async function loadProfile(req, res, next) {
@@ -72,6 +81,9 @@ export async function loadProfile(req, res, next) {
     if (!user) return fail(res, 401, ERR.UNAUTHORIZED, '账号不存在')
     if (user.status !== '启用') return fail(res, 403, ERR.FORBIDDEN, '账号已停用')
     req.profile = await profileOf(user, await getSessionLoginProject(req.auth?.sid))
+    if (req.profile.must_change_password && !canBypassPasswordSetup(req)) {
+      return fail(res, 403, ERR.FORBIDDEN, '首次登录必须先修改初始密码', [{ field: 'must_change_password' }])
+    }
     next()
   } catch (err) {
     next(err)

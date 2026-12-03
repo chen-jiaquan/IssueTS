@@ -7,12 +7,13 @@ import { Warning, WarningFilled } from '@element-plus/icons-vue'
 import BackHome from '@/components/BackHome.vue'
 import TrackRecords from '@/components/TrackRecords.vue'
 import { useAuthStore } from '@/store/auth'
-import http from '@/api/http'
+import http, { saveBlob } from '@/api/http'
 import {
   listPlans, deletePlan, batchSavePlans, planLogs,
   importPlans, planImportFields as fetchPlanImportFields, readPlanImportHeaders, exportPlans,
   listCalendars,
   getPlanColumnSettings, savePlanColumnSettings,
+  listPlanVersions, comparePlanVersions, changePlanVersion, savePlanVersion, refreshPlanVersion, cancelPlanVersion, deletePlanVersions,
 } from '@/api/projectPlans'
 import {
   buildCalendarMaps, calendarFor, calendarDateKey, hoursPerDayFor, calcCalendarMetrics,
@@ -23,6 +24,7 @@ import {
 } from '@/utils/personnelLinks'
 
 const auth = useAuthStore()
+const canPlan = (code) => auth.has(code) && auth.hasButton(code)
 const route = useRoute()
 const router = useRouter()
 const filter = reactive({ projects: [], project: '' })
@@ -116,6 +118,7 @@ const COL_DEFS = [
   { key: 'adjusted_hours', label: '调整工时', width: 100, field: 'adjusted_hours' },
   { key: 'completion_rate', label: '完成比例', width: 120, field: 'completion_rate' },
   { key: 'status', label: '状态', width: 106, field: 'status' },
+  { key: 'meeting_board', label: '会议看板', width: 110, field: 'meeting_board' },
   { key: 'note', label: '备注', minWidth: 160, field: 'note' },
   { key: 'track', label: '跟踪记录', width: 180, field: 'track' },
   { key: 'seq_no', label: '序号', width: 96, field: 'seq_no' },
@@ -188,6 +191,8 @@ const columnSettingSaving = ref(false)
 const columnSettingsProject = computed(() => filter.projects.length === 1 ? filter.projects[0] : '__ALL__')
 function applyColumnVisibility(keys) {
   const visible = new Set(keys || [])
+  // 新增的会议看板列对已有列设置用户也默认可见
+  visible.add('meeting_board')
   columns.value.forEach((c) => { c.visible = visible.has(c.key) })
 }
 async function loadColumnSettings() {
@@ -220,6 +225,7 @@ function fieldValue(row, key) {
     case 'is_leaf': return row.has_children ? '否' : '是'
     case 'predecessor': return predecessorLabel(row)
     case 'status': return statusLabel(row.status)
+    case 'meeting_board': return row.meeting_board ? '是' : '否'
     case 'track': return lastTrack(row)?.date || ''
     case 'logs': return `日志${row.logs_count || 0}`
     default: {
@@ -258,6 +264,7 @@ const columnFilters = computed(() => {
   return out
 })
 const activeFilters = reactive({})
+const overdueOnly = ref(false)
 const titleKeyword = ref('')
 // 0 表示全部展开；N 表示只显示到第 N 级 WBS
 const expandLevel = ref(0)
@@ -270,7 +277,14 @@ function expandNextLevel(row) { expandLevel.value = Math.min(maxDepth.value, Num
 function onExpandLevelChange() {
   selection.value = selection.value.filter((r) => !isLevelHidden(r))
 }
+const OVERDUE_DONE_STATUSES = new Set(['已解决', '关闭'])
+const isPlanOverdue = (row) => {
+  const end = String(row?.end_date || '')
+  const status = String(row?.status || '').trim()
+  return !!end && end < todayStr() && !OVERDUE_DONE_STATUSES.has(status)
+}
 function rowMatchesFilters(row) {
+  if (overdueOnly.value && !isPlanOverdue(row)) return false
   for (const [key, values] of Object.entries(activeFilters)) {
     if (!Array.isArray(values) || !values.length) continue
     const col = columns.value.find((c) => c.key === key)
@@ -298,6 +312,8 @@ function applyQueryFilters(q) {
     if (v) activeFilters[key] = [v]
     else delete activeFilters[key]
   }
+  // 首页逾期 KPI 下钻：后端列表无 overdue 参数，按完成时间与状态在前端过滤。
+  overdueOnly.value = String(q.overdue || '') === '1'
 }
 function onFilterChange(filters) {
   for (const key of Object.keys(activeFilters)) if (key !== 'title') delete activeFilters[key]
@@ -314,6 +330,7 @@ function onFilterChange(filters) {
 }
 function clearTableFilters() {
   titleKeyword.value = ''
+  overdueOnly.value = false
   for (const key of Object.keys(activeFilters)) delete activeFilters[key]
   nextTick(() => leftTable.value?.clearFilter?.())
 }
@@ -418,10 +435,16 @@ const editingCell = ref('')
 // 系统计算字段与由 V55 固定为只读的字段，默认灰显且不可编辑。
 const READONLY_PLAN_FIELDS = new Set([
   'project_name', 'wbs', 'is_leaf', 'hours', 'man_days', 'actual_hours',
-  'completion_rate', 'planned_amount', 'actual_amount', 'status', 'track', 'logs',
+  'completion_rate', 'planned_amount', 'actual_amount', 'track', 'logs',
 ])
-const canEditPlanField = (field) => !READONLY_PLAN_FIELDS.has(field) && auth.canEditField('plan', field)
-const cellEditable = (row, field) => canEditPlanField(field) && !row.has_children
+const canEditPlanField = (field) => canPlan('PLAN_SAVE') && !READONLY_PLAN_FIELDS.has(field) && auth.canEditField('plan', field)
+const LOCKED_DATE_STATUSES = new Set(['关闭', '已解决'])
+const isPlanDateLocked = (value) => LOCKED_DATE_STATUSES.has(String(value || '').trim())
+const cellEditable = (row, field) => {
+  if (!canEditPlanField(field) || row.has_children) return false
+  if (['start_date', 'end_date'].includes(field) && isPlanDateLocked(row.status)) return false
+  return true
+}
 const planCellClass = (row, field) => (cellEditable(row, field) ? '' : 'cell-readonly')
 const tableCellClass = ({ row, column }) => {
   const key = columns.value.find((c) => c.field === column.property)?.key || column.property
@@ -436,7 +459,7 @@ const form = reactive({
   owner: '', owner_code: '', assistant1: [], assistant1_codes: [], assistant2: [], assistant2_codes: [],
   start_date: '', end_date: '', actual_start_date: '', actual_end_date: '', completion_rate: 0,
   adjusted_hours: 0, hours: 0, man_days: 0, day_rate: 0, planned_amount: 0, actual_amount: 0,
-  sort: 0, note: '', predecessor: [], track: [], custom_fields: {},
+  sort: 0, note: '', predecessor: [], track: [], custom_fields: {}, meeting_board: false,
 })
 const logDialog = ref(false)
 const logList = ref([])
@@ -453,6 +476,24 @@ const planImportFieldsList = ref([])
 const planImportHeaders = ref([])
 const planImportMapping = reactive({})
 const planImportResult = ref(null)
+
+// ---------- 项目计划版本 ----------
+const versionOptions = ref([])
+const currentVersion = ref(null)
+const selectedVersions = ref([])
+const versionChangeDialog = ref(false)
+const selectedSourceVersion = ref(null)
+const versionBusy = ref(false)
+const versionCanceling = ref(false)
+const versionDeleting = ref(false)
+const comparison = ref(null)
+const compareLoading = ref(false)
+const isDraftVersion = computed(() => currentVersion.value?.status === 'draft')
+const hasVisiblePlans = computed(() => plans.value.length > 0)
+// 清单已清空时不再展示版本号，避免选中后仍看不到任何版本数据。
+const activeVersionOptions = computed(() => hasVisiblePlans.value
+  ? versionOptions.value.filter((v) => v.status === 'active')
+  : [])
 
 const projectOptions = computed(() => projectMeta.value.map((p) => ({ value: p.code, label: p.name || p.code })))
 const parseProjectCodes = (v) => [...new Set(String(v || '').split(',').map((s) => s.trim()).filter(Boolean))]
@@ -996,16 +1037,19 @@ async function loadMeta() {
 }
 async function onProjectChange() {
   clearTableFilters()
+  selectedVersions.value = []
+  comparison.value = null
   await loadColumnSettings()
   await loadPlanRequired(filter.projects)
   await load()
+  await loadVersions()
 }
 watch(() => form.project, (project) => {
   if (dialog.value) loadPlanRequired(project)
 })
 // 历史数据的序号可能跨项目串号；按新规则生成后静默回写，避免导出/再次读取时又出现旧序号
 async function normalizeSeqNo() {
-  if (!auth.has('ISSUE_CREATE')) return
+  if (!canPlan('PLAN_SAVE')) return
   const stale = rows.value.filter((r) => r._seqStale)
   if (!stale.length) return
   try {
@@ -1027,11 +1071,161 @@ async function load(force = false) {
     plans.value = await listPlans(params)
     rows.value = buildTree(plans.value)
     selection.value = []
+    if (!hasVisiblePlans.value) {
+      selectedVersions.value = []
+      comparison.value = null
+    }
     await normalizeSeqNo()
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
     loading.value = false
+  }
+}
+
+// ---------- 版本管理与对比数据 ----------
+const versionLabel = (v) => `${v.version_no || '未编号'}${v.title ? `（${v.title}）` : ''} · ${v.row_count || 0}条末级`
+const compareFields = [
+  { key: 'start_date', label: '开始时间', width: 112 },
+  { key: 'end_date', label: '完成时间', width: 112 },
+  { key: 'owner', label: '负责人', width: 100 },
+  { key: 'hours', label: '工时', width: 84 },
+  { key: 'planned_amount', label: '计划金额', width: 104 },
+  { key: 'status', label: '状态', width: 92 },
+]
+const comparisonVersions = computed(() => comparison.value?.versions || [])
+const comparisonRows = computed(() => {
+  const map = new Map()
+  for (const version of comparisonVersions.value) {
+    for (const row of version.rows || []) {
+      const key = row.compare_key || row.seq_no || row.title
+      if (!map.has(key)) map.set(key, { key, wbs: row.seq_no || '', title: row.title || '', values: {} })
+      map.get(key).values[version.id] = row
+    }
+  }
+  return [...map.values()].sort((a, b) =>
+    String(a.wbs).localeCompare(String(b.wbs), 'zh-CN', { numeric: true }))
+})
+function compareValue(row, versionId, field) {
+  const r = row.values?.[versionId]
+  if (!r) return '—'
+  if (field === 'planned_amount') return Number(r.planned_amount ?? r.amount ?? 0).toFixed(2)
+  if (field === 'hours' || field === 'man_days') return Number(r[field] ?? 0).toFixed(2)
+  return r[field] || '—'
+}
+function isCompareDiff(row, field) {
+  const values = comparisonVersions.value.map((v) => String(compareValue(row, v.id, field)))
+  return new Set(values).size > 1
+}
+async function loadComparison() {
+  if (filter.projects.length !== 1 || selectedVersions.value.length < 2) {
+    comparison.value = null
+    return
+  }
+  compareLoading.value = true
+  try {
+    comparison.value = await comparePlanVersions(filter.projects[0], selectedVersions.value)
+  } catch (e) {
+    comparison.value = null
+    ElMessage.error(e.message)
+  } finally {
+    compareLoading.value = false
+  }
+}
+async function onCompareVersionsChange(values) {
+  selectedVersions.value = values
+  if (values.length < 2) { comparison.value = null; return }
+  await loadComparison()
+}
+async function removeSelectedVersions() {
+  if (!canPlan('PLAN_VERSION_DELETE')) return
+  if (filter.projects.length !== 1) return ElMessage.warning('请先选择单个项目，再删除版本')
+  if (!selectedVersions.value.length) return ElMessage.warning('请先选择要删除的版本')
+  if (versionDeleting.value) return
+  versionDeleting.value = true
+  try {
+    const result = await deletePlanVersions(filter.projects[0], selectedVersions.value)
+    const removed = new Set(result?.ids || [])
+    selectedVersions.value = selectedVersions.value.filter((id) => !removed.has(id))
+    comparison.value = null
+    await loadVersions()
+    ElMessage.success(`已删除 ${result?.deleted ?? removed.size} 个版本`)
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    versionDeleting.value = false
+  }
+}
+async function loadVersions() {
+  if (filter.projects.length !== 1) {
+    versionOptions.value = []
+    currentVersion.value = null
+    selectedVersions.value = []
+    comparison.value = null
+    return
+  }
+  try {
+    const data = await listPlanVersions(filter.projects[0])
+    versionOptions.value = data?.versions || []
+    currentVersion.value = data?.current || null
+    const available = new Set(activeVersionOptions.value.map((v) => v.id))
+    selectedVersions.value = selectedVersions.value.filter((id) => available.has(id))
+    if (selectedVersions.value.length >= 2) await loadComparison()
+  } catch (e) {
+    versionOptions.value = []
+    currentVersion.value = null
+    ElMessage.error(e.message)
+  }
+}
+function openVersionChange() {
+  if (!canPlan('PLAN_VERSION_CHANGE')) return
+  if (filter.projects.length !== 1) return ElMessage.warning('请先选择单个项目，再变更计划版本')
+  if (hasDirty.value) {
+    const keep = ElMessageBox.confirm('当前清单有未保存的修改，变更版本会丢失这些修改，确定继续？',
+      '未保存修改', { type: 'warning' }).then(() => true).catch(() => false)
+    if (!keep) return
+  }
+  if (!activeVersionOptions.value.length) return ElMessage.warning('暂无已保存版本，请先保存一次更改生成版本')
+  // 版本列表已按保存时间倒序返回，首项即最新版本。
+  selectedSourceVersion.value = activeVersionOptions.value[0]?.id || null
+  versionChangeDialog.value = true
+}
+async function confirmVersionChange() {
+  if (!selectedSourceVersion.value || versionBusy.value) return
+  versionBusy.value = true
+  try {
+    const source = activeVersionOptions.value.find((v) => v.id === selectedSourceVersion.value)
+    await changePlanVersion(filter.projects[0], Number(selectedSourceVersion.value))
+    versionChangeDialog.value = false
+    selectedVersions.value = []
+    comparison.value = null
+    await load(true)
+    await loadVersions()
+    ElMessage.success(`已复制版本 ${source?.version_no || ''}，修改后保存将生成新版本`)
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    versionBusy.value = false
+  }
+}
+async function cancelVersionChange() {
+  if (!isDraftVersion.value || !currentVersion.value || versionCanceling.value) return
+  const keep = await ElMessageBox.confirm(
+    '取消后本次变更副本将被丢弃，计划清单恢复到变更前的状态，确定继续？',
+    '取消计划变更', { type: 'warning' }).then(() => true).catch(() => false)
+  if (!keep) return
+  versionCanceling.value = true
+  try {
+    await cancelPlanVersion(currentVersion.value.id)
+    selectedVersions.value = []
+    comparison.value = null
+    ElMessage.success('已取消本次计划变更')
+    await load(true)
+    await loadVersions()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    versionCanceling.value = false
   }
 }
 
@@ -1108,7 +1302,7 @@ function addDraftRows(count, anchor = null, mode = 'sibling') {
       owner: '', owner_code: '', assistant1: '', assistant1_codes: [], assistant2: '', assistant2_codes: [],
       start_date: '', end_date: '', hours: 0, man_days: 0, day_rate: 0, planned_amount: 0, actual_amount: 0,
       sort: (at >= 0 ? at + 1 : rows.value.length) + i, note: '', predecessor: [], track: [], logs_count: 0,
-      has_children: false, depth: 0, wbs: '', _new: true, _dirty: true,
+      meeting_board: false, has_children: false, depth: 0, wbs: '', _new: true, _dirty: true,
     })
   }
   if (at >= 0) rows.value.splice(at + 1, 0, ...drafts)
@@ -1146,9 +1340,43 @@ function confirmAddRows() {
     ElMessage.success(`已新增 ${count} 行，${mode === 'child' ? '下级' : '同级'}WBS 与序号已重排`)
   }
 }
+function copyRow(row) {
+  if (!row || row.has_children || !canPlan('PLAN_CREATE')) return
+  const at = rows.value.findIndex((r) => r.id === row.id)
+  if (at < 0) return
+  const copy = {
+    id: `tmp-${tmpSeq.value++}`, project: row.project || filter.project,
+    parent_id: row.parent_id || null, seq_no: '', parentReady: true,
+    title: String(row.title || '').trim(), category: row.category || '', status: '未开始',
+    owner: row.owner || '', owner_code: row.owner_code || '',
+    assistant1: row.assistant1 || '', assistant1_codes: codeList(row.assistant1_codes),
+    assistant2: row.assistant2 || '', assistant2_codes: codeList(row.assistant2_codes),
+    start_date: row.start_date || '', end_date: row.end_date || '',
+    actual_start_date: '', actual_end_date: '', actual_hours: 0, completion_rate: 0,
+    adjusted_hours: 0,
+    hours: Number(row.hours) || 0, man_days: Number(row.man_days) || 0, day_rate: Number(row.day_rate) || 0,
+    planned_amount: Number(row.planned_amount ?? row.amount ?? 0) || 0,
+    actual_amount: 0,
+    sort: Number(row.sort) || 0, note: row.note || '', meeting_board: false,
+    predecessor: Array.isArray(row.predecessor) ? [...row.predecessor]
+      : (row.predecessor ? String(row.predecessor).split(',').filter(Boolean) : []),
+    track: [],
+    custom_fields: row.custom_fields && typeof row.custom_fields === 'object' ? { ...row.custom_fields } : {},
+    has_children: false, depth: 0, wbs: '', _new: true, _dirty: true,
+  }
+  rows.value.splice(at + 1, 0, copy)
+  renumberProject(copy.project)
+  rebuild()
+  editingCell.value = `${copy.id}:title`
+  ElMessage.success('已复制为新增行，请确认内容后保存')
+}
+function onRowCommand(command, row) {
+  if (command === 'copy') copyRow(row)
+  else if (command === 'delete') remove(row)
+}
 function openCreate() { openAddRowsDialog('card') }
 async function openCard(row) {
-  if (!row || !auth.has('ISSUE_CREATE')) return
+  if (!row || !canPlan('PLAN_SAVE')) return
   cancelPendingEdit()
   await loadPlanRequired(row.project || '')
   editing.value = row
@@ -1172,7 +1400,7 @@ async function openCard(row) {
     day_rate: Number(row.day_rate || 0),
     planned_amount: Number(row.planned_amount ?? row.amount ?? 0),
     actual_amount: Number(row.actual_amount || 0),
-    sort: Number(row.sort || 0), note: row.note || '',
+    sort: Number(row.sort || 0), note: row.note || '', meeting_board: !!row.meeting_board,
     predecessor: Array.isArray(row.predecessor) ? [...row.predecessor] : [],
     track: Array.isArray(row.track) ? row.track.map((t) => ({ ...t })) : [],
     custom_fields: { ...(row.custom_fields || {}) },
@@ -1196,8 +1424,11 @@ function cancelPendingEdit(keepSnapshot = false) {
 }
 function startEdit(row, field) {
   if (!canEditPlanField(field)) return
-  if (row.has_children) return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
-  if (!auth.has('ISSUE_CREATE')) return
+  if (row.has_children && field !== 'meeting_board') return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
+  if (['start_date', 'end_date'].includes(field) && isPlanDateLocked(row.status)) {
+    return ElMessage.warning('关闭或已解决的任务不允许修改计划开始和完成时间')
+  }
+  if (!canPlan('PLAN_SAVE')) return
   if (field === 'title' && row._new && !row.parentReady) {
     return ElMessage.warning('请先选择上级任务（一级任务请选择“一级任务（无上级）”）后再填写任务名称')
   }
@@ -1269,8 +1500,11 @@ function onGlobalKeydown(e) {
 }
 function commitCell(row, field, value) {
   if (!canEditPlanField(field)) return
-  if (row.has_children) return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
-  if (!auth.has('ISSUE_CREATE')) return
+  if (row.has_children && field !== 'meeting_board') return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
+  if (['start_date', 'end_date'].includes(field) && isPlanDateLocked(row.status)) {
+    return ElMessage.warning('关闭或已解决的任务不允许修改计划开始和完成时间')
+  }
+  if (!canPlan('PLAN_SAVE')) return
   cancelPendingEdit()
   editSnapshot = null
   if (field === 'predecessor') row.predecessor = Array.isArray(value) ? [...value] : []
@@ -1300,7 +1534,7 @@ function commitCell(row, field, value) {
 function startCustomEdit(row, key) {
   if (!canEditPlanField(key)) return
   if (row.has_children) return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
-  if (!auth.has('ISSUE_CREATE')) return
+  if (!canPlan('PLAN_SAVE')) return
   cancelPendingEdit()
   ensureCustomFields(row)
   editSnapshot = {
@@ -1313,7 +1547,7 @@ function startCustomEdit(row, key) {
 function commitCustomCell(row, key, value) {
   if (!canEditPlanField(key)) return
   if (row.has_children) return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
-  if (!auth.has('ISSUE_CREATE')) return
+  if (!canPlan('PLAN_SAVE')) return
   cancelPendingEdit()
   ensureCustomFields(row)
   row.custom_fields[key] = value
@@ -1365,6 +1599,13 @@ function validateDirty() {
   return true
 }
 function payloadOf(r) {
+  // 有下级的汇总任务只允许维护会议看板标记，避免把汇总字段回写成手工值
+  if (r.has_children) {
+    return {
+      id: r.id, project: r.project, seq_no: String(r.seq_no || '').trim(),
+      title: String(r.title || '').trim(), meeting_board: !!r.meeting_board,
+    }
+  }
   const ownerCodes = personCodesOf(r, 'owner')
   const assistant1Codes = personCodesOf(r, 'assistant1')
   const assistant2Codes = personCodesOf(r, 'assistant2')
@@ -1389,23 +1630,34 @@ function payloadOf(r) {
     completion_rate: completionOf(r).rate, adjusted_hours: Number(r.adjusted_hours) || 0,
     hours: Number(r.hours) || 0, man_days: Number(r.man_days) || 0,
     day_rate: Number(r.day_rate) || 0,
-    amount: plannedAmountOf(r), planned_amount: plannedAmountOf(r), actual_amount: actualAmountOf(r),
-    sort: Number(r.sort) || 0, note: r.note || '',
+    amount: plannedAmountOf(r), actual_amount: actualAmountOf(r),
+    sort: Number(r.sort) || 0, note: r.note || '', meeting_board: !!r.meeting_board,
     predecessor: (r.predecessor || []).join(','),
     track: (r.track || []).map((t) => ({ date: t.date, text: t.text, by: t.by })),
     custom_fields: { ...(r.custom_fields || {}) },
   }
 }
 async function saveAll() {
+  if (!canPlan('PLAN_SAVE')) return
   const dirty = rows.value.filter((r) => r._dirty)
-  if (!dirty.length) return
-  if (!validateDirty()) return
+  const draft = isDraftVersion.value ? currentVersion.value : null
+  if (!dirty.length && !draft) return
+  if (dirty.length && !validateDirty()) return
   saving.value = true
   try {
-    await batchSavePlans(dirty.map(payloadOf))
-    ElMessage.success(`已保存 ${dirty.length} 行`)
+    if (dirty.length) await batchSavePlans(dirty.map(payloadOf))
+    if (draft) {
+      const saved = await savePlanVersion(draft.id)
+      ElMessage.success(`已保存 ${dirty.length} 行并生成版本 ${saved.version_no}`)
+    } else if (currentVersion.value) {
+      await refreshPlanVersion(currentVersion.value.id)
+      ElMessage.success(`已保存 ${dirty.length} 行并更新版本 ${currentVersion.value.version_no}`)
+    } else {
+      ElMessage.success(`已保存 ${dirty.length} 行`)
+    }
     dialog.value = false
     await load(true)
+    await loadVersions()
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
@@ -1430,7 +1682,8 @@ const batchFields = [
   { key: 'adjusted_hours', label: '调整工时' },
   { key: 'note', label: '备注' },
 ]
-const batchEditableFields = computed(() => batchFields.filter((f) => canEditPlanField(f.key)))
+const batchEditableFields = computed(() => canPlan('PLAN_BATCH_EDIT')
+  ? batchFields.filter((f) => !READONLY_PLAN_FIELDS.has(f.key) && auth.canEditField('plan', f.key)) : [])
 const batchOptions = computed(() => {
   switch (batchField.value) {
     case 'status': return statusOptions.value.map((s) => ({ value: s.value, label: s.label ?? s.value }))
@@ -1450,6 +1703,7 @@ function onBatchFieldChange() {
   batchValue.value = batchIsPersonMulti.value ? [] : ''
 }
 async function applyBatch() {
+  if (!canPlan('PLAN_BATCH_EDIT')) return
   const targets = selection.value.filter((r) => !r._new && !r.has_children)
   if (!targets.length) return ElMessage.warning('请先勾选已保存的末级任务')
   const emptyValue = batchValue.value === '' || batchValue.value == null
@@ -1493,6 +1747,7 @@ async function applyBatch() {
   }
 }
 async function saveCard() {
+  if (!canPlan('PLAN_SAVE')) return
   if (editing.value?.has_children) return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
   if (!form.project) return ElMessage.warning('请选择项目')
   if (editing.value._new && !form.parentReady) {
@@ -1522,7 +1777,7 @@ async function saveCard() {
     hours: Number(form.hours) || 0, man_days: Number(form.man_days) || 0,
     day_rate: Number(form.day_rate) || 0,
     amount: plannedAmountOf(form), planned_amount: plannedAmountOf(form), actual_amount: actualAmountOf(form),
-    sort: Number(form.sort) || 0, note: form.note || '',
+    sort: Number(form.sort) || 0, note: form.note || '', meeting_board: !!form.meeting_board,
     predecessor: [...form.predecessor],
     track: form.track.map((t) => ({ ...t })),
     custom_fields: { ...form.custom_fields },
@@ -1541,6 +1796,7 @@ async function saveCard() {
   await saveAll()
 }
 async function remove(row) {
+  if (!canPlan('PLAN_DELETE_SELECTED')) return
   if (row.has_children) return ElMessage.warning('有下级的任务由下级自动汇总，禁止直接修改')
   const affected = [{ parent_id: row.parent_id || null, project: row.project }]
   if (row._new) {
@@ -1554,6 +1810,7 @@ async function remove(row) {
     await deletePlan(row.id)
     ElMessage.success('已删除')
     await load(true)
+    await loadVersions()
     renumberAffected(affected)
     await saveAll()
   } catch (e) {
@@ -1562,6 +1819,7 @@ async function remove(row) {
 }
 function onSelectionChange(value) { selection.value = value }
 async function deleteSelected() {
+  if (!canPlan('PLAN_DELETE_SELECTED')) return
   const targets = [...selection.value]
   if (!targets.length) return
   const saved = targets.filter((r) => !r._new && !r.has_children)
@@ -1593,6 +1851,7 @@ async function deleteSelected() {
     if (saved.length) {
       ElMessage.success(`已删除 ${saved.length} 条任务`)
       await load(true)
+      await loadVersions()
       renumberAffected(affected)
       await saveAll()
     } else {
@@ -1605,6 +1864,7 @@ async function deleteSelected() {
   }
 }
 function clearEmptyDrafts() {
+  if (!canPlan('PLAN_CLEAR_DRAFT')) return
   const empties = rows.value.filter(isEmptyDraft)
   if (!empties.length) return ElMessage.info('没有可清理的空行')
   const affected = empties.map((r) => ({ parent_id: r.parent_id || null, project: r.project }))
@@ -1615,14 +1875,11 @@ function clearEmptyDrafts() {
 }
 // ---------- Excel 导出 ----------
 async function doExport() {
+  if (!canPlan('PLAN_EXPORT')) return
   exportBusy.value = true
   try {
     const blob = await exportPlans(filter.projects.length ? { project: filter.projects.join(',') } : {})
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = `项目计划-${new Date().toISOString().slice(0, 10)}.xlsx`
-    a.click()
-    URL.revokeObjectURL(a.href)
+    await saveBlob(blob, `项目计划-${new Date().toISOString().slice(0, 10)}.xlsx`)
     ElMessage.success('导出完成')
   } catch (e) {
     ElMessage.error(`导出失败：${e.message}`)
@@ -1633,6 +1890,7 @@ async function doExport() {
 
 // ---------- Excel 导入：选文件 → 字段对照 → 导入 → 结果 ----------
 async function openPlanImport() {
+  if (!canPlan('PLAN_IMPORT')) return
   planImportFile.value = null
   planImportHeaders.value = []
   Object.keys(planImportMapping).forEach((k) => delete planImportMapping[k])
@@ -1665,6 +1923,11 @@ async function pickPlanImportFile(e) {
 }
 
 async function doPlanImport() {
+  const confirmed = await ElMessageBox.confirm(
+    '导入为新增计划，不会覆盖现有计划；重复导入会产生重复行。确定继续导入？',
+    '导入确认', { type: 'warning', confirmButtonText: '确定导入', cancelButtonText: '取消' },
+  ).then(() => true).catch(() => false)
+  if (!confirmed) return
   const missing = planImportFieldsList.value
     .filter((f) => ['project', 'title'].includes(f.key) && !planImportMapping[f.key])
   if (missing.length) ElMessage.warning(`必填列未映射：${missing.map((f) => f.label).join('、')}；将生成失败清单供修正`)
@@ -1672,6 +1935,7 @@ async function doPlanImport() {
   try {
     planImportResult.value = await importPlans(planImportFile.value, { ...planImportMapping })
     await load(true)
+    await loadVersions()
   } catch (err) {
     const body = err.body || {}
     planImportResult.value = {
@@ -1696,6 +1960,7 @@ onMounted(async () => {
   await loadPlanRequired(filter.projects)
   await loadColumnSettings()
   await load()
+  await loadVersions()
   applyQueryFilters(route.query)
   bindColumnDrag()
   await locatePlanRow()
@@ -1704,8 +1969,11 @@ watch(() => route.query, async (q) => {
   const nextProjects = parseProjectCodes(q.project)
   if (nextProjects.length && nextProjects.join(',') !== filter.projects.join(',')) {
     filter.projects = nextProjects
+    selectedVersions.value = []
+    comparison.value = null
     await loadColumnSettings()
     await load()
+    await loadVersions()
   }
   applyQueryFilters(q)
   if (!q.wbs && !q.id) return
@@ -1724,6 +1992,49 @@ onUnmounted(() => {
     <div class="topbar">
       <BackHome />
       <span class="brand">项目计划</span>
+      <div class="ops">
+        <el-button v-if="canPlan('PLAN_CREATE')" type="primary" size="small" @click="openCreate">新增计划</el-button>
+        <el-button v-if="canPlan('PLAN_BATCH_CREATE')" size="small" @click="requestAddRows">批量新增行</el-button>
+        <el-button v-if="canPlan('PLAN_BATCH_EDIT')" size="small" :disabled="!selection.length" @click="batchDialog = true">
+          批量修改（{{ selection.length }}）
+        </el-button>
+        <el-button v-if="canPlan('PLAN_SAVE')" type="success" size="small"
+          :disabled="!hasDirty && !isDraftVersion" :loading="saving" @click="saveAll">
+          {{ isDraftVersion ? '保存并生成新版本' : '保存更改' }}<span v-if="hasDirty">（{{ rows.filter((r) => r._dirty).length }}）</span>
+        </el-button>
+        <el-button v-if="canPlan('PLAN_DELETE_SELECTED')" type="danger" size="small" :disabled="!selection.length"
+          @click="deleteSelected">删除选中<span v-if="selection.length">（{{ selection.length }}）</span></el-button>
+        <el-button v-if="canPlan('PLAN_CLEAR_DRAFT')" size="small" :disabled="!emptyDraftCount"
+          @click="clearEmptyDrafts">清理空行<span v-if="emptyDraftCount">（{{ emptyDraftCount }}）</span></el-button>
+        <el-button v-if="canPlan('PLAN_COLUMN_SETTING')" size="small" @click="columnSettingDialog = true">列设置</el-button>
+        <el-button v-if="columnOrder.length && canPlan('PLAN_COLUMN_SETTING')" size="small" @click="resetColumnOrder">恢复默认排序</el-button>
+        <el-tooltip v-if="canPlan('PLAN_LOCK')" content="锁定行列：固定表头、多选与前 3 个数据列" placement="bottom">
+          <el-select v-model="lockMode" size="small" style="width:120px" @change="setPlanLockMode">
+            <el-option label="不锁定" value="" />
+            <el-option label="锁定表头" value="header" />
+            <el-option label="锁定行列" value="both" />
+          </el-select>
+        </el-tooltip>
+        <template v-if="ganttVisible && canPlan('PLAN_SHOW_GANTT')">
+          <span class="ops-label">甘特图</span>
+          <el-radio-group v-model="ganttScale" size="small" aria-label="甘特图展示粒度">
+            <el-radio-button value="day">日</el-radio-button>
+            <el-radio-button value="week">周</el-radio-button>
+            <el-radio-button value="month">月</el-radio-button>
+          </el-radio-group>
+        </template>
+        <el-button v-if="canPlan('PLAN_HIDE_TABLE')" size="small" @click="toggleTable">
+          {{ tableVisible ? '隐藏表格' : '显示表格' }}
+        </el-button>
+        <el-button v-if="canPlan('PLAN_SHOW_GANTT')" size="small" @click="toggleGantt">
+          {{ ganttVisible ? '隐藏甘特图' : '显示甘特图' }}
+        </el-button>
+        <el-button v-if="auth.has('LOAD_MATRIX_VIEW')" size="small"
+          @click="router.push({ path: '/load-matrix', query: filter.projects.length ? { project: filter.projects.join(',') } : {} })">负载矩阵</el-button>
+        <el-button v-if="canPlan('PLAN_IMPORT')" size="small" @click="openPlanImport">导入 Excel</el-button>
+        <el-button v-if="canPlan('PLAN_EXPORT')" size="small" :loading="exportBusy"
+          :disabled="exportBusy" @click="doExport">导出 Excel</el-button>
+      </div>
       <el-select v-model="filter.projects" multiple collapse-tags collapse-tags-tooltip clearable filterable
         placeholder="全部项目" style="width:280px" @change="onProjectChange">
         <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
@@ -1736,47 +2047,6 @@ onUnmounted(() => {
       <span class="ops-label">任务名称</span>
       <el-input v-model="titleKeyword" size="small" clearable placeholder="模糊筛选" style="width:180px"
         @input="applyTitleFilter" @clear="applyTitleFilter" />
-      <div class="ops">
-        <el-button v-if="auth.has('ISSUE_CREATE')" type="primary" size="small" @click="openCreate">新增计划</el-button>
-        <el-button v-if="auth.has('ISSUE_CREATE')" size="small" @click="requestAddRows">批量新增行</el-button>
-        <el-button v-if="auth.has('ISSUE_CREATE')" size="small" :disabled="!selection.length" @click="batchDialog = true">
-          批量修改（{{ selection.length }}）
-        </el-button>
-        <el-button v-if="auth.has('ISSUE_CREATE')" type="success" size="small" :disabled="!hasDirty" :loading="saving"
-          @click="saveAll">保存更改<span v-if="hasDirty">（{{ rows.filter((r) => r._dirty).length }}）</span></el-button>
-        <el-button v-if="auth.has('ISSUE_CREATE')" type="danger" size="small" :disabled="!selection.length"
-          @click="deleteSelected">删除选中<span v-if="selection.length">（{{ selection.length }}）</span></el-button>
-        <el-button v-if="auth.has('ISSUE_CREATE')" size="small" :disabled="!emptyDraftCount"
-          @click="clearEmptyDrafts">清理空行<span v-if="emptyDraftCount">（{{ emptyDraftCount }}）</span></el-button>
-        <el-button size="small" @click="columnSettingDialog = true">列设置</el-button>
-        <el-button v-if="columnOrder.length" size="small" @click="resetColumnOrder">恢复默认排序</el-button>
-        <el-tooltip content="锁定行列：固定表头、多选与前 3 个数据列" placement="bottom">
-          <el-select v-model="lockMode" size="small" style="width:120px" @change="setPlanLockMode">
-            <el-option label="不锁定" value="" />
-            <el-option label="锁定表头" value="header" />
-            <el-option label="锁定行列" value="both" />
-          </el-select>
-        </el-tooltip>
-        <template v-if="ganttVisible">
-          <span class="ops-label">甘特图</span>
-          <el-radio-group v-model="ganttScale" size="small" aria-label="甘特图展示粒度">
-            <el-radio-button value="day">日</el-radio-button>
-            <el-radio-button value="week">周</el-radio-button>
-            <el-radio-button value="month">月</el-radio-button>
-          </el-radio-group>
-        </template>
-        <el-button size="small" @click="toggleTable">
-          {{ tableVisible ? '隐藏表格' : '显示表格' }}
-        </el-button>
-        <el-button size="small" @click="toggleGantt">
-          {{ ganttVisible ? '隐藏甘特图' : '显示甘特图' }}
-        </el-button>
-        <el-button v-if="auth.has('LOAD_MATRIX_VIEW')" size="small"
-          @click="router.push({ path: '/load-matrix', query: filter.projects.length ? { project: filter.projects.join(',') } : {} })">负载矩阵</el-button>
-        <el-button v-if="auth.has('PLAN_IMPORT')" size="small" @click="openPlanImport">导入 Excel</el-button>
-        <el-button v-if="auth.has('DATA_EXPORT')" size="small" :loading="exportBusy"
-          :disabled="exportBusy" @click="doExport">导出 Excel</el-button>
-      </div>
     </div>
 
     <div class="kpis">
@@ -1790,10 +2060,48 @@ onUnmounted(() => {
     <el-card shadow="never" v-loading="loading">
       <template #header>
         <div class="hd">
-          <span>计划清单</span>
+          <div class="hd-left">
+            <span>计划清单</span>
+            <el-tooltip content="选择单个项目后可查看版本；多选两个及以上版本显示对比；条数按末级计划条目统计" placement="bottom">
+              <el-select v-model="selectedVersions" multiple collapse-tags collapse-tags-tooltip clearable filterable
+                size="small" style="width:300px" placeholder="版本号（多选对比）"
+                :disabled="filter.projects.length !== 1 || !activeVersionOptions.length"
+                @change="onCompareVersionsChange">
+                <el-option v-for="v in activeVersionOptions" :key="v.id" :value="v.id" :label="versionLabel(v)" />
+              </el-select>
+            </el-tooltip>
+            <el-button v-if="canPlan('PLAN_VERSION_DELETE')" size="small" type="danger" plain
+              :disabled="!selectedVersions.length || versionDeleting" :loading="versionDeleting"
+              @click="removeSelectedVersions">删除版本</el-button>
+            <el-button v-if="canPlan('PLAN_VERSION_CHANGE')" size="small" :loading="versionBusy"
+              :disabled="!hasVisiblePlans" @click="openVersionChange">变更计划版本</el-button>
+            <el-button v-if="isDraftVersion && canPlan('PLAN_VERSION_CHANGE')"
+              size="small" :loading="versionCanceling" @click="cancelVersionChange">取消变更</el-button>
+            <el-tag v-if="currentVersion && hasVisiblePlans" size="small" :type="isDraftVersion ? 'warning' : 'success'">
+              {{ isDraftVersion ? '变更副本：保存后生成新版本' : `当前版本 ${currentVersion.version_no}` }}
+            </el-tag>
+          </div>
           <span class="hint">表头拖拽调整列顺序和列宽 · 双击列宽手柄恢复默认宽度 · 中间分割线可拖拽调整宽度 · 左表与甘特图可分别滚动</span>
         </div>
       </template>
+      <div v-if="comparisonRows.length" v-loading="compareLoading" class="version-compare">
+        <div class="compare-title">
+          <span>版本对比<span class="tip">（按 WBS 对齐，橙色为差异）</span></span>
+          <el-button link type="primary" size="small"
+            @click="selectedVersions = []; comparison = null">关闭对比</el-button>
+        </div>
+        <el-table :data="comparisonRows" border stripe size="small" height="260">
+          <el-table-column prop="wbs" label="WBS" width="92" fixed />
+          <el-table-column prop="title" label="任务名称" min-width="200" fixed show-overflow-tooltip />
+          <el-table-column v-for="v in comparisonVersions" :key="v.id" :label="v.version_no">
+            <el-table-column v-for="f in compareFields" :key="f.key" :label="f.label" :width="f.width">
+              <template #default="{ row }">
+                <span :class="{ 'compare-diff': isCompareDiff(row, f.key) }">{{ compareValue(row, v.id, f.key) }}</span>
+              </template>
+            </el-table-column>
+          </el-table-column>
+        </el-table>
+      </div>
       <div ref="planGrid" class="plan-grid" :class="{ dragging }" :style="{ height: `${gridHeight}px` }">
         <div v-if="tableVisible" class="list-pane"
           :style="ganttVisible ? { width: `${leftPaneWidth}px` } : { flex: 1, width: '100%' }">
@@ -1802,7 +2110,7 @@ onUnmounted(() => {
             :cell-class-name="tableCellClass"
             @row-dblclick="openCard" @selection-change="onSelectionChange" @scroll="onLeftScroll"
             @filter-change="onFilterChange">
-            <el-table-column v-if="auth.has('ISSUE_CREATE')" type="selection" width="46" :fixed="leftFixed"
+            <el-table-column v-if="canPlan(['PLAN_BATCH_EDIT', 'PLAN_DELETE_SELECTED'])" type="selection" width="46" :fixed="leftFixed"
               :selectable="(row) => !row.has_children" />
         <el-table-column v-for="(col, i) in visibleColumns" :key="col.key" :prop="col.field" :label="col.label"
           :width="col.width" :min-width="col.minWidth" :class-name="`col-${col.key}`" :fixed="colFixed(i)"
@@ -1933,6 +2241,13 @@ onUnmounted(() => {
             <div v-else-if="col.key === 'predecessor'" class="cell" @click="startEdit(row, 'predecessor')"
               @dblclick.stop="openCard(row)">{{ predecessorLabel(row) || '—' }}</div>
 
+            <el-switch v-else-if="col.key === 'meeting_board' && isEditing(row, 'meeting_board')"
+              v-model="row.meeting_board" size="small" @change="commitCell(row, 'meeting_board', row.meeting_board)" />
+            <div v-else-if="col.key === 'meeting_board'" class="cell" @click="startEdit(row, 'meeting_board')"
+              @dblclick.stop="openCard(row)">
+              <el-tag size="small" :type="row.meeting_board ? 'success' : 'info'">{{ row.meeting_board ? '是' : '否' }}</el-tag>
+            </div>
+
             <el-select v-else-if="col.key === 'status' && isEditing(row, 'status')" v-model="row.status"
               size="small" style="width:100%" @change="commitCell(row, 'status', row.status)"
               @visible-change="(v) => !v && commitCell(row, 'status', row.status)">
@@ -2014,12 +2329,32 @@ onUnmounted(() => {
             </template>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="176" fixed="right">
+        <el-table-column label="操作" min-width="110" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="auth.has('ISSUE_CREATE')" type="primary" size="small" @click="openCard(row)">编辑</el-button>
-            <el-button v-if="auth.has('ISSUE_CREATE')" type="danger" size="small"
-              :disabled="!!row.has_children" :title="row.has_children ? '有下级的任务禁止修改' : ''"
-              @click="remove(row)">删除</el-button>
+            <el-dropdown v-if="canPlan('PLAN_SAVE')" split-button type="primary" size="small"
+              @click="openCard(row)" @command="(command) => onRowCommand(command, row)">
+              编辑
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="canPlan('PLAN_CREATE')" command="copy"
+                    :disabled="!!row.has_children">复制行</el-dropdown-item>
+                  <el-dropdown-item v-if="canPlan('PLAN_DELETE_SELECTED')" command="delete" divided
+                    :disabled="!!row.has_children">删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+            <el-dropdown v-else-if="canPlan('PLAN_CREATE') || canPlan('PLAN_DELETE_SELECTED')"
+              trigger="click" @command="(command) => onRowCommand(command, row)">
+              <el-button size="small">更多 ▾</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="canPlan('PLAN_CREATE')" command="copy"
+                    :disabled="!!row.has_children">复制行</el-dropdown-item>
+                  <el-dropdown-item v-if="canPlan('PLAN_DELETE_SELECTED')" command="delete" divided
+                    :disabled="!!row.has_children">删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
           </el-table>
@@ -2155,11 +2490,13 @@ onUnmounted(() => {
           <el-form :model="form" :disabled="rolledUp" label-width="86px" size="small">
             <el-form-item label="开始时间">
               <el-date-picker v-model="form.start_date" type="date" value-format="YYYY-MM-DD" style="width:100%"
-                :disabled="rolledUp" :cell-class-name="(d) => planDateCellClass(d, form.project)" />
+                :disabled="rolledUp || isPlanDateLocked(form.status)"
+                :cell-class-name="(d) => planDateCellClass(d, form.project)" />
             </el-form-item>
             <el-form-item label="完成时间">
               <el-date-picker v-model="form.end_date" type="date" value-format="YYYY-MM-DD" style="width:100%"
-                :disabled="rolledUp" :cell-class-name="(d) => planDateCellClass(d, form.project)" />
+                :disabled="rolledUp || isPlanDateLocked(form.status)"
+                :cell-class-name="(d) => planDateCellClass(d, form.project)" />
             </el-form-item>
             <el-form-item label="实际开始">
               <el-date-picker v-model="form.actual_start_date" type="date" value-format="YYYY-MM-DD"
@@ -2221,6 +2558,10 @@ onUnmounted(() => {
                   :disabled="opt.value === editing?.id" />
               </el-select>
             </el-form-item>
+            <el-form-item label="会议看板">
+              <el-switch v-model="form.meeting_board" active-text="是" inactive-text="否" />
+              <span class="tip" style="margin-left:8px">标记为“是”后将显示在工作台会议看板</span>
+            </el-form-item>
             <el-form-item label="备注"><el-input v-model="form.note" type="textarea" :rows="3" /></el-form-item>
             <el-form-item label="跟踪记录"><TrackRecords v-model="form.track" /></el-form-item>
           </el-form>
@@ -2228,7 +2569,7 @@ onUnmounted(() => {
       </div>
       <template #footer>
         <el-button @click="dialog = false">取消</el-button>
-        <el-button v-if="auth.has('ISSUE_CREATE')" type="primary" :disabled="rolledUp" :loading="saving"
+        <el-button v-if="canPlan('PLAN_SAVE')" type="primary" :disabled="rolledUp" :loading="saving"
           @click="saveCard">保存</el-button>
       </template>
     </el-dialog>
@@ -2253,7 +2594,7 @@ onUnmounted(() => {
       </el-form>
       <template #footer>
         <el-button @click="batchDialog = false">取消</el-button>
-        <el-button type="primary" :loading="batchSaving" :disabled="!batchValue"
+        <el-button v-if="canPlan('PLAN_BATCH_EDIT')" type="primary" :loading="batchSaving" :disabled="!batchValue"
           @click="applyBatch">应用到 {{ selection.filter((r) => !r._new).length }} 行</el-button>
       </template>
     </el-dialog>
@@ -2284,7 +2625,7 @@ onUnmounted(() => {
     <!-- Excel 导入 -->
     <el-dialog v-model="planImportDialog" title="导入项目计划" width="720px" destroy-on-close>
       <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-        title="仅支持 .xlsx 文件；先选择文件并确认字段对照，再导入；成功/失败行数会分别统计，失败记录可下载清单修改后重新导入" />
+        title="导入为新增计划，不会覆盖现有计划；重复导入会产生重复行" />
       <div class="toolbar">
         <input ref="planXlsxInput" type="file" accept=".xlsx" style="display:none" @change="pickPlanImportFile" />
         <el-button :loading="planImportBusy" @click="$refs.planXlsxInput.click()">选择 Excel 文件</el-button>
@@ -2334,6 +2675,18 @@ onUnmounted(() => {
         </div>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="versionChangeDialog" title="变更计划版本" width="480px" align-center>
+      <div class="tip">选择要复制的版本；确认后系统会复制一份该版本到当前清单，修改并保存后生成新版本。</div>
+      <el-select v-model="selectedSourceVersion" placeholder="请选择版本" style="width:100%; margin-top:12px">
+        <el-option v-for="v in activeVersionOptions" :key="v.id" :value="v.id" :label="versionLabel(v)" />
+      </el-select>
+      <template #footer>
+        <el-button @click="versionChangeDialog = false">取消</el-button>
+        <el-button type="primary" :loading="versionBusy" :disabled="!selectedSourceVersion"
+          @click="confirmVersionChange">确认</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -2341,13 +2694,19 @@ onUnmounted(() => {
 .plan-page { padding: 12px; }
 .topbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .brand { font-size: 18px; font-weight: 700; }
-.ops { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; align-items: center; }
+.ops { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .ops-label { font-size: 12px; color: var(--el-text-color-secondary); }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .kpi { background: var(--el-bg-color); border: 1px solid var(--el-border-color-lighter); border-radius: 8px; padding: 14px 16px; }
 .kpi .num { font-size: 26px; font-weight: 700; color: var(--el-color-primary); }
 .kpi .lbl { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 4px; }
 .hd { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.hd-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.version-compare { margin-bottom: 12px; padding: 10px; border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px; background: var(--el-fill-color-blank); }
+.compare-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;
+  font-weight: 600; }
+.compare-diff { color: var(--el-color-warning); font-weight: 700; }
 .hint { font-size: 12px; color: var(--el-text-color-secondary); }
 .empty { color: var(--el-text-color-disabled); font-size: 13px; padding: 16px 0; }
 .cell { min-height: 24px; padding: 2px 4px; cursor: text; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

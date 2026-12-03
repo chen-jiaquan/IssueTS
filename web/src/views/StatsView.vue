@@ -4,7 +4,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import BackHome from '@/components/BackHome.vue'
-import http from '@/api/http'
+import http, { saveBlob } from '@/api/http'
 import { getPivot, exportPivot } from '@/api/stats'
 import { useAuthStore } from '@/store/auth'
 
@@ -44,9 +44,10 @@ function setLockMode(val) { localStorage.setItem('stats_lock_mode', val ?? '') }
 
 const curDim = computed(() => DIMS.find((d) => d.key === q.dim))
 const personFieldLabel = { owner: '负责人', developer: '开发人员', reporter: '提交人' }
-const dimLabel = computed(() => (q.dim === 'owner'
-  ? (personFieldLabel[q.personField] ?? '负责人')
-  : curDim.value?.label ?? ''))
+const dimLabel = computed(() => {
+  if (q.dim === 'owner') return personFieldLabel[q.personField] ?? '负责人'
+  return curDim.value?.label ?? ''
+})
 
 const params = () => {
   const p = { dim: q.dim, timeField: q.timeField, granularity: q.granularity }
@@ -221,11 +222,7 @@ function buildCharts() {
 
 async function doExport() {
   const blob = await exportPivot(params(), buildCharts())
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = `统计透视-${dimLabel.value}-${new Date().toISOString().slice(0, 10)}.xlsx`
-  a.click()
-  URL.revokeObjectURL(a.href)
+  await saveBlob(blob, `统计透视-${dimLabel.value}-${new Date().toISOString().slice(0, 10)}.xlsx`)
 }
 
 // 穿透查询：数字/合计点击后带上报表过滤 + 行维度 + 时间桶跳转问题列表

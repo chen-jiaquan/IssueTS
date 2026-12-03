@@ -2,23 +2,27 @@
 import { Router } from 'express'
 import { asyncHandler } from '../middleware/error.js'
 import { authRequired, loadProfile } from '../middleware/auth.js'
-import { attachScope } from '../middleware/scope.js'
+import { attachScope, isSystemAdminRole } from '../middleware/scope.js'
 import { hasPerm, systemAdminOnly } from '../middleware/rbac.js'
 import { validate } from '../middleware/validate.js'
 import { pool } from '../db/pool.js'
-import { ok } from '../utils/resp.js'
+import { ok, fail, ERR } from '../utils/resp.js'
 import { STAT_DIMS } from '../constants/statDims.js'
 import { ISSUE_COLS, ISSUE_FORM_FIELDS } from '../constants/issueFields.js'
 import {
-  issueExportLimitRules, defaultUserPasswordRules, todoDueDaysRules, todoStatusesRules,
+  issueExportLimitRules, idleTimeoutRules, excelImportSettingsRules, defaultUserPasswordRules,
+  defaultPasswordQueryRules, todoDueDaysRules, todoStatusesRules,
   codeRulesRules, codeRuleFieldsRules,
 } from '../schemas/config.js'
 import {
-  getIssueExportLimit, setIssueExportLimit, getDefaultUserPassword, setDefaultUserPassword,
+  getIssueExportLimit, setIssueExportLimit, getDefaultUserPasswordMeta, setDefaultUserPassword,
   getTodoDueDays, setTodoDueDays, getTodoStatuses, setTodoStatuses,
   getPlanExportLimit, setPlanExportLimit, getReportExportLimit, setReportExportLimit,
+  getExcelImportSettings, setExcelImportSettings,
   getCodeRuleConfigs, listCodeRuleFields, setCodeRules,
 } from '../services/settings.js'
+// 自动下线配置经 sessions 层读写，写入时同时清空内存缓存。
+import { getIdleTimeoutMinutes, setIdleTimeoutMinutes } from '../services/sessions.js'
 
 const router = Router()
 router.use(authRequired)
@@ -46,6 +50,15 @@ router.put('/settings/issue-export-limit', loadProfile, attachScope, hasPerm(SET
   asyncHandler(async (req, res) => ok(res,
     await setIssueExportLimit(req.body.value, { projects: req.body.projects, id: req.body.id, req }))))
 
+// 系统设置：无操作自动下线时间（按所选项目解析）
+router.get('/settings/idle-timeout', loadProfile, attachScope, hasPerm(SETTINGS_PERMS),
+  asyncHandler(async (req, res) => ok(res,
+    await getIdleTimeoutMinutes(req.query.project, req.scope, req))))
+router.put('/settings/idle-timeout', loadProfile, attachScope, hasPerm(SETTINGS_PERMS),
+  idleTimeoutRules, validate,
+  asyncHandler(async (req, res) => ok(res,
+    await setIdleTimeoutMinutes(req.body.value, { projects: req.body.projects, id: req.body.id, req }))))
+
 // 系统设置：项目计划导出上限，0=不限制
 router.get('/settings/plan-export-limit', loadProfile, attachScope, hasPerm(SETTINGS_PERMS),
   asyncHandler(async (req, res) => ok(res, await getPlanExportLimit(req.query.project, req.scope, req))))
@@ -62,13 +75,33 @@ router.put('/settings/report-export-limit', loadProfile, attachScope, hasPerm(SE
   asyncHandler(async (req, res) => ok(res,
     await setReportExportLimit(req.body.value, { projects: req.body.projects, id: req.body.id, req }))))
 
-// 系统设置：人员下推用户时的初始密码（仅系统管理员，且绝不回显明文）
-router.get('/settings/default-user-password', loadProfile, attachScope, systemAdminOnly, hasPerm(SETTINGS_PERMS),
+// 系统设置：所有模块 Excel 导入文件大小与请求超时（全局统一）
+// Excel 导入上限是所有导入用户都要读取的运行时参数，读取仅需登录；写入仍限定系统管理员。
+router.get('/settings/excel-import', asyncHandler(async (_req, res) => ok(res, await getExcelImportSettings())))
+router.put('/settings/excel-import', loadProfile, systemAdminOnly,
+  excelImportSettingsRules, validate,
+  asyncHandler(async (req, res) => ok(res, await setExcelImportSettings(req.body, { req }))))
+
+// 系统设置：人员下推用户时的初始密码（系统设置 + 用户管理权限可配置/查看）
+router.get('/settings/default-user-password', loadProfile, attachScope,
+  hasPerm(SETTINGS_PERMS), hasPerm('USER_MANAGE'),
+  defaultPasswordQueryRules, validate,
   asyncHandler(async (req, res) => {
-    const value = await getDefaultUserPassword(req.query.project, req.scope, req)
-    ok(res, { configured: !!value, length: value ? String(value).length : 0 })
+    const { value, configured } = await getDefaultUserPasswordMeta(req.query.project, req.scope, req)
+    const revealed = req.query.reveal === '1'
+    // 明文回显仅限系统管理员角色，并记录审计日志；其他角色仍可读取长度用于展示。
+    if (revealed && !isSystemAdminRole(req.profile?.role_code, req.profile?.role)) {
+      return fail(res, 403, ERR.FORBIDDEN, '仅系统管理员可查看初始口令明文')
+    }
+    if (revealed) console.info(`[audit] 用户 ${req.profile?.username} 查看了人员下推初始口令`)
+    ok(res, {
+      configured,
+      length: value ? String(value).length : 0,
+      ...(revealed ? { value } : {}),
+    })
   }))
-router.put('/settings/default-user-password', loadProfile, attachScope, systemAdminOnly, hasPerm(SETTINGS_PERMS),
+router.put('/settings/default-user-password', loadProfile, attachScope,
+  hasPerm(SETTINGS_PERMS), hasPerm('USER_MANAGE'),
   defaultUserPasswordRules, validate,
   asyncHandler(async (req, res) => ok(res,
     await setDefaultUserPassword(req.body.value, { projects: req.body.projects, id: req.body.id, req }))))
@@ -105,7 +138,10 @@ router.get('/fields', loadProfile, attachScope, asyncHandler(async (req, res) =>
   const scope = scoped ? req.scope : null
   // scope=null 不过滤；scope=[] 不可见任何项目专属数据（通用项仍可见）；数组=按项目过滤
   const arrCond = (col, idx = 1) => scope === null ? '' : (scope.length ? `AND ${col} = ANY($${idx}::text[])` : 'AND FALSE')
-  const overlapCond = (col, idx = 1) => scope === null ? '' : (scope.length ? `AND ${col} && $${idx}::text[]` : 'AND FALSE')
+  const overlapCond = (col, idx = 1) => scope === null ? ''
+    : (scope.length
+      ? `AND (cardinality(${col})=0 OR ${col} && $${idx}::text[] OR ${col} @> ARRAY['ALL']::text[])`
+      : `AND cardinality(${col})=0`)
   const sp = scope && scope.length ? [scope] : []
   const dict = await pool.query(
     `SELECT dict_key, value, label, color, note, product_code, project_code FROM dict_items
@@ -149,7 +185,8 @@ router.get('/feature-doc', loadProfile, asyncHandler(async (_req, res) => {
            (SELECT count(*) FROM personnel) AS personnel,
            (SELECT count(*) FROM dict_items) AS dict_items,
            (SELECT count(*) FROM custom_fields) AS custom_fields,
-           (SELECT count(*) FROM required_fields) AS required_fields`)
+           (SELECT count(*) FROM required_fields) AS required_fields,
+           (SELECT count(*) FROM permissions) AS permissions`)
   ok(res, {
     menus: [
       { key: 'home', label: '首页', perm: 'DASH_VIEW' },
@@ -158,7 +195,7 @@ router.get('/feature-doc', loadProfile, asyncHandler(async (_req, res) => {
       { key: 'archives', label: '基础档案设置', perm: 'ARCHIVE_TAB_PROJECTS' },
       { key: 'security', label: '用户与权限', perm: 'SECURITY_TAB_USERS' },
     ],
-    permsModule: '见 permissions 表（51 项权限位）',
+    permsModule: `见 permissions 表（${counts.rows[0].permissions} 项权限位）`,
     counts: counts.rows[0],
   })
 }))

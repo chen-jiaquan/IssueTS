@@ -9,6 +9,7 @@ export const runBackup = (data) => http.post('/backup/run', data)
 export const browseBackupPath = (path, kind = 'dir') => http.get('/backup/browse', { params: { path, kind } })
 
 export const restoreBackup = (id) => http.post(`/backup/records/${id}/restore`, { confirm: true })
+export const deleteBackupRecord = (id) => http.delete(`/backup/records/${id}`)
 export const restoreBackupFile = (filePath) => http.post('/backup/restore-file', { file_path: filePath, confirm: true })
 
 export async function downloadBackup(id, fileName = `backup-${id}`) {

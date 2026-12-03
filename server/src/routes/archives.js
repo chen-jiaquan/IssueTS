@@ -53,7 +53,8 @@ const P = {
   SECURITY_PERMISSIONS_WRITE: ['SECURITY_TAB_PERMISSIONS'],
   SECURITY_MATRIX: ['SECURITY_TAB_MATRIX'],
   SECURITY_BUTTON_DATA: ['SECURITY_TAB_BUTTON_DATA'],
-  SECURITY_ALERTS: ['DASH_ALERT', 'SECURITY_TAB_ALERTS'],
+  SECURITY_ALERTS_READ: ['SECURITY_TAB_ALERTS'],
+  SECURITY_ALERTS_WRITE: ['DASH_ALERT'],
 }
 const idOf = (req) => req.params.id
 const fieldModuleOf = (req) => {
@@ -74,7 +75,8 @@ router.put('/users/:id', guard(P.SECURITY_USERS), hasPerm('USER_MANAGE'), userRu
 router.delete('/users/:id', guard(P.SECURITY_USERS), hasPerm('USER_MANAGE'), asyncHandler(async (req, res) => { await S.removeUser(idOf(req), req); ok(res) }))
 
 // ---------- 角色 / 权限 ----------
-router.get('/roles', guard(P.SECURITY_ROLES), asyncHandler(async (req, res) => ok(res, await S.listRoles(req.scope, req.query.project))))
+// 角色列表同时供人员档案的岗位下拉使用：具备人员页签或角色页签任一权限即可读取。
+router.get('/roles', guard([...P.SECURITY_ROLES, ...P.ARCHIVE_PERSONNEL]), asyncHandler(async (req, res) => ok(res, await S.listRoles(req.scope, req.query.project))))
 router.post('/roles', guard(P.SECURITY_ROLES_WRITE), hasPerm('ROLE_MANAGE'), roleRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createRole(req.body, req))))
 router.put('/roles/:code', guard(P.SECURITY_ROLES_WRITE), hasPerm('ROLE_MANAGE'), roleRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateRole(req.params.code, req.body, req))))
 router.delete('/roles/:code', guard(P.SECURITY_ROLES_WRITE), hasPerm('ROLE_MANAGE'), asyncHandler(async (req, res) => { await S.removeRole(req.params.code); ok(res) }))
@@ -98,7 +100,7 @@ router.put('/role-button-permissions', guard(P.SECURITY_BUTTON_DATA), hasPerm('P
     ok(res, await S.putRoleButtonPerms(req.body.role_code, req.body.perm_codes, req.profile, req.scope, req.body.project))))
 router.get('/role-action-permissions', guard(P.SECURITY_BUTTON_DATA), roleActionQueryRules, validate,
   asyncHandler(async (req, res) => ok(res, await S.getRoleActionPerms(
-    req.scope, parseProjectFilter(req.query.role_codes), parseProjectFilter(req.query.project_codes)))))
+    req.scope, parseProjectFilter(req.query.role_codes), parseProjectFilter(req.query.project_codes), req.profile))))
 router.put('/role-action-permissions', guard(P.SECURITY_BUTTON_DATA), hasPerm('PERMISSION_MANAGE'),
   roleActionPutRules, validate, asyncHandler(async (req, res) =>
     ok(res, await S.putRoleActionPerms(req.body, req.profile, req.scope))))
@@ -106,10 +108,10 @@ router.put('/role-action-permissions', guard(P.SECURITY_BUTTON_DATA), hasPerm('P
 // ---------- 项目 / 产品 / 人员 ----------
 // 默认只返回已生效项目；includePending=1 供档案页展示申请中/已拒绝记录
 router.get('/projects', asyncHandler(async (req, res) => ok(res, await S.listProjects(req.scope,
-  req.query.includePending === '1' || req.query.include_pending === '1')))) // 按可见项目过滤
-router.post('/projects', guard(P.ARCHIVE_PROJECTS), projectRules, validate, asyncHandler(async (req, res) => ok(res, await S.createProject(req.body, req))))
-router.put('/projects/:id', guard(P.ARCHIVE_PROJECTS), projectRules, validate, asyncHandler(async (req, res) => ok(res, await S.updateProject(req.params.id, req.body, req))))
-router.delete('/projects/:id', guard(P.ARCHIVE_PROJECTS), asyncHandler(async (req, res) => { await S.removeProject(req.params.id); ok(res) }))
+  req.query.includePending === '1')))) // 按可见项目过滤
+router.post('/projects', guard(P.ARCHIVE_PROJECTS), hasPerm('ARCHIVE_CREATE'), projectRules, validate, asyncHandler(async (req, res) => ok(res, await S.createProject(req.body, req))))
+router.put('/projects/:id', guard(P.ARCHIVE_PROJECTS), hasPerm('ARCHIVE_EDIT'), projectRules, validate, asyncHandler(async (req, res) => ok(res, await S.updateProject(req.params.id, req.body, req))))
+router.delete('/projects/:id', guard(P.ARCHIVE_PROJECTS), hasPerm('ARCHIVE_DELETE'), asyncHandler(async (req, res) => { await S.removeProject(req.params.id, req); ok(res) }))
 
 // ---------- 项目计划日历：全局仅管理员维护；项目日历允许该项目可见用户维护 ----------
 const calendarRead = guard(P.ARCHIVE_CALENDAR)
@@ -134,9 +136,9 @@ router.delete('/project-plan-calendars/:project/:year', calendarRead, calendarPr
   asyncHandler(async (req, res) => ok(res, await C.deleteCalendar(req.params.project, req.params.year))))
 
 router.get('/products', attachScope, asyncHandler(async (req, res) => ok(res, await S.listProducts(req.scope))))
-router.post('/products', guard(P.ARCHIVE_PRODUCTS), productRules, validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createProduct(req.body))))
-router.put('/products/:id', guard(P.ARCHIVE_PRODUCTS), productRules, validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateProduct(req.params.id, req.body))))
-router.delete('/products/:id', guard(P.ARCHIVE_PRODUCTS), asyncHandler(async (req, res) => { await S.removeProduct(req.params.id); ok(res) }))
+router.post('/products', guard(P.ARCHIVE_PRODUCTS), hasPerm('ARCHIVE_CREATE'), productRules, validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createProduct(req.body))))
+router.put('/products/:id', guard(P.ARCHIVE_PRODUCTS), hasPerm('ARCHIVE_EDIT'), productRules, validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateProduct(req.params.id, req.body))))
+router.delete('/products/:id', guard(P.ARCHIVE_PRODUCTS), hasPerm('ARCHIVE_DELETE'), asyncHandler(async (req, res) => { await S.removeProduct(req.params.id); ok(res) }))
 
 router.get('/personnel', asyncHandler(async (req, res) => ok(res, await S.listPersonnel(req.scope))))
 
@@ -145,7 +147,7 @@ router.get('/personnel/import/fields', guard(P.ARCHIVE_PERSONNEL),
   asyncHandler(async (_req, res) => ok(res, X.personnelImportFields())))
 router.post('/personnel/import/headers', guard(P.ARCHIVE_PERSONNEL), X.uploadSingle,
   asyncHandler(async (req, res) => ok(res, { headers: await X.readHeaders(req.file.buffer) })))
-router.post('/personnel/import', guard(P.ARCHIVE_PERSONNEL), X.uploadSingle,
+router.post('/personnel/import', guard(P.ARCHIVE_PERSONNEL), hasPerm(['ARCHIVE_CREATE', 'ARCHIVE_EDIT']), X.uploadSingle,
   asyncHandler(async (req, res) => {
     let mapping = req.body?.mapping
     if (typeof mapping === 'string') {
@@ -163,48 +165,48 @@ router.get('/personnel/export', guard(P.ARCHIVE_PERSONNEL),
     res.send(buf)
   }))
 
-router.post('/personnel', guard(P.ARCHIVE_PERSONNEL), personnelRules(false), validate, asyncHandler(async (req, res) => ok(res, await S.createPersonnel(req.body, req))))
-router.put('/personnel/:id', guard(P.ARCHIVE_PERSONNEL), personnelRules(true), validate, asyncHandler(async (req, res) => ok(res, await S.updatePersonnel(req.params.id, req.body, req))))
-router.delete('/personnel/:id', guard(P.ARCHIVE_PERSONNEL), asyncHandler(async (req, res) => { await S.removePersonnel(req.params.id); ok(res) }))
+router.post('/personnel', guard(P.ARCHIVE_PERSONNEL), hasPerm('ARCHIVE_CREATE'), personnelRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createPersonnel(req.body, req))))
+router.put('/personnel/:id', guard(P.ARCHIVE_PERSONNEL), hasPerm('ARCHIVE_EDIT'), personnelRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updatePersonnel(req.params.id, req.body, req))))
+router.delete('/personnel/:id', guard(P.ARCHIVE_PERSONNEL), hasPerm('ARCHIVE_DELETE'), asyncHandler(async (req, res) => { await S.removePersonnel(req.params.id, req); ok(res) }))
 
 // ---------- 字典项 ----------
 router.get('/dict-items', asyncHandler(async (req, res) => ok(res, await S.listDictItems(req.query.dict_key, req.scope))))
-router.post('/dict-items', guard(P.ARCHIVE_DICT), dictItemRules(false), validate, asyncHandler(async (req, res) => ok(res, await S.createDictItem(req.body))))
-router.put('/dict-items/:id', guard(P.ARCHIVE_DICT), dictItemRules(true), validate, asyncHandler(async (req, res) => ok(res, await S.updateDictItem(idOf(req), req.body))))
-router.delete('/dict-items/:id', guard(P.ARCHIVE_DICT), asyncHandler(async (req, res) => { await S.removeDictItem(idOf(req)); ok(res) }))
+router.post('/dict-items', guard(P.ARCHIVE_DICT), hasPerm('ARCHIVE_CREATE'), dictItemRules(false), validate, asyncHandler(async (req, res) => ok(res, await S.createDictItem(req.body, req))))
+router.put('/dict-items/:id', guard(P.ARCHIVE_DICT), hasPerm('ARCHIVE_EDIT'), dictItemRules(true), validate, asyncHandler(async (req, res) => ok(res, await S.updateDictItem(idOf(req), req.body, req))))
+router.delete('/dict-items/:id', guard(P.ARCHIVE_DICT), hasPerm('ARCHIVE_DELETE'), asyncHandler(async (req, res) => { await S.removeDictItem(idOf(req), req); ok(res) }))
 
 // ---------- 自定义字段 / 必填字段 ----------
 router.get('/custom-fields', attachScope, asyncHandler(async (req, res) => ok(res, await S.listCustomFields(req.scope))))
-router.post('/custom-fields', guard(P.ARCHIVE_CUSTOM), customFieldRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createCustomField(req.body))))
-router.put('/custom-fields/:id', guard(P.ARCHIVE_CUSTOM), customFieldRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateCustomField(req.params.id, req.body))))
-router.delete('/custom-fields/:id', guard(P.ARCHIVE_CUSTOM), asyncHandler(async (req, res) => { await S.removeCustomField(req.params.id); ok(res) }))
+router.post('/custom-fields', guard(P.ARCHIVE_CUSTOM), hasPerm('ARCHIVE_CREATE'), customFieldRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createCustomField(req.body))))
+router.put('/custom-fields/:id', guard(P.ARCHIVE_CUSTOM), hasPerm('ARCHIVE_EDIT'), customFieldRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateCustomField(req.params.id, req.body))))
+router.delete('/custom-fields/:id', guard(P.ARCHIVE_CUSTOM), hasPerm('ARCHIVE_DELETE'), asyncHandler(async (req, res) => { await S.removeCustomField(req.params.id); ok(res) }))
 
 router.get('/required-fields', asyncHandler(async (req, res) => ok(res, await S.getRequiredFields(req.query.project, fieldModuleOf(req)))))
 router.get('/required-fields/rules', guard(P.ARCHIVE_REQUIRED), asyncHandler(async (req, res) => ok(res, await S.getRequiredFieldRules(req.scope, fieldModuleOf(req)))))
-router.put('/required-fields', guard(P.ARCHIVE_REQUIRED), requiredFieldsPutRules, validate, asyncHandler(async (req, res) =>
+router.put('/required-fields', guard(P.ARCHIVE_REQUIRED), hasPerm('ARCHIVE_EDIT'), requiredFieldsPutRules, validate, asyncHandler(async (req, res) =>
   ok(res, await S.putRequiredFields(req.body.fields, req, req.query.project, fieldModuleOf(req)))))
 
 // ---------- 通知类型 / 待办优先级 ----------
 router.get('/notice-types', attachScope, asyncHandler(async (req, res) => ok(res, await S.listNoticeTypes(req.scope))))
-router.post('/notice-types', guard(P.ARCHIVE_NOTICE_TYPES), noticeTypeRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createNoticeType(req.body))))
-router.put('/notice-types/:id', guard(P.ARCHIVE_NOTICE_TYPES), noticeTypeRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateNoticeType(idOf(req), req.body))))
-router.delete('/notice-types/:id', guard(P.ARCHIVE_NOTICE_TYPES), asyncHandler(async (req, res) => { await S.removeNoticeType(idOf(req)); ok(res) }))
+router.post('/notice-types', guard(P.ARCHIVE_NOTICE_TYPES), hasPerm('ARCHIVE_CREATE'), noticeTypeRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createNoticeType(req.body))))
+router.put('/notice-types/:id', guard(P.ARCHIVE_NOTICE_TYPES), hasPerm('ARCHIVE_EDIT'), noticeTypeRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateNoticeType(idOf(req), req.body))))
+router.delete('/notice-types/:id', guard(P.ARCHIVE_NOTICE_TYPES), hasPerm('ARCHIVE_DELETE'), asyncHandler(async (req, res) => { await S.removeNoticeType(idOf(req)); ok(res) }))
 
 router.get('/todo-prios', attachScope, asyncHandler(async (req, res) => ok(res, await S.listTodoPrios(req.scope))))
-router.post('/todo-prios', guard(P.ARCHIVE_TODO_PRIOS), todoPrioRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createTodoPrio(req.body))))
-router.put('/todo-prios/:id', guard(P.ARCHIVE_TODO_PRIOS), todoPrioRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateTodoPrio(req.params.id, req.body))))
-router.delete('/todo-prios/:id', guard(P.ARCHIVE_TODO_PRIOS), asyncHandler(async (req, res) => { await S.removeTodoPrio(req.params.id); ok(res) }))
+router.post('/todo-prios', guard(P.ARCHIVE_TODO_PRIOS), hasPerm('ARCHIVE_CREATE'), todoPrioRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createTodoPrio(req.body))))
+router.put('/todo-prios/:id', guard(P.ARCHIVE_TODO_PRIOS), hasPerm('ARCHIVE_EDIT'), todoPrioRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateTodoPrio(req.params.id, req.body))))
+router.delete('/todo-prios/:id', guard(P.ARCHIVE_TODO_PRIOS), hasPerm('ARCHIVE_DELETE'), asyncHandler(async (req, res) => { await S.removeTodoPrio(req.params.id); ok(res) }))
 
 // ---------- 预警规则 ----------
-router.get('/alert-rule-options', guard(P.SECURITY_ALERTS),
+router.get('/alert-rule-options', guard(P.SECURITY_ALERTS_READ),
   asyncHandler(async (req, res) => ok(res, await S.listAlertRuleOptions(req.query.module))))
-router.get('/alert-rules', guard(P.SECURITY_ALERTS),
+router.get('/alert-rules', guard(P.SECURITY_ALERTS_READ),
   asyncHandler(async (req, res) => ok(res, await S.listAlertRules(req.scope, req.query.project, req.query.module))))
-router.post('/alert-rules', guard(P.SECURITY_ALERTS), alertRuleCreateRules, validate, checkBodyProjects,
+router.post('/alert-rules', guard(P.SECURITY_ALERTS_WRITE), alertRuleCreateRules, validate, checkBodyProjects,
   asyncHandler(async (req, res) => ok(res, await S.createAlertRule(req.body, req))))
-router.put('/alert-rules', guard(P.SECURITY_ALERTS), alertRulePutRules, validate, checkBodyProjects,
+router.put('/alert-rules', guard(P.SECURITY_ALERTS_WRITE), alertRulePutRules, validate, checkBodyProjects,
   asyncHandler(async (req, res) => ok(res, await S.putAlertRule(req.body, req))))
-router.delete('/alert-rules/:id', guard(P.SECURITY_ALERTS),
+router.delete('/alert-rules/:id', guard(P.SECURITY_ALERTS_WRITE),
   asyncHandler(async (req, res) => { await S.removeAlertRule(idOf(req), req); ok(res) }))
 
 export default router

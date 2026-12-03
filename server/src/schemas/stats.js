@@ -63,6 +63,11 @@ export const todoBody = [
   body('prio').optional().isIn(['C', 'H', 'M', 'L']),
   body('type').optional().isIn(['问题', '计划', '手工']),
   body('done').optional().isBoolean().toBoolean(),
+  body('meeting_board').optional().isBoolean().toBoolean(),
+]
+
+export const todoListQuery = [
+  query('meeting_board').optional().isIn(['true', 'false', '1', '0']),
 ]
 
 export const aggregateTodoQuery = [

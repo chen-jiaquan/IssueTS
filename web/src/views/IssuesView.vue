@@ -9,7 +9,7 @@ import TrackRecords from '@/components/TrackRecords.vue'
 import InlineCellEdit from '@/components/InlineCellEdit.vue'
 import { useAuthStore } from '@/store/auth'
 import { useBreakpoint } from '@/composables/useBreakpoint'
-import http from '@/api/http'
+import http, { saveBlob } from '@/api/http'
 import {
   listIssues, filterOptions, getIssue, createIssue, updateIssue, deleteIssue,
   batchIssues, batchDeleteIssues, assignIssue, issueLogs, uploadImage, exportIssues,
@@ -74,7 +74,7 @@ const total = ref(0)
 const FILTER_KEYS = [
   'seq', 'project', 'stage', 'type', 'module', 'desc', 'priority', 'impact',
   'reporter', 'reporter_code', 'reported_at', 'owner', 'owner_code', 'plan_start', 'plan_end', 'developer', 'developer_code',
-  'pending_test', 'status', 'resolved_at', 'customer_test', 'customer_test_done',
+  'pending_test', 'status', 'resolved_at', 'customer_test', 'customer_test_done', 'meeting_board',
 ]
 const blankFilters = () => Object.fromEntries(FILTER_KEYS.map((k) => [k, []]))
 const query = reactive({ page: 1, pageSize: 50, code: '', q: '', ...blankFilters() })
@@ -221,7 +221,7 @@ const columns = computed(() => {
     { key: 'plan_end' }, { key: 'developer', person: true }, { key: 'developer_code' },
     { key: 'pending_test', dict: 'pending_test' }, { key: 'status', dict: 'status' },
     { key: 'resolved_at' }, { key: 'customer_test', dict: 'customer_test' },
-    { key: 'customer_test_done' },
+    { key: 'customer_test_done' }, { key: 'meeting_board', boolean: true },
     ...customFields.value.map((f) => ({ key: f.key, custom: true })),
   ]
   const mobileKeys = ['project', 'desc', 'priority', 'status', 'owner']
@@ -481,7 +481,7 @@ function openCreate() {
   editing.value = null
   Object.keys(form).forEach((k) => delete form[k])
   for (const f of meta.value.fields) {
-    form[f.key] = ''
+    form[f.key] = f.type === 'boolean' ? false : ''
     if (PERSON_KEYS.includes(f.key)) form[personCodeKey(f.key)] = ''
   }
   // 单项目账号自动预填归属项目，便于按项目解析当前操作人的人员编码
@@ -505,7 +505,7 @@ async function openEdit(row) {
   Object.keys(form).forEach((k) => delete form[k])
   for (const f of meta.value.fields) {
     const v = d[f.key]
-    form[f.key] = dateFields.value.includes(f.key) ? fmtDate(v) : (v ?? '')
+    form[f.key] = f.type === 'boolean' ? !!v : (dateFields.value.includes(f.key) ? fmtDate(v) : (v ?? ''))
     if (PERSON_KEYS.includes(f.key)) {
       const code = d[personCodeKey(f.key)] || personCodeOf(v, d.project)
       form[personCodeKey(f.key)] = code || ''
@@ -518,14 +518,40 @@ async function openEdit(row) {
   dialog.value = true
   loadRequiredForProject(form.project)
 }
+async function openCopy(row) {
+  const d = await getIssue(row.seq)
+  editing.value = null
+  Object.keys(form).forEach((k) => delete form[k])
+  for (const f of meta.value.fields) {
+    if (f.key === 'track' || f.key === 'code' || f.key === 'seq') continue
+    const v = d[f.key]
+    form[f.key] = f.key === 'meeting_board' ? false
+      : (f.type === 'boolean' ? !!v : (dateFields.value.includes(f.key) ? fmtDate(v) : (v ?? '')))
+    if (PERSON_KEYS.includes(f.key)) {
+      const code = d[personCodeKey(f.key)] || personCodeOf(v, d.project)
+      form[personCodeKey(f.key)] = code || ''
+      form[f.key] = code ? personNameOf(code, v) : (v ?? '')
+    }
+  }
+  form.reported_at = fmtDate(new Date())
+  form.status = '未开始'
+  form.resolved_at = ''
+  form.customer_test_done = ''
+  form.track = []
+  form.custom_fields = Object.fromEntries(customFields.value.map((f) => [f.key, d.custom_fields?.[f.key] ?? '']))
+  form.version = 0
+  dialog.value = true
+  loadRequiredForProject(form.project)
+}
 async function submitForm() {
   try {
-    // 必填校验（档案 required-fields 配置驱动，含自定义字段 cf_*）
-    for (const f of meta.value.required) {
+    // 必填校验：project/desc/priority/status 与后端硬编码规则一致，其余由档案 required-fields 配置驱动。
+    for (const f of new Set(['project', 'desc', 'priority', 'status', ...meta.value.required])) {
       const val = isCustomField(f) ? form.custom_fields?.[f] : (PERSON_KEYS.includes(f) ? form[personCodeKey(f)] : form[f])
       if (!val || val === '') { ElMessage.warning(`「${fieldLabel(f)}」为必填项`); return }
     }
     const payload = { ...form }
+    for (const f of meta.value.fields) if (f.type === 'boolean') payload[f.key] = !!payload[f.key]
     // 人员字段以编码为准，姓名列同步回填仅用于展示
     for (const k of PERSON_KEYS) {
       const code = payload[personCodeKey(k)] || ''
@@ -549,10 +575,10 @@ async function submitForm() {
         const row = list.value.find((r) => r.seq === editing.value.seq)
         if (row) row.version = res.issue.version
       }
-      ElMessage.success(`问题 #${editing.value.seq} 已保存（变更留痕）`)
+      ElMessage.success(`问题 ${editing.value.code} 已保存（变更留痕）`)
     } else {
       const d = await createIssue(payload)
-      ElMessage.success(`问题 #${d.seq} 已登记`)
+      ElMessage.success(`问题 ${d.code} 已登记`)
     }
     dialog.value = false
     load()
@@ -582,12 +608,13 @@ const isInlineEditing = (row, key) =>
   inlineEdit.value?.seq === row.seq && inlineEdit.value?.key === key
 
 const editableKeys = computed(() => new Set(columns.value.map((c) => c.key).filter((k) => !PERSON_CODE_KEYS.includes(k))))
-const canEditCell = (key) => auth.has('ISSUE_EDIT') && editableKeys.value.has(key)
+const canEditCell = (key) => auth.has('ISSUE_EDIT') && auth.canEditField('issue', key) && editableKeys.value.has(key)
 
 function inlineCellProps(row, key) {
   const cf = customFields.value.find((f) => f.key === key)
   let type = 'text'
-  if (dateFields.value.includes(key) || cf?.type === 'date') type = 'date'
+  if (key === 'meeting_board' || cf?.type === 'boolean') type = 'boolean'
+  else if (dateFields.value.includes(key) || cf?.type === 'date') type = 'date'
   else if (PERSON_KEYS.includes(key) || optionsFor(key, row.project, false, row).length) type = 'select'
   else if (['desc', 'solution'].includes(key) || cf?.type === 'textarea') type = 'textarea'
   else if (cf?.type === 'number') type = 'number'
@@ -658,7 +685,7 @@ async function saveInlineEdit(value) {
     const res = await updateIssue(cur.seq, { ...payload, version: row.version })
     Object.assign(row, payload)
     if (res?.issue?.version !== undefined) row.version = res.issue.version
-    ElMessage.success(`问题 #${cur.seq} 的「${fieldLabel(cur.key)}」已更新`)
+    ElMessage.success(`问题 ${cur.code} 的「${fieldLabel(cur.key)}」已更新`)
   } catch (e) {
     if (isConflict(e)) {
       ElMessage.warning('该问题已被他人修改，正在刷新为最新数据')
@@ -719,7 +746,7 @@ const logDialog = ref(false)
 const logList = ref([])
 const logTitle = ref('')
 async function openLogs(row) {
-  logTitle.value = `问题 #${row.seq} 修改日志`
+  logTitle.value = `问题 ${row.code} 修改日志`
   logList.value = await issueLogs(row.seq)
   logDialog.value = true
 }
@@ -727,20 +754,20 @@ const fmtTime = (t) => String(t).slice(0, 19).replace('T', ' ')
 
 // ---------- 行内分配 ----------
 async function quickAssign(row, field) {
-  const { value } = await ElMessageBox.prompt(`为问题 #${row.seq} 指定${fieldLabel(field)}（填写人员编码）`, '行内分配', {
+  const { value } = await ElMessageBox.prompt(`为问题 ${row.code} 指定${fieldLabel(field)}（填写人员编码）`, '行内分配', {
     inputValue: row[personCodeKey(field)] || personCodeOf(row[field], row.project),
     inputValidator: (v) => (v && allPersonOptions.value.some((o) => o.value === v)) || '请从人员档案中选择',
     autocomplete: 'off',
   })
   const name = personNameOf(value, row[field])
-  await assignIssue(row.seq, field, name)
+  await assignIssue(row.seq, field, name, value)
   ElMessage.success(`已分配：${name}（已生成通知）`)
   load()
 }
 
 // ---------- 删除 ----------
 async function removeOne(row) {
-  await ElMessageBox.confirm(`确认删除问题 #${row.seq}「${row.desc}」？`, '删除', { type: 'warning' })
+  await ElMessageBox.confirm(`确认删除问题 ${row.code}「${row.desc}」？`, '删除', { type: 'warning' })
   await deleteIssue(row.seq)
   ElMessage.success('已删除（日志级联清理）')
   load()
@@ -798,14 +825,10 @@ async function doExport() {
   exportBusy.value = true
   try {
     const blob = await exportIssues(exportParams())
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = `问题跟踪-${new Date().toISOString().slice(0, 10)}.xlsx`
-    a.click()
-    URL.revokeObjectURL(a.href)
+    await saveBlob(blob, `问题跟踪-${new Date().toISOString().slice(0, 10)}.xlsx`)
     ElMessage.success('导出完成')
   } catch (e) {
-    ElMessage.error(`导出失败：${e.message}`)
+    ElMessage.error(e.message)
   } finally {
     exportBusy.value = false
   }
@@ -852,6 +875,11 @@ async function pickImportFile(e) {
 }
 
 async function doImport() {
+  const confirmed = await ElMessageBox.confirm(
+    '将删除并替换所选项目的现有问题，且不可恢复。确定继续导入？',
+    '导入确认', { type: 'warning', confirmButtonText: '确定导入', cancelButtonText: '取消' },
+  ).then(() => true).catch(() => false)
+  if (!confirmed) return
   const missing = importFieldsList.value.filter((f) => ['project', 'desc', 'priority', 'status'].includes(f.key) && !importMapping[f.key])
   if (missing.length) ElMessage.warning(`必填列未映射：${missing.map((f) => f.label).join('、')}；将生成失败清单供修正`)
   importBusy.value = true
@@ -949,15 +977,15 @@ onMounted(async () => {
       <el-button :disabled="!auth.has('ISSUE_DELETE') || !selected.length" @click="removeSelected">
         批量删除（{{ selected.length }}）
       </el-button>
-      <el-tooltip content="拖拽表头可调整列顺序，顺序会保存在本地" placement="bottom">
-        <el-button v-if="columnOrder.length" size="small" @click="resetColumnOrder">恢复默认列序</el-button>
-      </el-tooltip>
       <el-tooltip content="锁定表头：滚动时表头固定；锁定行列：表头与首尾列同时固定" placement="bottom">
-        <el-select v-model="lockMode" style="margin-left:auto; width: 130px" @change="setLockMode">
+        <el-select v-model="lockMode" style="width: 120px" @change="setLockMode">
           <el-option label="不锁定" value="" />
           <el-option label="锁定表头" value="header" />
           <el-option label="锁定行列" value="both" />
         </el-select>
+      </el-tooltip>
+      <el-tooltip content="拖拽表头可调整列顺序，顺序会保存在本地" placement="bottom">
+        <el-button v-if="columnOrder.length" size="small" @click="resetColumnOrder">恢复默认列序</el-button>
       </el-tooltip>
     </div>
 
@@ -972,10 +1000,10 @@ onMounted(async () => {
 
     <!-- Excel 导入 -->
     <el-dialog v-model="importDialog" title="导入 Excel" width="720px" destroy-on-close>
-      <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-        title="先选择文件并确认字段对照，再导入；成功/失败行数会分别统计，失败记录可下载清单修改后重新导入" />
+      <el-alert type="error" :closable="false" show-icon style="margin-bottom:12px"
+        title="将删除并替换所选项目的现有问题，且不可恢复" />
       <div class="toolbar">
-        <input ref="xlsxInput" type="file" accept=".xlsx,.xls" style="display:none" @change="pickImportFile" />
+        <input ref="xlsxInput" type="file" accept=".xlsx" style="display:none" @change="pickImportFile" />
         <el-button :loading="importBusy" @click="$refs.xlsxInput.click()">选择 Excel 文件</el-button>
         <span v-if="importFile" class="tip">{{ importFile.name }}（{{ importHeaders.length }} 列）</span>
       </div>
@@ -1076,6 +1104,9 @@ onMounted(async () => {
           <template #default="{ row }">
             <InlineCellEdit v-if="isInlineEditing(row, c.key)" v-bind="inlineCellProps(row, c.key)"
               @save="saveInlineEdit" @cancel="cancelInlineEdit" />
+            <el-tag v-else-if="c.key === 'meeting_board'" size="small" :type="row.meeting_board ? 'success' : 'info'">
+              {{ row.meeting_board ? '是' : '否' }}
+            </el-tag>
             <el-tag v-else-if="c.dict && row[c.key]" size="small" :style="tagStyle(c.dict, row[c.key])">{{ row[c.key] }}</el-tag>
             <el-tag v-else-if="c.key === 'priority'" size="small" :type="prioTagType(row.priority)">{{ row.priority }}</el-tag>
             <span v-else>{{ c.custom ? (row.custom_fields?.[c.key] ?? '') : row[c.key] }}</span>
@@ -1101,11 +1132,20 @@ onMounted(async () => {
           <el-button link type="primary" size="small" @click="openLogs(row)">日志{{ row.logs_count }}</el-button>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="150" fixed="right">
+      <el-table-column label="操作" min-width="140" fixed="right">
         <template #default="{ row }">
-          <el-button link size="small" @click="openDetail(row)">详情</el-button>
-          <el-button v-if="auth.has('ISSUE_EDIT')" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-          <el-button v-if="auth.has('ISSUE_DELETE')" link type="danger" size="small" @click="removeOne(row)">删除</el-button>
+          <el-dropdown v-if="auth.has('ISSUE_CREATE') || auth.has('ISSUE_EDIT') || auth.has('ISSUE_DELETE')"
+            split-button size="small" trigger="click" @click="openDetail(row)">
+            详情
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-if="auth.has('ISSUE_CREATE')" @click="openCopy(row)">复制行</el-dropdown-item>
+                <el-dropdown-item v-if="auth.has('ISSUE_EDIT')" divided @click="openEdit(row)">编辑</el-dropdown-item>
+                <el-dropdown-item v-if="auth.has('ISSUE_DELETE')" divided @click="removeOne(row)">删除</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <el-button v-else link size="small" @click="openDetail(row)">详情</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -1119,12 +1159,13 @@ onMounted(async () => {
     </div>
 
     <!-- 新增/编辑 -->
-    <el-dialog v-model="dialog" :title="editing ? `编辑问题 #${editing.seq}` : '登记新问题'" width="720px" destroy-on-close>
+    <el-dialog v-model="dialog" :title="editing ? `编辑问题 ${editing.code}` : '登记新问题'" width="720px" destroy-on-close>
       <el-form ref="formRef" :model="form" label-width="110px" size="default">
         <el-row :gutter="12">
           <el-col v-for="f in formFields" :key="f.key" :span="['desc', 'solution'].includes(f.key) ? 24 : 8">
             <el-form-item :label="f.label" :required="meta.required.includes(f.key)">
-              <el-select v-if="PERSON_KEYS.includes(f.key) || optionsFor(f.key, form.project).length"
+              <el-switch v-if="f.type === 'boolean'" v-model="form[f.key]" active-text="是" inactive-text="否" />
+              <el-select v-else-if="PERSON_KEYS.includes(f.key) || optionsFor(f.key, form.project).length"
                 :model-value="PERSON_KEYS.includes(f.key) ? form[personCodeKey(f.key)] : form[f.key]"
                 filterable :allow-create="!PERSON_KEYS.includes(f.key)" clearable
                 :placeholder="PERSON_KEYS.includes(f.key) && !form.project ? '请先选择项目' : f.label"
@@ -1166,8 +1207,8 @@ onMounted(async () => {
           <TrackRecords v-model="form.track" />
         </el-form-item>
 
-        <el-form-item v-if="auth.has('ISSUE_EDIT') || auth.has('ISSUE_CREATE')" label="图片">
-          <el-upload :auto-upload="false" :on-change="onImageUpload" :file-list="imageFileList" :limit="1" accept="image/*">
+        <el-form-item v-if="editing ? auth.has('ISSUE_EDIT') : auth.has('ISSUE_CREATE')" label="图片">
+          <el-upload :auto-upload="false" :on-change="onImageUpload" :file-list="imageFileList" :limit="1" accept=".png,.jpg,.jpeg,.gif,.webp">
             <el-button size="small">上传图片（≤5MB）</el-button>
           </el-upload>
         </el-form-item>
@@ -1179,7 +1220,7 @@ onMounted(async () => {
     </el-dialog>
 
     <!-- 详情抽屉 -->
-    <el-drawer v-model="drawer" :title="detail ? `问题 #${detail.seq}` : ''" size="480px">
+    <el-drawer v-model="drawer" :title="detail ? `问题 ${detail.code}` : ''" size="480px">
       <template v-if="detail">
         <el-descriptions :column="2" size="small" border>
           <el-descriptions-item v-for="f in formFields" :key="f.key" :label="f.label">

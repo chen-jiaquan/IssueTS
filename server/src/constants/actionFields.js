@@ -2,14 +2,14 @@
 export const PLAN_FIELD_KEYS = [
   'title', 'project', 'owner', 'assistant1', 'assistant2',
   'start_date', 'end_date', 'actual_start_date', 'actual_end_date',
-  'day_rate', 'adjusted_hours', 'note',
+  'day_rate', 'adjusted_hours', 'meeting_board', 'note',
 ]
 
 export const ISSUE_FIELD_KEYS = [
   'stage', 'type', 'module', 'desc', 'priority', 'impact',
   'reporter', 'reported_at', 'owner', 'plan_start', 'plan_end',
   'developer', 'solution', 'pending_test', 'resolved_at',
-  'customer_test', 'customer_test_done',
+  'customer_test', 'customer_test_done', 'meeting_board',
 ]
 
 export const ACTION_FIELD_DEFS = [

@@ -1,13 +1,13 @@
 <script setup>
 import { ref, reactive, computed, onMounted, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import BackHome from '@/components/BackHome.vue'
 import http from '@/api/http'
 import { useAuthStore } from '@/store/auth'
 import { getLoadMatrix } from '@/api/stats'
 import { listPlans } from '@/api/projectPlans'
 const route = useRoute()
+const router = useRouter()
 const auth = useAuthStore()
 const todayStr = () => new Date().toLocaleDateString('sv-SE')
 const q = reactive({ from: '', to: '', granularity: 'month', projects: [...auth.defaultProjects] })
@@ -61,6 +61,10 @@ async function onProjectChange() {
   await applyDefaultRange()
   await load()
 }
+function backToPlan() {
+  const project = projectParam()
+  router.push({ path: '/plan', query: project ? { project } : {} })
+}
 
 onMounted(async () => {
   try {
@@ -83,7 +87,7 @@ watch(() => route.query.project, async (value) => {
 <template>
   <div class="load-page" v-loading="loading">
     <div class="topbar">
-      <BackHome />
+      <el-button @click="backToPlan">返回项目计划</el-button>
       <span class="brand">人员负载矩阵</span>
       <el-select v-model="q.projects" multiple collapse-tags collapse-tags-tooltip clearable
         placeholder="全部项目" style="width: 240px" @change="onProjectChange">

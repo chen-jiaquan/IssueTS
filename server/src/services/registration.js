@@ -23,12 +23,8 @@ export async function registrationOptions() {
 // 项目注册提交前供前端判断"公司+姓名"是否已存在，用于询问是否使用已有人员做项目经理。
 export async function checkPersonnelDuplicate(companyName, name) {
   const person = await findPersonnelByCompanyName(companyName, name)
-  return {
-    exists: !!person,
-    code: person?.code || null,
-    name: person?.name || null,
-    company_name: person?.company_name || null,
-  }
+  // 公开接口只返回是否存在，避免被批量枚举内部人员编码与公司信息。
+  return { exists: !!person }
 }
 
 export async function registerUser(b) {

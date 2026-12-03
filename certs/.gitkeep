@@ -1,0 +1,1 @@
+# 将 fullchain.pem 与 privkey.pem 放在此目录后，设置 TLS_ENABLED=true 即可启用 HTTPS。

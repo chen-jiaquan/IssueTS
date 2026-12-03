@@ -1,5 +1,5 @@
 // 系统备份：全量 pg_dump 与按项目 SQL 补丁；仅由管理员路由调用。
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { access, mkdir, realpath, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -9,6 +9,21 @@ import { pool } from '../db/pool.js'
 import { ERR, HttpError } from '../utils/resp.js'
 
 const run = promisify(execFile)
+// 通过 stdin 写入内容，避免口令出现在命令行参数中。
+const runWithInput = (cmd, args, input, opts = {}) => new Promise((resolve, reject) => {
+  const child = spawn(cmd, args, opts)
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', (d) => { stdout += d })
+  child.stderr.on('data', (d) => { stderr += d })
+  child.on('error', reject)
+  child.on('close', (code) => {
+    if (code === 0) resolve({ stdout, stderr })
+    else reject(new Error(stderr || `${cmd} 退出码 ${code}`))
+  })
+  child.stdin.on('error', reject)
+  child.stdin.end(input)
+})
 const SKIP_TABLES = new Set(['backup_config', 'backup_records', 'schema_migrations'])
 const quoteIdent = (value) => `"${String(value).replaceAll('"', '""')}"`
 const quoteLiteral = (value) => `'${String(value).replaceAll("'", "''")}'`
@@ -62,20 +77,25 @@ function assertSafeBackupBase(dir) {
   }
 }
 
+function isInsideDir(base, target) {
+  const rel = path.relative(base, target)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+}
+
 // 所有来自请求的路径必须先 realpath 再确认位于配置备份目录内，符号链接也不得越界。
 async function resolveInsideBackupDir(input, { allowMissing = false } = {}) {
   const base = path.resolve(config.backupDir)
   await mkdir(base, { recursive: true })
   const realBase = await realpath(base)
   const candidate = path.resolve(String(input || ''))
-  if (!candidate.startsWith(realBase + path.sep) && candidate !== realBase) {
+  if (!isInsideDir(realBase, candidate)) {
     throw new HttpError(403, ERR.FORBIDDEN, '路径超出备份目录')
   }
   const real = await realpath(candidate).catch(() => {
     if (allowMissing) return candidate
     throw new HttpError(404, ERR.NOT_FOUND, '目录或文件不存在')
   })
-  if (real !== realBase && !real.startsWith(realBase + path.sep)) {
+  if (!isInsideDir(realBase, real)) {
     throw new HttpError(403, ERR.FORBIDDEN, '路径超出备份目录')
   }
   return real
@@ -225,10 +245,25 @@ function pgEnv() {
 }
 
 async function dockerPg(tool, args) {
-  return run('docker', [
-    'exec', '-e', `PGPASSWORD=${config.db.password || ''}`, config.postgresContainer,
-    tool, '-U', config.db.user, '-d', config.db.database, ...args,
-  ], { env: process.env, maxBuffer: 32 * 1024 * 1024 })
+  // 口令写入容器内临时 .pgpass（仅通过 stdin 传输），argv 中只出现文件路径。
+  const passFile = `/tmp/issuests-pgpass-${randomUUID()}`
+  if (config.db.password) {
+    await runWithInput('docker', [
+      'exec', '-i', config.postgresContainer, 'sh', '-c',
+      `umask 077 && cat > ${passFile} && chmod 600 ${passFile}`,
+    ], `${config.db.host === 'postgres' ? '*' : config.db.host}:${config.db.port}:*:${config.db.user}:${config.db.password}\n`,
+    { env: process.env })
+  }
+  try {
+    return await run('docker', [
+      'exec', ...(config.db.password ? ['-e', `PGPASSFILE=${passFile}`] : []), config.postgresContainer,
+      tool, '-U', config.db.user, '-d', config.db.database, ...args,
+    ], { env: process.env, maxBuffer: 32 * 1024 * 1024 })
+  } finally {
+    if (config.db.password) {
+      await run('docker', ['exec', config.postgresContainer, 'rm', '-f', passFile]).catch(() => {})
+    }
+  }
 }
 
 async function localPg(tool, args) {
@@ -530,4 +565,25 @@ export async function getDownloadFile(id) {
     throw new HttpError(404, ERR.NOT_FOUND, '备份文件已不存在')
   }
   return { filePath, fileName: record.file_name }
+}
+
+export async function deleteBackupRecord(id) {
+  const record = await getBackupRecord(id)
+  if (record.status === 'running') {
+    throw new HttpError(400, ERR.VALIDATION, '进行中的备份不能删除')
+  }
+  const filePath = record.file_path
+    ? await resolveInsideBackupDir(record.file_path, { allowMissing: true })
+    : null
+  await pool.query('DELETE FROM backup_records WHERE id=$1', [id])
+  if (filePath) {
+    const { rows } = await pool.query(
+      'SELECT count(*)::int AS count FROM backup_records WHERE file_path=$1', [record.file_path])
+    if (!rows[0].count) {
+      await unlink(filePath).catch((e) => {
+        if (e?.code !== 'ENOENT') console.error('[backup] 删除备份文件失败', e.message)
+      })
+    }
+  }
+  return { id: Number(id), deleted: true }
 }

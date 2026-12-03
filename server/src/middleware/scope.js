@@ -24,9 +24,21 @@ export function assertProjectVisible(req, project) {
   }
 }
 
+// 多个项目的可见性校验：全员可见（空数组）对所有角色可见，其余逐项校验。
+// 用于更新/删除前校验目标对象现存的项目，避免只校验请求体导致越权。
+export function assertProjectsVisible(req, projects) {
+  if (!req?.scope || !Array.isArray(projects) || !projects.length) return
+  for (const project of projects) assertProjectVisible(req, project)
+}
+
 // 多项目档案写校验：scope 受限用户提交的 projects 不能超出其可见项目
 export function assertProjectsEditable(req, projects) {
-  if (!req.scope || !Array.isArray(projects)) return
+  if (!req || !Array.isArray(projects)) return
+  const admin = isSystemAdminRole(req.profile?.role_code, req.profile?.role)
+  if (!admin && (!projects.length || projects.includes('ALL'))) {
+    throw new HttpError(403, ERR.SCOPE, '非管理员只能维护具体项目，不能维护全局或全部项目（ALL）配置')
+  }
+  if (!req.scope) return
   const bad = projects.find((p) => p !== 'ALL' && !req.scope.includes(p))
   if (bad) throw new HttpError(403, ERR.SCOPE, `无权维护项目：${bad}`)
 }

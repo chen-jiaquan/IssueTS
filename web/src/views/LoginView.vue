@@ -67,14 +67,15 @@ watch(() => form.company, () => {
   if (form.project && !filteredProjectOptions.value.some((p) => p.code === form.project)) form.project = ''
 })
 
-// 演示账号一键填充（与种子数据一致）；管理员可不选公司和项目
-const demo = [
+// 演示账号一键填充：仅开发环境提供；生产构建移除，避免公开管理员口令。
+// 管理员可不选公司和项目。
+const demo = import.meta.env.DEV ? [
   { label: '管理员', u: 'admin', p: 'Admin@2026', project: '' },
   { label: '项目经理', u: 'pm.zhang', p: 'Pm@123456', project: 'DMS-2026' },
   { label: '交付顾问', u: 'chen.yongk', p: 'Chen@2026', project: 'DMS-2026' },
   { label: '开发人员', u: 'chen.chao', p: 'Dev@2026', project: 'DMS-2026' },
   { label: '客户测试', u: 'wenqian', p: 'Test@2026', project: 'DMS-2026' },
-]
+] : []
 const fill = (d) => {
   form.username = d.u
   form.password = d.p
@@ -84,6 +85,8 @@ const fill = (d) => {
 
 async function doLogin(forceLogout = false) {
   await auth.login(form.username, form.password, form.project, form.company, forceLogout)
+  // 首次登录由 App.vue 的强制改密弹窗接管，改密成功后再进入首页。
+  if (auth.mustChangePassword) return
   ElMessage.success(`欢迎，${auth.user.person || auth.user.username}`)
   router.push('/home')
 }
@@ -156,7 +159,7 @@ async function confirmExistingManager(companyName, name) {
   if (!dup.exists) return false
   try {
     await ElMessageBox.confirm(
-      `姓名「${name}」在人员档案中已存在${dup.company_name ? `（公司：${dup.company_name}）` : ''}，是否使用已有人员（编码 ${dup.code}）做项目经理？填写的密码仅用于新建账号，复用已有人员时保留原登录密码。`,
+      `姓名「${name}」在人员档案中已存在，是否使用已有人员做项目经理？填写的密码仅用于新建账号，复用已有人员时保留原登录密码。`,
       '姓名已存在',
       { type: 'warning', confirmButtonText: '使用已有人员', cancelButtonText: '修改姓名' },
     )
@@ -297,7 +300,7 @@ async function submitRegister() {
           <el-button link type="primary" @click="openRegister">用户注册</el-button>
         </div>
       </el-form>
-      <div class="demo">
+      <div class="demo" v-if="demo.length">
         <span>演示账号：</span>
         <el-button v-for="d in demo" :key="d.u" size="small" link type="primary" @click="fill(d)">
           {{ d.label }}

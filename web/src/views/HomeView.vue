@@ -1,6 +1,6 @@
 <script setup>
 // 首页工作台：KPI / 状态分布 / 预警事项 / 通知公告 / 我的待办
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/store/auth'
@@ -8,7 +8,10 @@ import { ARCHIVE_ENTRY_PERMS, SECURITY_ENTRY_PERMS } from '@/permissionMenus'
 import { PRIORITY_TAGS, PRIORITY_LABELS, PLAN_STATUS_ORDER, PLAN_DONE_STATUSES } from '@/constants/issueMeta'
 import http from '@/api/http'
 import { listNoticeTypes } from '@/api/archives'
-import { listPlans } from '@/api/projectPlans'
+import {
+  listPlans, updatePlan, listPlanVersions, refreshPlanVersion, savePlanVersion,
+} from '@/api/projectPlans'
+import { listIssues, updateIssue } from '@/api/issues'
 import ThemeSwitcher from '@/components/ThemeSwitcher.vue'
 import MultiCheckboxSelect from '@/components/MultiCheckboxSelect.vue'
 import CollapsibleList from '@/components/CollapsibleList.vue'
@@ -25,9 +28,12 @@ const router = useRouter()
 const auth = useAuthStore()
 const canArchives = computed(() => auth.has(ARCHIVE_ENTRY_PERMS))
 const canSecurityEntry = computed(() => auth.has(SECURITY_ENTRY_PERMS))
+const canViewMeeting = computed(() => auth.has('ISSUE_VIEW') || auth.has('PLAN_VIEW')
+  || auth.has('DASH_VIEW') || auth.hasButton('DASH_TODO'))
+const canViewMeetingTodo = computed(() => auth.has('DASH_VIEW') || auth.hasButton('DASH_TODO'))
 
 const summary = ref(null)
-const statTab = ref('问题跟踪')
+const statTab = ref(canViewMeeting.value ? '会议看板' : '问题跟踪')
 const planRows = ref([])
 const alerts = ref([])
 const notices = ref([])
@@ -37,6 +43,7 @@ const todos = ref([])
 const filter = reactive({ project: [...auth.defaultProjects] })
 const cfgProjects = ref([])
 const cfgPersonnel = ref([])
+const cfgMeta = ref({})
 const noticeTypes = ref([])
 const statsLoading = ref(false)
 const projectOptions = computed(() => cfgProjects.value.filter(
@@ -58,9 +65,13 @@ const drillQuery = (extra = {}) => {
   }
   return q
 }
+function onStatFilterChange() {
+  loadStats()
+  if (statTab.value === '会议看板') loadMeetingBoard()
+}
 function resetFilter() {
   filter.project = [...auth.defaultProjects]
-  loadStats()
+  onStatFilterChange()
 }
 async function loadMeta() {
   try {
@@ -69,11 +80,10 @@ async function loadMeta() {
       http.get('/archives/personnel').catch(() => []),
       http.get('/archives/projects').catch(() => []),
     ])
+    cfgMeta.value = cfg
     // 档案明细补充 company_name，供旧数据按姓名+项目公司解析编码
     cfgProjects.value = mergeProjects(cfg.projects, projectArchive)
     cfgPersonnel.value = mergePersonnel(cfg.personnel, (personnelArchive || []).filter((p) => p.enabled !== false))
-    const dictTypes = (cfg.dicts?.todo_type || []).filter((t) => t.enabled !== false).map((t) => t.value)
-    todoTypes.value = dictTypes.length ? dictTypes : [...TODO_TYPE_FALLBACK]
   } catch { /* 过滤选项加载失败不影响看板 */ }
   try {
     noticeTypes.value = (await listNoticeTypes()).filter((t) => t.enabled !== false)
@@ -128,11 +138,51 @@ const planSummary = computed(() => {
   }
 })
 
+// ---------- 会议看板：计划、问题、手工待办中共用“会议看板=是”的记录 ----------
+const meetingPlans = ref([])
+const meetingIssues = ref([])
+const meetingTodos = ref([])
+const meetingLoading = ref(false)
+const meetingSaving = ref(false)
+const meetingSubTab = ref(canViewMeetingTodo.value ? '手工待办'
+  : (auth.has('PLAN_VIEW') ? '项目计划' : '问题跟踪'))
+const meetingPlanRows = computed(() => meetingPlans.value.filter(
+  (r) => !filter.project.length || filter.project.includes(r.project)))
+const meetingIssueRows = computed(() => meetingIssues.value.filter(
+  (r) => !filter.project.length || filter.project.includes(r.project)))
+const meetingTodoRows = computed(() => meetingTodos.value.filter(
+  (r) => !filter.project.length || !(r.projects || []).length
+    || r.projects.some((p) => filter.project.includes(p))))
+const meetingCount = computed(() => meetingPlanRows.value.length + meetingIssueRows.value.length + meetingTodoRows.value.length)
+
+async function loadMeetingBoard() {
+  if (!canViewMeeting.value) return
+  meetingLoading.value = true
+  try {
+    const [plans, issues, manualTodos] = await Promise.all([
+      auth.has('PLAN_VIEW') ? listPlans().catch(() => []) : Promise.resolve([]),
+      auth.has('ISSUE_VIEW')
+        ? listIssues({ meeting_board: 'true', pageSize: 2000 }).catch(() => ({ list: [] }))
+        : Promise.resolve({ list: [] }),
+      (auth.has('DASH_VIEW') || auth.hasButton('DASH_TODO'))
+        ? listTodos({ meeting_board: 'true' }).catch(() => []) : Promise.resolve([]),
+    ])
+    meetingPlans.value = (plans || []).filter((r) => !!r.meeting_board)
+    meetingIssues.value = (issues?.list || []).filter((r) => !!r.meeting_board)
+    meetingTodos.value = (manualTodos || []).filter((r) => !!r.meeting_board)
+  } finally {
+    meetingLoading.value = false
+  }
+}
+watch(statTab, (tab) => { if (tab === '会议看板') loadMeetingBoard() })
+
 const LEVEL = { high: { type: 'danger', text: '高' }, mid: { type: 'warning', text: '中' }, low: { type: 'info', text: '低' } }
 const PRIO = PRIORITY_TAGS
 const PRIO_LABEL = PRIORITY_LABELS
 const ALERT_CATEGORIES = [
   { key: 'overdue', label: '逾期未关闭' },
+  { key: 'unresolvedHigh', label: '高优先级未解决' },
+  { key: 'noOwner', label: '无负责人问题' },
   { key: 'highPause', label: '高优先级暂停' },
   { key: 'custTest', label: '客户测试超时' },
   { key: 'planOverdue', label: '计划逾期未完成' },
@@ -185,6 +235,7 @@ const aggGroups = computed(() => {
       status: t.done ? '关闭' : '未开始',
       projects: t.projects || [],
       prio: t.prio,
+      meeting_board: !!t.meeting_board,
     }))
   return g
 })
@@ -285,10 +336,10 @@ const todoDialog = ref(false)
 const editingTodo = ref(null)
 const todoForm = reactive({
   text: '', projects: [], owner_code: '', owner: '', start_date: '', due: '', completed_at: '',
-  prio: 'M', type: '手工', done: false,
+  prio: 'M', type: '手工', done: false, meeting_board: false,
 })
 const TODO_TYPE_FALLBACK = ['问题', '计划', '手工']
-const todoTypes = ref([])
+const todoTypes = ref([...TODO_TYPE_FALLBACK])
 const todoOwnerOptions = computed(() => personnelOptionsWith(
   todoForm.owner_code, todoForm.projects?.[0], cfgPersonnel.value, cfgProjects.value, todoForm.owner))
 function syncTodoOwner(code) {
@@ -307,12 +358,12 @@ function openTodo(row = null) {
       owner_code: code || '', owner: row.owner || (code ? personnelNameOf(code, cfgPersonnel.value, fallbackName) : ''),
       start_date: fmtDate(row.start_date),
       due: fmtDate(row.due), completed_at: fmtDate(row.completed_at), prio: row.prio || 'M',
-      type: row.type || '手工', done: row.done,
+      type: row.type || '手工', done: row.done, meeting_board: !!row.meeting_board,
     }
     : {
       text: '', projects: [...filter.project],
       owner_code: code || '', owner: fallbackName || (code ? personnelNameOf(code, cfgPersonnel.value, '') : ''),
-      start_date: '', due: '', completed_at: '', prio: 'M', type: '手工', done: false,
+      start_date: '', due: '', completed_at: '', prio: 'M', type: '手工', done: false, meeting_board: false,
     })
   todoDialog.value = true
 }
@@ -333,7 +384,7 @@ async function toggleTodo(row) {
     owner_code: row.owner_code || personnelCodeOf(row.owner, row.projects?.[0], cfgPersonnel.value, cfgProjects.value) || '',
     owner: row.owner,
     start_date: fmtDate(row.start_date) || null, due: fmtDate(row.due) || null, prio: row.prio,
-    type: row.type || '手工', done: row.done,
+    type: row.type || '手工', done: row.done, meeting_board: !!row.meeting_board,
   })
   loadAll()
 }
@@ -371,6 +422,139 @@ const goTodoList = () => router.push({
   path: '/todo-list',
   query: filter.project.length ? { project: filter.project.join(',') } : {},
 })
+
+// ---------- 会议看板编辑 ----------
+const meetingDialog = ref(false)
+const meetingKind = ref('plan')
+const meetingForm = reactive({
+  id: '', seq: null, version: 0, project: '', projects: [], title: '', desc: '', text: '',
+  status: '', priority: 'M', owner: '', owner_code: '', end_date: '',
+  start_date: '', due: '', type: '手工', done: false,
+  meeting_board: false, has_children: false,
+})
+const meetingPriorityOptions = Object.entries(PRIO_LABEL)
+  .map(([value, label]) => ({ value, label: `${value} ${label}` }))
+const meetingStatusOptions = computed(() => {
+  if (meetingKind.value === 'plan') return PLAN_STATUS_ORDER.map((v) => ({ value: v, label: v }))
+  return (cfgMeta.value.dicts?.status || []).map((d) => ({ value: d.value, label: d.label ?? d.value }))
+})
+const meetingOwnerOptions = computed(() => personnelOptionsWith(
+  meetingForm.owner_code, meetingForm.project, cfgPersonnel.value, cfgProjects.value, meetingForm.owner))
+function syncMeetingOwner(code) {
+  meetingForm.owner_code = String(code || '')
+  meetingForm.owner = code ? personnelNameOf(code, cfgPersonnel.value, '') : ''
+}
+function meetingTodoPayload(row) {
+  return {
+    text: row.text || '', projects: row.projects || [],
+    owner: row.owner || '', owner_code: row.owner_code || '',
+    start_date: fmtDate(row.start_date) || null, due: fmtDate(row.due) || null,
+    prio: row.prio || row.priority || 'M', type: row.type || '手工', done: !!row.done,
+    meeting_board: !!row.meeting_board,
+  }
+}
+function canEditMeeting(kind, row) {
+  if (kind === 'plan') return auth.has('PLAN_SAVE') && auth.canEditField('plan', 'meeting_board')
+  if (kind === 'issue') return auth.has('ISSUE_EDIT') && auth.canEditField('issue', 'meeting_board')
+  return auth.hasButton('DASH_TODO')
+}
+function openMeetingEdit(kind, row) {
+  meetingKind.value = kind
+  Object.assign(meetingForm, {
+    id: row.id || '', seq: row.seq || null, version: row.version || 0,
+    project: kind === 'todo' ? (row.projects?.[0] || '') : (row.project || ''),
+    projects: [...(row.projects || [])],
+    title: row.title || '', desc: row.desc || '', text: row.text || '',
+    status: row.status || '', priority: row.prio || row.priority || 'M',
+    owner: row.owner || '', owner_code: row.owner_code || '',
+    end_date: fmtDate(row.end_date), start_date: fmtDate(row.start_date), due: fmtDate(row.due),
+    type: row.type || '手工', done: !!row.done,
+    meeting_board: !!row.meeting_board, has_children: !!row.has_children,
+  })
+  meetingDialog.value = true
+}
+async function syncPlanVersion(project) {
+  if (!project) return
+  try {
+    const data = await listPlanVersions(project)
+    const current = data?.current
+    if (!current) return
+    if (current.status === 'draft') await savePlanVersion(current.id)
+    else await refreshPlanVersion(current.id)
+  } catch { /* 版本快照刷新失败不阻断看板标记保存 */ }
+}
+async function toggleMeetingFlag(kind, row, value) {
+  if (!canEditMeeting(kind, row) || meetingSaving.value) return
+  meetingSaving.value = true
+  try {
+    if (kind === 'plan') {
+      await updatePlan(row.id, { project: row.project, title: row.title, meeting_board: !!value })
+      await syncPlanVersion(row.project)
+    } else if (kind === 'issue') {
+      await updateIssue(row.seq, { meeting_board: !!value, version: row.version })
+    } else {
+      await updateTodo(row.id, { ...meetingTodoPayload(row), meeting_board: !!value })
+    }
+    ElMessage.success('会议看板标记已更新')
+    await loadMeetingBoard()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    meetingSaving.value = false
+  }
+}
+async function saveMeetingEdit() {
+  if (meetingKind.value !== 'todo' && !meetingForm.project) return ElMessage.warning('项目不能为空')
+  if (meetingKind.value === 'plan' && !meetingForm.has_children && !String(meetingForm.title || '').trim()) {
+    return ElMessage.warning('任务名称必填')
+  }
+  if (meetingKind.value === 'issue' && !String(meetingForm.desc || '').trim()) {
+    return ElMessage.warning('需求描述必填')
+  }
+  if (meetingKind.value === 'todo' && !String(meetingForm.text || '').trim()) {
+    return ElMessage.warning('待办内容必填')
+  }
+  meetingSaving.value = true
+  try {
+    if (meetingKind.value === 'plan') {
+      const payload = {
+        project: meetingForm.project, title: meetingForm.title,
+        meeting_board: !!meetingForm.meeting_board,
+      }
+      if (!meetingForm.has_children) {
+        Object.assign(payload, {
+          status: meetingForm.status || '未开始',
+          owner: meetingForm.owner || '', owner_code: meetingForm.owner_code || '',
+          end_date: meetingForm.end_date || null,
+        })
+      }
+      await updatePlan(meetingForm.id, payload)
+      await syncPlanVersion(meetingForm.project)
+    } else if (meetingKind.value === 'issue') {
+      await updateIssue(meetingForm.seq, {
+        project: meetingForm.project, desc: meetingForm.desc,
+        priority: meetingForm.priority, status: meetingForm.status,
+        owner: meetingForm.owner, owner_code: meetingForm.owner_code,
+        meeting_board: !!meetingForm.meeting_board, version: meetingForm.version,
+      })
+    } else {
+      await updateTodo(meetingForm.id, {
+        text: meetingForm.text, projects: [...meetingForm.projects],
+        owner: meetingForm.owner, owner_code: meetingForm.owner_code,
+        start_date: meetingForm.start_date || null, due: meetingForm.due || null,
+        prio: meetingForm.priority, type: meetingForm.type, done: !!meetingForm.done,
+        meeting_board: !!meetingForm.meeting_board,
+      })
+    }
+    ElMessage.success('已保存')
+    meetingDialog.value = false
+    await loadMeetingBoard()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    meetingSaving.value = false
+  }
+}
 // 与待办清单页一致：带编号跳转，目标页加载后定位并高亮对应行
 function locateAggregate(row) {
   if (row.source === 'issue') {
@@ -399,8 +583,11 @@ function fmtDate(v) {
 }
 
 onMounted(async () => {
+  if (!canViewMeeting.value) statTab.value = auth.has('PLAN_VIEW') ? '项目计划' : '问题跟踪'
+  if (!canViewMeetingTodo.value) meetingSubTab.value = auth.has('PLAN_VIEW') ? '项目计划' : '问题跟踪'
   await loadMeta()
   loadAll()
+  if (statTab.value === '会议看板') loadMeetingBoard()
 })
 </script>
 
@@ -433,14 +620,120 @@ onMounted(async () => {
       <div class="filters">
         <span class="filter-lbl">统计口径</span>
         <MultiCheckboxSelect v-model="filter.project" :options="projectSelectOptions" width="220px"
-          placeholder="全部项目" filterable @change="loadStats" />
+          placeholder="全部项目" filterable @change="onStatFilterChange" />
         <el-button link type="primary" @click="resetFilter">重置</el-button>
         <span class="filter-hint">按本人负责/开发/提交的问题统计，随项目筛选自动刷新</span>
       </div>
     </el-card>
 
-    <!-- 统计分组：问题跟踪 / 项目计划 -->
+    <!-- 统计分组：会议看板 / 问题跟踪 / 项目计划 -->
     <el-tabs v-model="statTab" class="stat-tabs">
+      <el-tab-pane v-if="canViewMeeting" name="会议看板">
+        <template #label>会议看板（{{ meetingCount }}）</template>
+        <el-card shadow="never" class="block" v-loading="meetingLoading">
+          <template #header>
+            <div class="hd">
+              <span>标记为“是”的项目计划、问题与手工待办</span>
+              <span class="filter-hint">关闭开关即移出会议看板；数据范围随统计口径过滤</span>
+            </div>
+          </template>
+          <el-tabs v-model="meetingSubTab" class="meeting-tabs">
+            <el-tab-pane v-if="auth.has('DASH_VIEW') || auth.hasButton('DASH_TODO')" name="手工待办">
+              <template #label>手工待办（{{ meetingTodoRows.length }}）</template>
+              <el-table :data="meetingTodoRows" size="small" border stripe max-height="360"
+                empty-text="暂无标记为会议看板的手工待办">
+                <el-table-column prop="text" label="待办内容" min-width="220" show-overflow-tooltip />
+                <el-table-column label="项目" width="130">
+                  <template #default="{ row }">{{ (row.projects || []).join('、') || '全员' }}</template>
+                </el-table-column>
+                <el-table-column prop="owner" label="负责人" width="120" />
+                <el-table-column label="优先级" width="90">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="PRIO[row.prio] || 'info'">{{ row.prio }} {{ PRIO_LABEL[row.prio] }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="截止" width="120">
+                  <template #default="{ row }">{{ fmtDate(row.due || row.start_date) || '—' }}</template>
+                </el-table-column>
+                <el-table-column label="状态" width="90">
+                  <template #default="{ row }">{{ row.done ? '关闭' : '未开始' }}</template>
+                </el-table-column>
+                <el-table-column label="会议看板" width="105">
+                  <template #default="{ row }">
+                    <el-switch :model-value="!!row.meeting_board" :disabled="!canEditMeeting('todo', row) || meetingSaving"
+                      @change="(v) => toggleMeetingFlag('todo', row, v)" />
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="80" fixed="right">
+                  <template #default="{ row }">
+                    <el-button v-if="canEditMeeting('todo', row)" link size="small" type="primary"
+                      @click="openMeetingEdit('todo', row)">编辑</el-button>
+                    <span v-else>—</span>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-tab-pane>
+            <el-tab-pane v-if="auth.has('PLAN_VIEW')" name="项目计划">
+              <template #label>项目计划（{{ meetingPlanRows.length }}）</template>
+              <el-table :data="meetingPlanRows" size="small" border stripe max-height="360"
+                empty-text="暂无标记为会议看板的项目计划">
+                <el-table-column prop="project" label="项目" width="110" />
+                <el-table-column prop="seq_no" label="序号" width="90" />
+                <el-table-column prop="title" label="任务名称" min-width="180" />
+                <el-table-column prop="owner" label="负责人" width="120" />
+                <el-table-column prop="status" label="状态" width="100" />
+                <el-table-column prop="end_date" label="完成时间" width="120">
+                  <template #default="{ row }">{{ fmtDate(row.end_date) }}</template>
+                </el-table-column>
+                <el-table-column label="会议看板" width="105">
+                  <template #default="{ row }">
+                    <el-switch :model-value="!!row.meeting_board" :disabled="!canEditMeeting('plan', row) || meetingSaving"
+                      @change="(v) => toggleMeetingFlag('plan', row, v)" />
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="80" fixed="right">
+                  <template #default="{ row }">
+                    <el-button v-if="canEditMeeting('plan', row)" link size="small" type="primary"
+                      @click="openMeetingEdit('plan', row)">编辑</el-button>
+                    <el-button v-else link size="small" @click="goPlans({ id: row.id, project: row.project })">查看</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-tab-pane>
+            <el-tab-pane v-if="auth.has('ISSUE_VIEW')" name="问题跟踪">
+              <template #label>问题跟踪（{{ meetingIssueRows.length }}）</template>
+              <el-table :data="meetingIssueRows" size="small" border stripe max-height="360"
+                empty-text="暂无标记为会议看板的问题">
+                <el-table-column prop="code" label="编码" width="160" />
+                <el-table-column prop="project" label="项目" width="110" />
+                <el-table-column prop="desc" label="需求描述" min-width="200" />
+                <el-table-column prop="priority" label="优先级" width="90">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="PRIO[row.priority] || 'info'">{{ row.priority }} {{ PRIO_LABEL[row.priority] }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="status" label="状态" width="100" />
+                <el-table-column prop="owner" label="负责人" width="120" />
+                <el-table-column label="会议看板" width="105">
+                  <template #default="{ row }">
+                    <el-switch :model-value="!!row.meeting_board" :disabled="!canEditMeeting('issue', row) || meetingSaving"
+                      @change="(v) => toggleMeetingFlag('issue', row, v)" />
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="80" fixed="right">
+                  <template #default="{ row }">
+                    <el-button v-if="canEditMeeting('issue', row)" link size="small" type="primary"
+                      @click="openMeetingEdit('issue', row)">编辑</el-button>
+                    <el-button v-else link size="small"
+                      @click="goIssues({ seq: row.seq, project: row.project, locate: '1' })">查看</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-tab-pane>
+          </el-tabs>
+        </el-card>
+      </el-tab-pane>
+
       <el-tab-pane name="问题跟踪">
         <template #label>问题跟踪</template>
         <div class="stat-section">
@@ -544,7 +837,7 @@ onMounted(async () => {
         <template #header>
           <div class="hd">
             <span>通知公告</span>
-            <el-button v-if="auth.has('DASH_NOTICE')" size="small" type="primary" plain @click="openNotice()">新增</el-button>
+            <el-button v-if="auth.hasButton('DASH_NOTICE')" size="small" type="primary" plain @click="openNotice()">新增</el-button>
           </div>
         </template>
         <CollapsibleList :items="scopedNotices" :limit="6" empty-text="暂无通知">
@@ -564,7 +857,7 @@ onMounted(async () => {
               </div>
               <div class="notice-ops">
                 <el-button v-if="n.issue_seq" link size="small" type="primary" @click="openIssueNotice(n)">查看问题</el-button>
-                <template v-if="auth.has('DASH_NOTICE')">
+                <template v-if="auth.hasButton('DASH_NOTICE')">
                   <el-button link size="small" @click="openNotice(n)">编辑</el-button>
                   <el-button link size="small" type="danger" @click="removeNotice(n)">删除</el-button>
                 </template>
@@ -580,8 +873,8 @@ onMounted(async () => {
           <div class="hd">
             <span>待办事项</span>
             <div>
-              <el-button size="small" plain @click="goTodoList">列表</el-button>
-              <el-button v-if="auth.has('DASH_TODO')" size="small" type="primary" plain @click="openTodo()">新增</el-button>
+              <el-button v-if="auth.hasButton('DASH_TODO')" size="small" plain @click="goTodoList">列表</el-button>
+              <el-button v-if="auth.hasButton('DASH_TODO')" size="small" type="primary" plain @click="openTodo()">新增</el-button>
             </div>
           </div>
         </template>
@@ -591,13 +884,14 @@ onMounted(async () => {
             <CollapsibleList :items="aggGroups[t]" :limit="6" empty-text="暂无待办">
               <template #item="{ item: a }">
                 <div class="todo-item">
-                  <el-checkbox v-if="a.source === 'todo'" :model-value="a.status !== '关闭'" :disabled="!auth.has('DASH_TODO')" @change="toggleAggregateTodo(a, $event)" />
+                  <el-checkbox v-if="a.source === 'todo'" :model-value="a.status !== '关闭'" :disabled="!auth.hasButton('DASH_TODO')" @change="toggleAggregateTodo(a, $event)" />
                   <span v-else class="todo-source-dot" />
                   <div class="todo-main">
                     <div class="todo-text" :class="{ done: a.source === 'todo' && a.status === '关闭' }">{{ a.title }}</div>
                     <div class="todo-meta">
                       <el-tag v-if="a.ref_code || a.ref_no" size="small" type="info" effect="plain">编号 {{ a.ref_code || a.ref_no }}</el-tag>
                       <el-tag v-if="a.prio" size="small" :type="PRIO[a.prio] || 'info'" effect="plain">{{ PRIO_LABEL[a.prio] || a.prio }}</el-tag>
+                      <el-tag v-if="a.source === 'todo' && a.meeting_board" size="small" type="success" effect="plain">会议看板</el-tag>
                       <el-tag v-if="a.source !== 'todo'" size="small" effect="plain">{{ a.status }}</el-tag>
                       <el-tag v-for="p in (a.projects || [])" :key="p" size="small" effect="plain">{{ p }}</el-tag>
                       <span v-if="a.owner"> · {{ a.owner }}</span>
@@ -606,7 +900,7 @@ onMounted(async () => {
                     </div>
                   </div>
                   <div class="todo-ops">
-                    <template v-if="a.source === 'todo' && auth.has('DASH_TODO')">
+                    <template v-if="a.source === 'todo' && auth.hasButton('DASH_TODO')">
                       <el-button link size="small" @click="editAggregateTodo(a)">编辑</el-button>
                       <el-button link size="small" type="danger" @click="removeAggregateTodo(a)">删除</el-button>
                     </template>
@@ -677,6 +971,10 @@ onMounted(async () => {
           </el-select>
         </el-form-item>
         <el-form-item label="已完成"><el-switch v-model="todoForm.done" /></el-form-item>
+        <el-form-item label="会议看板">
+          <el-switch v-model="todoForm.meeting_board" active-text="是" inactive-text="否" />
+          <span class="tip" style="margin-left:8px">标记为“是”后将显示在工作台会议看板</span>
+        </el-form-item>
         <el-form-item label="实际完成">
           <el-date-picker v-model="todoForm.completed_at" type="date" value-format="YYYY-MM-DD"
             style="width:100%" disabled placeholder="勾选完成后自动填写当天日期" />
@@ -685,6 +983,85 @@ onMounted(async () => {
       <template #footer>
         <el-button @click="todoDialog = false">取消</el-button>
         <el-button type="primary" @click="saveTodo">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 会议看板编辑 -->
+    <el-dialog v-model="meetingDialog"
+      :title="`编辑会议看板${meetingKind === 'plan' ? '项目计划' : meetingKind === 'issue' ? '问题' : '手工待办'}`"
+      width="560px" top="5vh" destroy-on-close>
+      <el-form :model="meetingForm" label-width="90px">
+        <el-form-item label="项目">
+          <el-input :model-value="meetingKind === 'todo'
+            ? (meetingForm.projects.join('、') || '全员') : meetingForm.project" disabled />
+        </el-form-item>
+        <template v-if="meetingKind === 'plan'">
+          <el-form-item label="任务名称">
+            <el-input v-model="meetingForm.title" :disabled="meetingForm.has_children" />
+          </el-form-item>
+          <el-form-item label="状态">
+            <el-select v-model="meetingForm.status" :disabled="meetingForm.has_children" style="width:100%">
+              <el-option v-for="o in meetingStatusOptions" :key="o.value" :value="o.value" :label="o.label" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="负责人">
+            <el-select :model-value="meetingForm.owner_code" :disabled="meetingForm.has_children" filterable clearable
+              style="width:100%" placeholder="请选择人员" @change="syncMeetingOwner">
+              <el-option v-for="o in meetingOwnerOptions" :key="o.value" :value="o.value" :label="o.label" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="完成时间">
+            <el-date-picker v-model="meetingForm.end_date" type="date" value-format="YYYY-MM-DD"
+              :disabled="meetingForm.has_children" style="width:100%" />
+          </el-form-item>
+        </template>
+        <template v-else-if="meetingKind === 'issue'">
+          <el-form-item label="需求描述"><el-input v-model="meetingForm.desc" type="textarea" :rows="3" /></el-form-item>
+          <el-form-item label="优先级">
+            <el-select v-model="meetingForm.priority" style="width:100%">
+              <el-option v-for="o in meetingPriorityOptions" :key="o.value" :value="o.value" :label="o.label" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="状态">
+            <el-select v-model="meetingForm.status" filterable allow-create style="width:100%">
+              <el-option v-for="o in meetingStatusOptions" :key="o.value" :value="o.value" :label="o.label" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="负责人">
+            <el-select :model-value="meetingForm.owner_code" filterable clearable style="width:100%"
+              placeholder="请选择人员" @change="syncMeetingOwner">
+              <el-option v-for="o in meetingOwnerOptions" :key="o.value" :value="o.value" :label="o.label" />
+            </el-select>
+          </el-form-item>
+        </template>
+        <template v-else>
+          <el-form-item label="待办内容"><el-input v-model="meetingForm.text" type="textarea" :rows="3" /></el-form-item>
+          <el-form-item label="优先级">
+            <el-select v-model="meetingForm.priority" style="width:100%">
+              <el-option v-for="o in meetingPriorityOptions" :key="o.value" :value="o.value" :label="o.label" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="截止">
+            <el-date-picker v-model="meetingForm.due" type="date" value-format="YYYY-MM-DD" style="width:100%" />
+          </el-form-item>
+          <el-form-item label="负责人">
+            <el-select :model-value="meetingForm.owner_code" filterable clearable style="width:100%"
+              placeholder="请选择人员" @change="syncMeetingOwner">
+              <el-option v-for="o in meetingOwnerOptions" :key="o.value" :value="o.value" :label="o.label" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="已完成"><el-switch v-model="meetingForm.done" /></el-form-item>
+        </template>
+        <el-form-item label="会议看板">
+          <el-switch v-model="meetingForm.meeting_board" active-text="是" inactive-text="否" />
+        </el-form-item>
+        <div v-if="meetingKind === 'plan' && meetingForm.has_children" class="form-hint">
+          有下级的任务由下级汇总，此处仅可调整会议看板标记。
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="meetingDialog = false">取消</el-button>
+        <el-button type="primary" :loading="meetingSaving" @click="saveMeetingEdit">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -733,4 +1110,5 @@ onMounted(async () => {
 .todo-ops { white-space: nowrap; }
 .todo-source-dot { width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--el-color-primary); flex: none; }
 .todo-tabs :deep(.el-tabs__header) { margin-bottom: 6px; }
+.meeting-tabs :deep(.el-tabs__header) { margin-bottom: 6px; }
 </style>

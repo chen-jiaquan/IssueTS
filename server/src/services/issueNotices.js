@@ -16,7 +16,7 @@ async function resolveNoticeType(client) {
 async function nextNoticeId(client) {
   const { rows } = await client.query('SELECT id FROM notices')
   let max = 0
-  const re = /^n(\d{1,3})$/
+  const re = /^n(\d+)$/
   for (const { id } of rows) {
     const m = re.exec(String(id ?? ''))
     if (m && Number(m[1]) > max) max = Number(m[1])

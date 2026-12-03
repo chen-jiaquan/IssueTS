@@ -7,7 +7,7 @@ import { ACTION_FIELD_DEFS } from '../constants/actionFields.js'
 
 const BASE_SELECT = `
   SELECT u.id, u.username, u.person, u.personnel_code, u.status, u.projects, u.role_code, u.password_hash,
-         r.name AS role_name
+         u.must_change_password, r.name AS role_name
   FROM users u LEFT JOIN roles r ON r.code = u.role_code`
 
 // 登录账号支持用户编码（username）或人员姓名（person）；编码精确匹配优先。
@@ -40,7 +40,13 @@ export async function permsOfRole(roleCode, loginProject) {
 }
 
 // 当前用户的按钮权限：按登录项目读取配置；未配置时默认拥有全部可配置按钮权限。
+// 系统管理员始终拥有全部按钮权限，不受历史遗留的显式授权行影响。
 export async function buttonPermsOfUser(user, loginProject) {
+  if (isSystemAdminRole(user?.role_code, user?.role_name)) {
+    const { rows: adminDefaults } = await pool.query(
+      'SELECT code FROM permissions WHERE is_menu=false AND no_assign=false ORDER BY code')
+    return adminDefaults.map((r) => r.code)
+  }
   const target = loginProject && loginProject !== 'ALL' ? loginProject : 'ALL'
   const { rows } = await pool.query(
     `SELECT perm_code FROM role_button_permissions
@@ -51,13 +57,13 @@ export async function buttonPermsOfUser(user, loginProject) {
   return defaults.map((r) => r.code)
 }
 
-// 当前用户的字段权限（同一字段多项目命中时 readonly 优先）。
-export async function fieldRulesOfUser(user) {
-  const projects = Array.isArray(user.projects) ? user.projects : []
+// 当前用户的字段权限：与按钮权限一致按登录项目解析（未选/ALL 走 ALL 模板）。
+export async function fieldRulesOfUser(user, loginProject) {
+  const target = loginProject && loginProject !== 'ALL' ? loginProject : 'ALL'
   const { rows } = await pool.query(
     `SELECT module, field_key, mode FROM role_field_permissions
-     WHERE role_code=$1 AND (project_code='ALL' OR project_code = ANY($2::text[]))
-     ORDER BY module, field_key`, [user.role_code, projects])
+     WHERE role_code=$1 AND project_code=$2
+     ORDER BY module, field_key`, [user.role_code, target])
   let source = rows
   if (!source.length) {
     const { rows: custom } = await pool.query(
@@ -65,6 +71,7 @@ export async function fieldRulesOfUser(user) {
     source = [...ACTION_FIELD_DEFS, ...custom.map((r) => ({ module: r.module, field_key: r.key }))]
       .map((r) => ({ ...r, mode: 'edit' }))
   }
+  // 同一字段重复命中时 readonly 优先。
   const map = new Map()
   for (const r of source) {
     const key = `${r.module}:${r.field_key}`
@@ -79,7 +86,7 @@ export async function profileOf(user, loginProject) {
   const [perms, buttonPermissions, fieldPermissions] = await Promise.all([
     permsOfRole(user.role_code, loginProject),
     buttonPermsOfUser(user, loginProject),
-    fieldRulesOfUser(user),
+    fieldRulesOfUser(user, loginProject),
   ])
   return {
     id: user.id,
@@ -92,6 +99,7 @@ export async function profileOf(user, loginProject) {
     button_permissions: buttonPermissions,
     field_permissions: fieldPermissions,
     projects: user.projects, // ["ALL"] 或项目编码数组
+    must_change_password: !!user.must_change_password,
   }
 }
 

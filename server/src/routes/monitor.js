@@ -5,9 +5,7 @@ import { attachScope, isSystemAdminRole } from '../middleware/scope.js'
 import { hasPerm, systemAdminOnly } from '../middleware/rbac.js'
 import { ok, fail, ERR } from '../utils/resp.js'
 import { getMonitorStatus, getUserMonitorStatus } from '../services/monitor.js'
-import {
-  kickSession, getIdleTimeoutMinutes, setIdleTimeoutMinutes,
-} from '../services/sessions.js'
+import { kickSession } from '../services/sessions.js'
 import { getPortConfig, updatePortConfig } from '../services/envConfig.js'
 
 const router = Router()
@@ -29,15 +27,11 @@ router.get('/status', canViewMonitor,
     ok(res, status)
   }))
 
-// 端口、自动下线可改写 .env，仍收敛为仅系统管理员。
+// 端口配置可改写 .env，收敛为仅系统管理员；自动下线配置统一在 /api/config/settings/idle-timeout 维护。
 router.get('/ports', systemAdminOnly, canSystemMonitor,
   asyncHandler(async (_req, res) => ok(res, await getPortConfig())))
 router.put('/ports', systemAdminOnly, canSystemMonitor,
   asyncHandler(async (req, res) => ok(res, await updatePortConfig(req.body))))
-router.get('/idle-timeout', systemAdminOnly, canSystemMonitor,
-  asyncHandler(async (_req, res) => ok(res, { minutes: await getIdleTimeoutMinutes() })))
-router.put('/idle-timeout', systemAdminOnly, canSystemMonitor, asyncHandler(async (req, res) =>
-  ok(res, { minutes: await setIdleTimeoutMinutes(req.body.minutes) })))
 
 // 用户监控允许按权限位授权给非管理员；非管理员只能下线自己项目范围内可见的会话。
 router.post('/sessions/:id/kick', canUserMonitor, asyncHandler(async (req, res) => {

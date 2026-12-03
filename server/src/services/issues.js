@@ -31,7 +31,7 @@ function normalizeDateField(key, value) {
 // 对外统一返回纯日期字符串，避免 pg DATE 被序列化成带时间的 ISO。
 function serializeIssue(row) {
   if (!row) return row
-  const out = { ...row }
+  const out = { ...row, meeting_board: !!row.meeting_board }
   for (const key of ISSUE_DATE_FIELDS) {
     if (out[key] !== null && out[key] !== undefined) out[key] = toDateStr(out[key], out[key])
   }
@@ -170,6 +170,11 @@ async function buildIssueWhere(query, scope) {
   // 文本/枚举列（表头多选筛选，含空值选项）
   for (const key of ['project', 'stage', 'type', 'module', 'priority', 'impact', 'status', 'pending_test', 'customer_test', 'reporter', 'reporter_code', 'owner', 'owner_code', 'developer', 'developer_code']) {
     if (query[key] !== undefined && query[key] !== '') addMultiFilter(whereClauses, params, key, query[key])
+  }
+  // 会议看板标记：仅取标记为“是”的数据
+  if (query.meeting_board !== undefined && query.meeting_board !== '') {
+    params.push(String(query.meeting_board) === 'true' || query.meeting_board === '1')
+    whereClauses.push(`meeting_board = $${params.length}::boolean`)
   }
   // 日期列：pg DATE 与文本数组比较需转 text（与前端 YYYY-MM-DD 值一致）
   for (const key of ['reported_at', 'plan_start', 'plan_end', 'resolved_at', 'customer_test_done']) {

@@ -218,13 +218,21 @@ async function companyLimit(companyName, column) {
   return Number(rows[0]?.limit_value || 0)
 }
 
-// 项目注册时校验同一公司在该版本下可管理的项目数（0 表示不限）。
-export async function assertProjectLimit(companyName) {
+// 项目注册/档案新增编辑时校验同一公司在该版本下可管理的项目数（0 表示不限）。
+// excludeCode 用于编辑场景排除当前项目，避免项目数已满时无法维护自身字段。
+export async function assertProjectLimit(companyName, excludeCode = null) {
   const max = await companyLimit(companyName, 'max_projects')
   if (!max) return
+  const params = [companyName]
+  let excludeSql = ''
+  const exclude = String(excludeCode ?? '').trim()
+  if (exclude) {
+    excludeSql = ' AND code <> $2'
+    params.push(exclude)
+  }
   const { rows } = await pool.query(
-    "SELECT count(*)::int AS n FROM projects WHERE btrim(company_name)=btrim($1) AND status<>'已拒绝'",
-    [companyName],
+    `SELECT count(*)::int AS n FROM projects WHERE btrim(company_name)=btrim($1) AND status<>'已拒绝'${excludeSql}`,
+    params,
   )
   if (rows[0].n >= max) {
     throw new HttpError(409, ERR.CONFLICT,

@@ -30,4 +30,4 @@ export const SECURITY_TAB_PERMS = Object.values(SECURITY_TAB_PERM)
 
 // 一级入口：任一二级权限可见即显示入口。
 export const ARCHIVE_ENTRY_PERMS = [...ARCHIVE_TAB_PERMS]
-export const SECURITY_ENTRY_PERMS = ['DASH_ALERT', ...SECURITY_TAB_PERMS]
+export const SECURITY_ENTRY_PERMS = [...SECURITY_TAB_PERMS]

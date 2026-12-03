@@ -3,7 +3,7 @@ import { Router } from 'express'
 import { asyncHandler } from '../middleware/error.js'
 import { validate } from '../middleware/validate.js'
 import { authRequired, loadProfile } from '../middleware/auth.js'
-import { hasPerm } from '../middleware/rbac.js'
+import { hasPerm, denyReadonlyFields } from '../middleware/rbac.js'
 import { attachScope, assertProjectVisible } from '../middleware/scope.js'
 import { ok } from '../utils/resp.js'
 import * as S from '../services/issues.js'
@@ -45,7 +45,7 @@ router.post('/import', hasPerm('ISSUE_IMPORT'), X.uploadSingle, attachScope,
 // Excel 导出（scope 过滤 + 排除虚拟列；不分页、不受 pageSize 限制）
 router.get('/export', hasPerm('DATA_EXPORT'), exportQueryRules, validate, attachScope,
   asyncHandler(async (req, res) => {
-    const buf = await X.exportExcel(req.query, req.scope)
+    const buf = await X.exportExcel(req.query, req.scope, req)
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     res.setHeader('Content-Disposition', `attachment; filename="issues-${Date.now()}.xlsx"`)
     res.send(buf)
@@ -60,14 +60,14 @@ router.get('/:seq', hasPerm('ISSUE_VIEW'), seqParam, validate, attachScope,
   asyncHandler(async (req, res) => ok(res, await S.getIssueBySeq(req.params.seq, req.scope))))
 
 // 新增（留痕 __create__）
-router.post('/', hasPerm('ISSUE_CREATE'), issueCreateRules, validate, attachScope,
+router.post('/', hasPerm('ISSUE_CREATE'), denyReadonlyFields('issue'), issueCreateRules, validate, attachScope,
   asyncHandler(async (req, res) => {
     assertProjectVisible(req, req.body.project)
     ok(res, await S.createIssue(req.body, req.profile))
   }))
 
 // 编辑全部字段（字段级留痕）
-router.put('/:seq', hasPerm('ISSUE_EDIT'), seqParam, issueUpdateRules, validate, attachScope,
+router.put('/:seq', hasPerm('ISSUE_EDIT'), denyReadonlyFields('issue'), seqParam, issueUpdateRules, validate, attachScope,
   asyncHandler(async (req, res) => {
     const old = await S.getIssueBySeq(req.params.seq, req.scope)
     if (req.body.project && req.body.project !== old.project) assertProjectVisible(req, req.body.project)
@@ -84,11 +84,11 @@ router.delete('/:seq', hasPerm('ISSUE_DELETE'), seqParam, validate, attachScope,
   asyncHandler(async (req, res) => { await S.deleteIssue(req.params.seq, req.scope); ok(res) }))
 
 // 批量行内修改（逐行留痕）
-router.post('/batch', hasPerm('ISSUE_BATCH'), batchRules, validate, attachScope,
+router.post('/batch', hasPerm('ISSUE_BATCH'), denyReadonlyFields('issue'), batchRules, validate, attachScope,
   asyncHandler(async (req, res) => ok(res, await S.batchUpdate(req.body.seqs, req.body.patch, req.profile, req.scope))))
 
 // 行内分配负责人/开发人员 + 生成通知
-router.post('/:seq/assign', hasPerm('ISSUE_ASSIGN'), seqParam, assignRules, validate, attachScope,
+router.post('/:seq/assign', hasPerm('ISSUE_ASSIGN'), denyReadonlyFields('issue'), seqParam, assignRules, validate, attachScope,
   asyncHandler(async (req, res) => ok(res, await S.assign(req.params.seq, req.body.field, req.body.value, req.profile, req.scope,
     req.body.value_code ?? req.body.person_code ?? req.body.code ?? null))))
 

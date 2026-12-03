@@ -1,7 +1,6 @@
 import http from './http'
 
 export const getRegistrationTexts = () => http.get('/license/registration-texts')
-export const getPublicLicenseEditions = () => http.get('/license/public-editions')
 export const getLicenseOverview = () => http.get('/license/overview')
 export const saveRegistrationTexts = (data) => http.put('/license/registration-texts', data)
 

@@ -61,10 +61,22 @@ const PERMS = [
   { code: 'PROJECT_ALL', module: '数据统计', name: '查看全部项目', desc: '跨项目汇总', allow: ['管理员', '项目经理'] },
   // 按钮级权限（在“按钮权限”页签配置）
   { code: 'PLAN_CREATE', module: '项目计划', name: '新增计划', desc: '新增/批量新增计划', allow: ['管理员', '项目经理', '交付顾问', '客户测试人员'] },
-  { code: 'PLAN_IMPORT', module: '项目计划', name: '导入计划', desc: '导入计划清单 Excel', allow: ['管理员', '项目经理'] },
+  { code: 'PLAN_IMPORT', module: '项目计划', name: '导入 Excel', desc: '导入计划清单 Excel', allow: ['管理员', '项目经理'] },
   { code: 'PLAN_EDIT', module: '项目计划', name: '编辑计划', desc: '行内编辑与保存计划', allow: ['管理员', '项目经理', '交付顾问', '客户测试人员'] },
   { code: 'PLAN_DELETE', module: '项目计划', name: '删除计划', desc: '删除计划与清理空行', allow: ['管理员', '项目经理'] },
-  { code: 'PLAN_EXPORT', module: '项目计划', name: '导出计划', desc: '导出计划清单 Excel', allow: ['管理员', '项目经理', '交付顾问', '开发人员', '客户测试人员'] },
+  { code: 'PLAN_EXPORT', module: '项目计划', name: '导出 Excel', desc: '导出计划清单 Excel', allow: ['管理员', '项目经理', '交付顾问', '开发人员', '客户测试人员'] },
+  { code: 'PLAN_BATCH_CREATE', module: '项目计划', name: '批量新增行', desc: '项目计划批量新增行', allow: ['管理员', '项目经理', '交付顾问', '客户测试人员'] },
+  { code: 'PLAN_BATCH_EDIT', module: '项目计划', name: '批量修改', desc: '项目计划批量修改', allow: ['管理员', '项目经理', '交付顾问', '客户测试人员'] },
+  { code: 'PLAN_SAVE', module: '项目计划', name: '保存更改', desc: '保存项目计划更改并生成版本', allow: ['管理员', '项目经理', '交付顾问', '客户测试人员'] },
+  { code: 'PLAN_DELETE_SELECTED', module: '项目计划', name: '删除选中', desc: '删除选中的项目计划', allow: ['管理员', '项目经理'] },
+  { code: 'PLAN_CLEAR_DRAFT', module: '项目计划', name: '清理空行', desc: '清理项目计划空行', allow: ['管理员', '项目经理'] },
+  { code: 'PLAN_COLUMN_SETTING', module: '项目计划', name: '列设置', desc: '项目计划列显隐与顺序设置', allow: ['管理员', '项目经理', '交付顾问', '开发人员', '客户测试人员'] },
+  { code: 'PLAN_LOCK', module: '项目计划', name: '锁定行列', desc: '项目计划表头与数据列锁定', allow: ['管理员', '项目经理', '交付顾问', '开发人员', '客户测试人员'] },
+  { code: 'PLAN_HIDE_TABLE', module: '项目计划', name: '隐藏表格', desc: '隐藏或显示项目计划表格', allow: ['管理员', '项目经理', '交付顾问', '开发人员', '客户测试人员'] },
+  { code: 'PLAN_SHOW_GANTT', module: '项目计划', name: '显示甘特图', desc: '显示或隐藏项目计划甘特图', allow: ['管理员', '项目经理', '交付顾问', '开发人员', '客户测试人员'] },
+  { code: 'PLAN_LOAD_MATRIX', module: '项目计划', name: '负载矩阵', desc: '项目计划页跳转负载矩阵', allow: ['管理员', '项目经理', '交付顾问', '开发人员', '客户测试人员'] },
+  { code: 'PLAN_VERSION_CHANGE', module: '项目计划', name: '变更计划版本', desc: '选择历史版本复制为可编辑副本', allow: ['管理员', '项目经理', '交付顾问', '客户测试人员'] },
+  { code: 'PLAN_VERSION_DELETE', module: '项目计划', name: '删除版本', desc: '删除选中的历史计划版本', allow: ['管理员', '项目经理'] },
   { code: 'ARCHIVE_CREATE', module: '基础档案', name: '新增档案', desc: '基础档案新增操作', allow: ['管理员', '项目经理', '交付顾问', '开发人员', '客户测试人员'] },
   { code: 'ARCHIVE_EDIT', module: '基础档案', name: '编辑档案', desc: '基础档案编辑操作', allow: ['管理员', '项目经理', '交付顾问', '开发人员', '客户测试人员'] },
   { code: 'ARCHIVE_DELETE', module: '基础档案', name: '删除档案', desc: '基础档案删除操作', allow: ['管理员', '项目经理', '交付顾问', '开发人员', '客户测试人员'] },
@@ -85,16 +97,25 @@ const MENU_CODES = new Set([
 ])
 
 // ---------- 用户（密码明文仅用于哈希计算，不落库） ----------
+// 种子口令：生产环境必须通过 SEED_PASSWORD_<用户名大写、非字母数字转下划线> 提供，
+// 例如 SEED_PASSWORD_ADMIN；未配置的账号在生产环境直接跳过，开发环境才用下面的演示口令。
+const productionSeed = (process.env.NODE_ENV || 'development') === 'production'
+const seedPassword = (username, devPassword) => {
+  const envKey = `SEED_PASSWORD_${username.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`
+  const value = process.env[envKey]
+  if (value) return value
+  return productionSeed ? null : devPassword
+}
 const USERS = [
-  { username: 'admin', password: 'Admin@2026', person: '系统管理员', role: '管理员', status: '启用', projects: 'ALL', preset: true },
-  { username: 'pm.zhang', password: 'Pm@123456', person: '张晓林', personnelCode: 'P003', role: '项目经理', status: '启用', projects: 'DMS-2026,CTC-2026' },
-  { username: 'liu.xingyu', password: 'Liu@2026', person: '刘星宇', personnelCode: 'P001', role: '交付顾问', status: '启用', projects: 'CTC-2026' },
-  { username: 'chen.yongk', password: 'Chen@2026', person: '陈永侃', personnelCode: 'P002', role: '交付顾问', status: '启用', projects: 'DMS-2026' },
-  { username: 'chen.chao', password: 'Dev@2026', person: '陈超', personnelCode: 'P004', role: '开发人员', status: '启用', projects: 'DMS-2026' },
-  { username: 'yang.zhih', password: 'Dev@8888', person: '杨志豪', personnelCode: 'P005', role: '开发人员', status: '停用', projects: 'DMS-2026' },
-  { username: 'wenqian', password: 'Test@2026', person: 'wenqian', role: '客户测试人员', status: '启用', projects: 'DMS-2026' },
-  { username: 'adele', password: 'Test@2026', person: 'Adele', role: '客户测试人员', status: '启用', projects: 'DMS-2026' },
-  { username: 'sally', password: 'Test@2026', person: 'sally', role: '客户测试人员', status: '启用', projects: 'DMS-2026' },
+  { username: 'admin', password: seedPassword('admin', 'Admin@2026'), person: '系统管理员', role: '管理员', status: '启用', projects: 'ALL', preset: true },
+  { username: 'pm.zhang', password: seedPassword('pm.zhang', 'Pm@123456'), person: '张晓林', personnelCode: 'P003', role: '项目经理', status: '启用', projects: 'DMS-2026,CTC-2026' },
+  { username: 'liu.xingyu', password: seedPassword('liu.xingyu', 'Liu@2026'), person: '刘星宇', personnelCode: 'P001', role: '交付顾问', status: '启用', projects: 'CTC-2026' },
+  { username: 'chen.yongk', password: seedPassword('chen.yongk', 'Chen@2026'), person: '陈永侃', personnelCode: 'P002', role: '交付顾问', status: '启用', projects: 'DMS-2026' },
+  { username: 'chen.chao', password: seedPassword('chen.chao', 'Dev@2026'), person: '陈超', personnelCode: 'P004', role: '开发人员', status: '启用', projects: 'DMS-2026' },
+  { username: 'yang.zhih', password: seedPassword('yang.zhih', 'Dev@8888'), person: '杨志豪', personnelCode: 'P005', role: '开发人员', status: '停用', projects: 'DMS-2026' },
+  { username: 'wenqian', password: seedPassword('wenqian', 'Test@2026'), person: 'wenqian', role: '客户测试人员', status: '启用', projects: 'DMS-2026' },
+  { username: 'adele', password: seedPassword('adele', 'Test@2026'), person: 'Adele', role: '客户测试人员', status: '启用', projects: 'DMS-2026' },
+  { username: 'sally', password: seedPassword('sally', 'Test@2026'), person: 'sally', role: '客户测试人员', status: '启用', projects: 'DMS-2026' },
 ]
 
 // ---------- 项目 / 产品 / 人员 ----------
@@ -333,23 +354,25 @@ export async function seed() {
       }
     }
 
-    // 用户：默认不覆盖运行时改过的密码/状态/角色/项目；仅 FORCE_RESEED=1 时全量重置。
+    // 用户：生产环境跳过未提供 SEED_PASSWORD_* 的账号；默认不覆盖运行时改过的密码/状态/角色/项目。
+    // 仅 FORCE_RESEED=1 时全量重置。
     for (const u of USERS) {
+      if (!u.password) continue
       const hash = bcrypt.hashSync(u.password, 10)
       const projects = u.projects === 'ALL' ? ['ALL'] : u.projects.split(',')
       const params = [u.username, hash, u.person, u.personnelCode ?? null, roleCode[u.role], u.status,
-        JSON.stringify(projects), u.preset ?? false]
+        JSON.stringify(projects), u.preset ?? false, true]
       if (forceReseed) {
         await client.query(
-          `INSERT INTO users(username, password_hash, person, personnel_code, role_code, status, projects, preset)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8,false))
+          `INSERT INTO users(username, password_hash, person, personnel_code, role_code, status, projects, preset, must_change_password)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8,false),$9)
            ON CONFLICT (username) DO UPDATE SET password_hash=EXCLUDED.password_hash, person=EXCLUDED.person,
              personnel_code=EXCLUDED.personnel_code, role_code=EXCLUDED.role_code, status=EXCLUDED.status,
-             projects=EXCLUDED.projects, preset=EXCLUDED.preset`, params)
+             projects=EXCLUDED.projects, preset=EXCLUDED.preset, must_change_password=EXCLUDED.must_change_password`, params)
       } else {
         await client.query(
-          `INSERT INTO users(username, password_hash, person, personnel_code, role_code, status, projects, preset)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8,false))
+          `INSERT INTO users(username, password_hash, person, personnel_code, role_code, status, projects, preset, must_change_password)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8,false),$9)
            ON CONFLICT (username) DO NOTHING`, params)
       }
     }

@@ -1,13 +1,13 @@
 // 系统备份：全量/按项目、手工/自动、下载与恢复（仅系统管理员）
 import { Router } from 'express'
 import { authRequired, loadProfile } from '../middleware/auth.js'
-import { systemAdminOnly } from '../middleware/rbac.js'
+import { hasPerm, systemAdminOnly } from '../middleware/rbac.js'
 import { asyncHandler } from '../middleware/error.js'
 import { validate } from '../middleware/validate.js'
 import { ok } from '../utils/resp.js'
 import {
   getBackupConfig, saveBackupConfig, listBackupRecords, getBackupStats,
-  runBackup, restoreBackup, getDownloadFile, browseBackupPath, restoreBackupFile,
+  runBackup, restoreBackup, getDownloadFile, browseBackupPath, restoreBackupFile, deleteBackupRecord,
 } from '../services/backup.js'
 import {
   backupConfigRules, runBackupRules, backupIdRules, restoreBackupRules,
@@ -15,7 +15,7 @@ import {
 } from '../schemas/backup.js'
 
 const router = Router()
-router.use(authRequired, loadProfile, systemAdminOnly)
+router.use(authRequired, loadProfile, systemAdminOnly, hasPerm('SECURITY_TAB_BACKUP'))
 
 const actorOf = (req) => req.profile?.username || req.profile?.person || req.profile?.name || 'admin'
 
@@ -40,6 +40,9 @@ router.get('/records/:id/download', backupIdRules, validate,
 
 router.post('/records/:id/restore', restoreBackupRules, validate,
   asyncHandler(async (req, res) => ok(res, await restoreBackup(req.params.id, actorOf(req)))))
+
+router.delete('/records/:id', backupIdRules, validate,
+  asyncHandler(async (req, res) => ok(res, await deleteBackupRecord(req.params.id))))
 
 router.post('/restore-file', restoreFileRules, validate,
   asyncHandler(async (req, res) => ok(res, await restoreBackupFile(req.body.file_path, actorOf(req)))))

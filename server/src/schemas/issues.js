@@ -34,6 +34,7 @@ export const issueCreateRules = [
   body('image_url').optional({ nullable: true }).isString(),
   body('track').optional({ nullable: true }).isArray(),
   body('custom_fields').optional({ nullable: true }).isObject(),
+  body('meeting_board').optional().isBoolean().toBoolean(),
   dateField('reported_at'), dateField('plan_start'), dateField('plan_end'),
   dateField('resolved_at'), dateField('customer_test_done'),
 ]
@@ -52,6 +53,7 @@ export const issueUpdateRules = [
   body('image_url').optional({ nullable: true }).isString(),
   body('track').optional({ nullable: true }).isArray(),
   body('custom_fields').optional({ nullable: true }).isObject(),
+  body('meeting_board').optional().isBoolean().toBoolean(),
   dateField('reported_at'), dateField('plan_start'), dateField('plan_end'),
   dateField('resolved_at'), dateField('customer_test_done'),
 ]
@@ -64,6 +66,7 @@ export const batchRules = [
   body('patch').isObject().withMessage('patch 必须为对象')
     .custom((p) => Object.keys(p).every((k) => ISSUE_WRITABLE_FIELDS.includes(k)))
     .withMessage('patch 含非法字段'),
+  body('patch.meeting_board').optional().isBoolean().toBoolean(),
   ...DATE_KEYS.map((key) => body(`patch.${key}`).optional({ nullable: true }).custom((v) => {
     if (!isDateOnly(v)) throw new Error(`${key} 日期格式需为 YYYY-MM-DD`)
     return true
@@ -88,12 +91,14 @@ export const SORTABLE = ['seq', 'project', 'priority', 'impact', 'status', 'repo
 export const FILTERABLE = [
   'seq', 'project', 'stage', 'type', 'module', 'desc', 'priority', 'impact',
   'reporter', 'reporter_code', 'reported_at', 'owner', 'owner_code', 'plan_start', 'plan_end', 'developer', 'developer_code',
-  'pending_test', 'status', 'resolved_at', 'customer_test', 'customer_test_done',
+  'pending_test', 'status', 'resolved_at', 'customer_test', 'customer_test_done', 'meeting_board',
 ]
 export const listQueryRules = [
   query('page').optional().isInt({ min: 1 }).toInt(),
   query('pageSize').optional().isInt({ min: 1, max: 2000 }).toInt(),
   query('code').optional().isString().withMessage('单据编码筛选值非法'),
+  query('q').optional().isString().isLength({ max: 200 }).withMessage('关键字筛选值非法'),
+  query('overdue').optional().isIn(['1', 'true']).withMessage('逾期筛选值非法'),
   query('sort').optional().isIn(SORTABLE).withMessage('排序字段非法'),
   query('order').optional().isIn(['asc', 'desc']),
   query('timeField').optional().isIn(['planEnd', 'resolvedAt']),
@@ -107,6 +112,8 @@ export const listQueryRules = [
 // 导出：沿用同一套筛选条件，但不做分页/行数校验；page/pageSize 即使传入也忽略
 export const exportQueryRules = [
   query('code').optional().isString().withMessage('单据编码筛选值非法'),
+  query('q').optional().isString().isLength({ max: 200 }).withMessage('关键字筛选值非法'),
+  query('overdue').optional().isIn(['1', 'true']).withMessage('逾期筛选值非法'),
   query('sort').optional().isIn(SORTABLE).withMessage('排序字段非法'),
   query('order').optional().isIn(['asc', 'desc']),
   query('person').optional().isString(),

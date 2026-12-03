@@ -17,12 +17,17 @@ if (envFile) dotenv.config({ path: envFile })
 const num = (v, d) => (v !== undefined && v !== '' ? Number(v) : d)
 const bool = (v, d = false) => (v === undefined ? d : ['1', 'true', 'yes'].includes(String(v).toLowerCase()))
 
-const configEnvIsProduction = () => (process.env.NODE_ENV || 'development') === 'production'
+const configEnv = () => (process.env.NODE_ENV || 'development').toLowerCase()
+const configEnvIsProduction = () => configEnv() === 'production'
 const DEFAULT_JWT_SECRET = 'dev-only-secret-change-me'
 const jwtSecret = process.env.JWT_SECRET || DEFAULT_JWT_SECRET
-if (configEnvIsProduction() && (jwtSecret === DEFAULT_JWT_SECRET || jwtSecret.length < 32)) {
-  throw new Error('[config] 生产环境必须配置 JWT_SECRET（至少 32 位随机字符串），禁止使用默认值启动')
+// 仅 development/test 允许内置默认密钥；production、staging 等其它环境必须显式配置。
+const defaultSecretAllowed = configEnv() === 'development' || configEnv() === 'test'
+if (!defaultSecretAllowed && (jwtSecret === DEFAULT_JWT_SECRET || jwtSecret.length < 32)) {
+  throw new Error('[config] 必须配置 JWT_SECRET（至少 32 位随机字符串），禁止使用默认值启动')
 }
+
+const privateDir = path.resolve(process.env.PRIVATE_DIR || path.resolve(__dirname, '../../../private'))
 
 export const config = {
   env: process.env.NODE_ENV || 'development',
@@ -51,6 +56,9 @@ export const config = {
     password: process.env.REDIS_PASSWORD || '',
   },
   uploadDir: process.env.UPLOAD_DIR || path.resolve(__dirname, '../../../uploads'),
+  // 私有文件目录：Excel 导入失败清单不再放入公网 /uploads，只能通过签名短链下载。
+  privateDir,
+  failFileDir: path.join(privateDir, 'import-failures'),
   publicDir: path.resolve(__dirname, '../../../public'),
   backupDir: process.env.BACKUP_DIR || path.resolve(__dirname, '../../../backups'),
   postgresContainer: process.env.POSTGRES_CONTAINER || 'issuests-postgres',

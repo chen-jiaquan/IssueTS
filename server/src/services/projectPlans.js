@@ -22,6 +22,25 @@ async function safeNotify(fn) {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const dateStr = (v) => toDateStr(v, null)
+const LOCKED_DATE_STATUSES = new Set(['关闭', '已解决'])
+
+export const isLockedPlanDateStatus = (status) => LOCKED_DATE_STATUSES.has(String(status || '').trim())
+
+// 清单被清空后，历史版本已没有对应的可编辑数据，应一并清理，避免前台仍可选到孤立版本。
+export const shouldClearPlanVersions = (remainingCount) => Number(remainingCount) === 0
+
+function assertPlanDatesEditable(current, body) {
+  const nextStatus = body.status === undefined ? current.status : body.status
+  if (!isLockedPlanDateStatus(current.status) || !isLockedPlanDateStatus(nextStatus)) return
+  if (Object.prototype.hasOwnProperty.call(body, 'start_date')
+    && dateStr(body.start_date) !== dateStr(current.start_date)) {
+    throw new HttpError(400, ERR.VALIDATION, '关闭或已解决的任务不允许修改计划开始时间')
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'end_date')
+    && dateStr(body.end_date) !== dateStr(current.end_date)) {
+    throw new HttpError(400, ERR.VALIDATION, '关闭或已解决的任务不允许修改计划完成时间')
+  }
+}
 const out = (r) => ({
   ...r,
   start_date: dateStr(r.start_date),
@@ -36,6 +55,7 @@ const out = (r) => ({
   planned_amount: Number(r.amount || 0),
   actual_amount: Number(r.actual_amount || 0),
   has_children: !!r.has_children,
+  meeting_board: !!r.meeting_board,
   track: Array.isArray(r.track) ? r.track : [],
   custom_fields: customFieldsOf(r.custom_fields),
   logs_count: Number(r.logs_count || 0),
@@ -59,7 +79,7 @@ const PLAN_FIELD_LABELS = {
   adjusted_hours: '调整工时', hours: '工时', man_days: '人天',
   day_rate: '人天单价', amount: '计划金额', planned_amount: '计划金额', actual_amount: '实际金额',
   sort: '排序', status: '状态', note: '备注', predecessor: '前置任务', track: '跟踪记录',
-  __create__: '创建计划',
+  meeting_board: '会议看板', __create__: '创建计划',
 }
 const norm = normValue
 const trackOf = (v) => (Array.isArray(v) ? v : [])
@@ -117,6 +137,14 @@ export const statusWithActual = (status, actualStart, actualEnd) => {
   if (actualStart) return '进行中'
   const s = String(status ?? '').trim()
   return s && !DERIVED_PLAN_STATUSES.has(s) ? s : '未开始'
+}
+
+// 用户显式改动状态时按所选值保存；仅日期变化时仍按实际日期派生状态。
+export const resolveUpdatedPlanStatus = (currentStatus, bodyStatus, actualStart, actualEnd) => {
+  if (bodyStatus !== undefined && String(bodyStatus ?? '').trim() !== String(currentStatus ?? '').trim()) {
+    return String(bodyStatus ?? '').trim() || '未开始'
+  }
+  return statusWithActual(bodyStatus === undefined ? currentStatus : bodyStatus, actualStart, actualEnd)
 }
 const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100
 const calcAmount = (rate, manDays) => round2(round2(rate) * Number(manDays || 0))
@@ -356,15 +384,16 @@ export async function createPlan(body, user, scope) {
          assistant2, assistant2_codes, status,
          start_date, end_date, actual_start_date, actual_end_date, completion_rate, adjusted_hours,
          hours, man_days, day_rate, amount, actual_amount, sort, note, category, predecessor, track,
-         custom_fields, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
+         meeting_board, custom_fields, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)`,
       [id, body.project, body.seq_no || null, parentId, body.title, people.owner, people.owner_code,
         people.assistant1 || null, people.assistant1_codes, people.assistant2 || null, people.assistant2_codes, status,
         body.start_date || null, body.end_date || null,
         actualStart, actualEnd, completion.rate, adjustedHours,
         metrics.hours, metrics.man_days, dayRate, amount, actualAmount, Number(body.sort || 0), body.note || null,
         body.category || null, predecessorStr(body.predecessor),
-        JSON.stringify(trackOf(body.track)), JSON.stringify(customFieldsOf(body.custom_fields)), user.username])
+        JSON.stringify(trackOf(body.track)), !!body.meeting_board,
+        JSON.stringify(customFieldsOf(body.custom_fields)), user.username])
     await writePlanLogs(client, id, user, [['__create__', '', '创建计划']])
     await rollup(client, parentId)
     await client.query('COMMIT')
@@ -380,8 +409,9 @@ export async function createPlan(body, user, scope) {
 }
 
 async function updateFieldsInTx(client, id, current, body, calendarMaps, user, idMap = new Map()) {
-  // 有下级的汇总任务禁止直接修改，字段由下级汇总产生
-  if (current.has_children && !Object.keys(body).every((k) => ['id', 'project', 'seq_no'].includes(k))) return
+  // 有下级的汇总任务禁止直接修改汇总字段；会议看板标记不参与汇总，允许单独维护
+  if (current.has_children && !Object.keys(body).every((k) => ['id', 'project', 'seq_no', 'title', 'meeting_board'].includes(k))) return
+  assertPlanDatesEditable(current, body)
   const project = body.project || current.project
   if (project !== current.project && (current.parent_id || current.has_children)) {
     throw new HttpError(400, ERR.VALIDATION, '有上下级关系的计划不能修改项目')
@@ -396,9 +426,7 @@ async function updateFieldsInTx(client, id, current, body, calendarMaps, user, i
     ? dateStr(current.actual_start_date) : dateStr(body.actual_start_date)
   const actualEnd = isParent || body.actual_end_date === undefined
     ? dateStr(current.actual_end_date) : dateStr(body.actual_end_date)
-  const status = statusWithActual(
-    body.status === undefined ? current.status : body.status,
-    actualStart, actualEnd)
+  const status = resolveUpdatedPlanStatus(current.status, body.status, actualStart, actualEnd)
   const category = body.category === undefined ? (current.category ?? null) : (body.category || null)
   const predecessor = body.predecessor === undefined
     ? (current.predecessor ?? null) : mapPredecessor(body.predecessor, idMap)
@@ -423,19 +451,21 @@ async function updateFieldsInTx(client, id, current, body, calendarMaps, user, i
     hours: metrics.hours, man_days: metrics.man_days, day_rate: dayRate, amount, actual_amount: actualAmount,
     sort: Number(body.sort ?? current.sort), status, note: body.note ?? current.note,
     category, predecessor, track, custom_fields: customFields,
+    meeting_board: body.meeting_board === undefined ? !!current.meeting_board : !!body.meeting_board,
   }
   await client.query(
     `UPDATE project_plans SET project=$2, seq_no=$3, title=$4, owner=$5, owner_code=$6,
        assistant1=$7, assistant1_codes=$8, assistant2=$9, assistant2_codes=$10, status=$11,
        start_date=$12, end_date=$13, actual_start_date=$14, actual_end_date=$15, completion_rate=$16,
        adjusted_hours=$17, hours=$18, man_days=$19, day_rate=$20, amount=$21, actual_amount=$22,
-       sort=$23, note=$24, category=$25, predecessor=$26, track=$27, custom_fields=$28, updated_at=now()
+       sort=$23, note=$24, category=$25, predecessor=$26, track=$27, custom_fields=$28,
+       meeting_board=$29, updated_at=now()
      WHERE id=$1`,
     [id, next.project, seqNo, next.title, next.owner, next.owner_code,
       next.assistant1 || null, next.assistant1_codes, next.assistant2 || null, next.assistant2_codes, status,
       next.start_date, next.end_date, actualStart, actualEnd, completionRate, adjustedHours,
       next.hours, next.man_days, dayRate, amount, actualAmount, next.sort, next.note ?? null,
-      category, predecessor, JSON.stringify(track), JSON.stringify(customFields)])
+      category, predecessor, JSON.stringify(track), JSON.stringify(customFields), next.meeting_board])
   const changes = []
   for (const key of Object.keys(PLAN_FIELD_LABELS)) {
     if (key === '__create__' || key === 'parent_id') continue
@@ -505,7 +535,7 @@ export async function batchSavePlans(rows, user, scope) {
       const metrics = planMetrics(b.start_date, b.end_date, calendarMap, b.hours)
       const actualStart = dateStr(b.actual_start_date)
       const actualEnd = dateStr(b.actual_end_date)
-      const status = statusWithActual(b.status, actualStart, actualEnd)
+      const status = resolveUpdatedPlanStatus('', b.status, actualStart, actualEnd)
       const adjustedHours = round2(b.adjusted_hours)
       const actualHours = calcActualHours({ actual_start_date: actualStart, actual_end_date: actualEnd }, calendarMap)
       const completion = calcCompletion(metrics.hours, actualHours, adjustedHours)
@@ -517,15 +547,17 @@ export async function batchSavePlans(rows, user, scope) {
         `INSERT INTO project_plans(id, project, seq_no, title, owner, owner_code, assistant1, assistant1_codes,
            assistant2, assistant2_codes, status,
            start_date, end_date, actual_start_date, actual_end_date, completion_rate, adjusted_hours,
-           hours, man_days, day_rate, amount, actual_amount, sort, note, category, predecessor, track, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
+           hours, man_days, day_rate, amount, actual_amount, sort, note, category, predecessor, track,
+           meeting_board, custom_fields, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)`,
         [a.id, b.project, b.seq_no || null, b.title, people.owner, people.owner_code,
           people.assistant1 || null, people.assistant1_codes, people.assistant2 || null, people.assistant2_codes,
           status, b.start_date || null, b.end_date || null,
           actualStart, actualEnd, completion.rate, adjustedHours,
           metrics.hours, metrics.man_days, dayRate, amount, actualAmount,
           Number(b.sort || 0), b.note || null, b.category || null,
-          mapPredecessor(b.predecessor, tempMap), JSON.stringify(trackOf(b.track)), user.username])
+          mapPredecessor(b.predecessor, tempMap), JSON.stringify(trackOf(b.track)),
+          !!b.meeting_board, JSON.stringify(customFieldsOf(b.custom_fields)), user.username])
       await writePlanLogs(client, a.id, user, [['__create__', '', '创建计划']])
       ownerChanges.push({ id: a.id, oldPlan: null })
     }
@@ -577,6 +609,11 @@ export async function deletePlan(id, scope) {
     const ids = await descendants(client, id)
     await client.query('DELETE FROM project_plans WHERE id = ANY($1::text[])', [ids])
     await rollup(client, current.parent_id)
+    const { rows: remaining } = await client.query(
+      'SELECT 1 FROM project_plans WHERE project=$1 LIMIT 1', [current.project])
+    if (shouldClearPlanVersions(remaining.length)) {
+      await client.query('DELETE FROM project_plan_versions WHERE project=$1', [current.project])
+    }
     await client.query('COMMIT')
     return { deleted: ids.length }
   } catch (e) {
@@ -637,9 +674,9 @@ const PLAN_MAX_LEN = {
 
 export const planImportFields = () => PLAN_FIELDS.map(({ key, label }) => ({ key, label }))
 
-export async function exportPlans(scope, project) {
+export async function exportPlans(scope, project, req) {
   const all = await listPlans(scope, project)
-  const limit = await getPlanExportLimit(project, scope)
+  const limit = await getPlanExportLimit(project, scope, req)
   const list = limit > 0 ? all.slice(0, limit) : all
   const wb = new ExcelJS.Workbook()
   const ws = wb.addWorksheet('项目计划')

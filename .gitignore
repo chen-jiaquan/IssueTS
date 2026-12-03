@@ -19,7 +19,11 @@ public/
 pgdata/
 runtime/
 uploads/
+private/
 backups/
+certs/*.pem
+certs/*.key
+certs/*.crt
 logs/
 *.log
 npm-debug.log*

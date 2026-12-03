@@ -11,7 +11,7 @@ import { HttpError, ERR } from '../utils/resp.js'
 import { DIM_FIELD } from '../constants/statDims.js'
 import { namesByCodes, text } from './personnelRefs.js'
 
-// 行维度 → 实际字段（dim=owner/developer 时按 personField 二选一）
+// 行维度 → 实际字段（dim=owner 时按 personField 二选一）
 export { DIM_FIELD }
 const TIME_FIELD = { planEnd: 'plan_end', resolvedAt: 'resolved_at' }
 const BLANK = '（空）'
@@ -174,9 +174,9 @@ export async function loadMatrix(query, scope) {
 // ---------- 透视 ----------
 export async function pivot(query, scope, limit = 0) {
   const dim = query.dim || 'owner'
-  const isPersonDim = dim === 'owner' || dim === 'developer'
+  const isPersonDim = dim === 'owner'
   const personField = isPersonDim
-    ? ({ developer: 'developer', reporter: 'reporter' }[query.personField] ?? (dim === 'developer' ? 'developer' : 'owner'))
+    ? ({ developer: 'developer', reporter: 'reporter' }[query.personField] ?? 'owner')
     : null
   const field = isPersonDim ? personField : DIM_FIELD[dim]
   const codeField = isPersonDim
@@ -251,14 +251,14 @@ export async function pivot(query, scope, limit = 0) {
 }
 
 // ---------- 透视导出（xlsx：统计表 + 图形统计 sheet） ----------
-export async function exportPivot(query, scope, charts = []) {
-  const limit = await getReportExportLimit(query.project, scope)
+export async function exportPivot(query, scope, charts = [], req) {
+  const limit = await getReportExportLimit(query.project, scope, req)
   const data = await pivot(query, scope, limit)
   const wb = new ExcelJS.Workbook()
   const ws = wb.addWorksheet('统计透视')
   const dimLabel = {
     owner: ({ developer: '开发人员', reporter: '提交人' }[data.personField] ?? '负责人'),
-    developer: '开发人员', project: '项目', status: '状态', module: '模块', priority: '优先级', type: '类型',
+    project: '项目', status: '状态', module: '模块', priority: '优先级', type: '类型',
   }[data.dim]
   const colHeaders = [...data.cols, '合计']
   ws.columns = [

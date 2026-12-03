@@ -35,3 +35,33 @@ export function registrationReviewerOnly(req, res, next) {
   }
   next()
 }
+
+// 字段级只读：前端只用 field_permissions 控制界面，写接口必须同步校验。
+// 仅检查请求体中实际出现的字段，兼容单条、批量（rows）与行内编辑（seqs + patch）。
+export function denyReadonlyFields(module) {
+  return (req, res, next) => {
+    const readonly = new Set((req.profile?.field_permissions || [])
+      .filter((r) => r.module === module && r.mode === 'readonly')
+      .map((r) => r.field_key))
+    if (!readonly.size) return next()
+    const body = req.body ?? {}
+    const payloads = Array.isArray(body.rows) ? body.rows
+      : (Array.isArray(body.seqs) && body.patch ? [body.patch] : [body])
+    const hit = []
+    for (const payload of payloads) {
+      if (!payload || typeof payload !== 'object') continue
+      for (const key of Object.keys(payload)) {
+        if (readonly.has(key)) hit.push(key)
+        if (key === 'custom_fields' && payload[key] && typeof payload[key] === 'object') {
+          for (const cf of Object.keys(payload[key])) if (readonly.has(cf)) hit.push(cf)
+        }
+      }
+    }
+    // 行内分配接口通过 field 指定目标字段。
+    if (readonly.has(body.field)) hit.push(body.field)
+    if (hit.length) {
+      return fail(res, 403, ERR.FORBIDDEN, `字段为只读，不允许修改：${[...new Set(hit)].join('、')}`)
+    }
+    next()
+  }
+}
