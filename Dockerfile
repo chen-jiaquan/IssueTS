@@ -20,7 +20,7 @@ WORKDIR /app
 
 COPY --from=builder /build/server/node_modules ./server/node_modules
 COPY server/ ./server/
-COPY --from=builder /build/web/dist ./public
+COPY --from=builder /build/public ./public
 COPY deploy/ ./deploy/
 
 RUN mkdir -p /app/uploads && chmod +x deploy/*.sh

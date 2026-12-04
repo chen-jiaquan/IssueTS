@@ -1,5 +1,5 @@
-# 等待 PG 就绪 → 迁移 → 首次种子 → 启动 Node
 #!/bin/sh
+# 等待 PG 就绪 → 迁移 → 按开关种子 → 启动 Node
 set -e
 
 echo "[entrypoint] 等待 PostgreSQL 就绪..."

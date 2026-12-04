@@ -1,8 +1,8 @@
 # 问题跟踪系统（IssueTS）
 
-Vue 3 + Express + PostgreSQL 的问题跟踪系统。设计依据见 `docs/`（五份规格文档为唯一事实来源）。
+Vue 3 + Express + PostgreSQL 的问题跟踪系统。设计依据见 `docs/`；已实现部分以代码为事实来源，规划项在文档中显式标注。
 
-> 当前状态：**骨架阶段** — 前后端可启动、迁移机制就绪；业务模块（问题/统计/档案/权限等）按文档分段开发。
+> 当前状态：**Docker 形态可部署** — 16 个后端路由模块、11 个前端页面、V1~V90 共 99 个迁移、63 项权限位已落地；Windows 便携版/服务化仍为规划项。
 
 ## 技术栈
 
@@ -25,7 +25,7 @@ copy .env.example .env    # 按需修改
 # 3. 安装依赖
 npm run install:all
 
-# 4. 数据库迁移（当前仅机制验证占位表）
+# 4. 数据库迁移（V1~V90，共 99 个版本化文件）
 npm run migrate
 
 # 5. 启动（两个终端）
@@ -33,21 +33,22 @@ npm run dev:server   # 后端 http://localhost:3000
 npm run dev:web      # 前端 http://localhost:5173（/api 代理到 3000）
 ```
 
-验证：浏览器打开 `http://localhost:5173`，首页卡片显示 `/health` 返回 `db: up` 即骨架就绪。
+验证：浏览器打开 `http://localhost:5173`，首页卡片的 `/health` 返回 `db: up` 即服务连通。
 
 ## 常用命令
 
 | 命令 | 说明 |
 |---|---|
 | `npm run dev:server` / `dev:web` | 分别启动后端/前端开发服务 |
-| `npm run migrate` / `seed` | 执行数据库迁移 / 种子 |
+| `npm run migrate` / `seed` | 执行数据库迁移 / 种子（生产受 `SEED_ON_BOOT` 控制） |
+| `./deploy/scripts/install.sh` | Docker 一键安装与首次初始化（详见 `docs/首次安装与初始化.md`） |
 | `npm run build` | 前端构建 → `public/`（后端同进程托管） |
 | `docker compose up -d --build` | 生产形态（redis: `--profile cache`，nginx: `--profile proxy`） |
 
 ## 目录
 
 ```
-server/   Express 后端（routes→controllers→services→db 分层，migrations 版本化）
+server/   Express 后端（routes→services→db 分层，无 controllers；migrations 版本化）
 web/      Vue3 前端（views/components/composables/store/api，主题三套）
 deploy/   Docker 入口脚本与 DB 等待探针
 nginx/    反代与静态托管配置（可选 profile）

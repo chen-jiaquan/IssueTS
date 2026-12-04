@@ -22,6 +22,14 @@ const RENAMED_VERSIONS = {
 }
 const versionOf = (name) => /^V(\d+[a-z]*)__/.exec(name)?.[1] || null
 
+// 按数值版本排序：V1 < V2 < ... < V10 < V20 < V20a，避免字典序把 V10 排在 V1 之前
+const compareVersion = (a, b) => {
+  const na = parseInt(a, 10)
+  const nb = parseInt(b, 10)
+  if (na !== nb) return na - nb
+  return a.localeCompare(b)
+}
+
 async function ensureTable(client) {
   await client.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -47,7 +55,16 @@ export async function migrate() {
 
     let files
     try {
-      files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort()
+      files = (await readdir(migrationsDir))
+        .filter((f) => f.endsWith('.sql'))
+        .sort((a, b) => {
+          const va = versionOf(a)
+          const vb = versionOf(b)
+          if (va && vb) return compareVersion(va, vb)
+          if (va) return -1
+          if (vb) return 1
+          return a.localeCompare(b)
+        })
     } catch {
       console.log('[migrate] migrations 目录不存在，跳过')
       return
@@ -72,6 +89,18 @@ export async function migrate() {
       await client.query('BEGIN')
       try {
         await client.query(sql)
+        // 新库初始化：V1 建表后先落地预置角色，后续迁移中的授权 SQL 依赖这些角色编码。
+        // 存量库 V1 已应用，不会重复执行；ON CONFLICT 保证幂等。
+        if (file === 'V1__init.sql') {
+          await client.query(`
+            INSERT INTO roles(code, name, "desc", external, color, preset) VALUES
+              ('R01','管理员','系统最高权限',false,'#ef4444',true),
+              ('R02','项目经理','项目与交付统筹',false,'#a371f7',true),
+              ('R03','交付顾问','内部实施与验证',false,'#4c9aff',true),
+              ('R04','开发人员','问题修复与方案',false,'#d29922',true),
+              ('R05','客户测试人员','外部 · 提单与复测',true,'#22c55e',true)
+            ON CONFLICT (code) DO NOTHING`)
+        }
         await client.query('INSERT INTO schema_migrations(name) VALUES ($1)', [file])
         await client.query('COMMIT')
         console.log(`[migrate] ${file} 完成`)

@@ -5,10 +5,12 @@ UPDATE permissions
 SET no_assign = false
 WHERE code IN ('DASH_ALERT', 'SECURITY_TAB_PERMISSIONS', 'SECURITY_TAB_ALERTS');
 
+-- 新库中角色由 seed 在迁移之后创建，需守卫避免外键冲突；存量库行为不变。
 INSERT INTO role_permissions(role_code, perm_code)
 SELECT 'R02', p.code
 FROM permissions p
 WHERE p.code IN ('DASH_ALERT', 'SECURITY_TAB_PERMISSIONS', 'SECURITY_TAB_ALERTS')
+  AND EXISTS (SELECT 1 FROM roles WHERE code = 'R02')
 ON CONFLICT DO NOTHING;
 
 -- 项目计划日历页签对所有角色只读开放，防止同版本号迁移漏执行时项目经理缺少该页签。
