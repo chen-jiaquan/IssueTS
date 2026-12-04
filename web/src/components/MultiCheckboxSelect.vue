@@ -11,6 +11,8 @@ const props = defineProps({
   popoverWidth: { type: [String, Number], default: 280 },
   disabled: { type: Boolean, default: false },
   filterable: { type: Boolean, default: false },
+  allowClear: { type: Boolean, default: true },
+  minCount: { type: Number, default: 0 },
 })
 const emit = defineEmits(['update:modelValue', 'change'])
 
@@ -29,6 +31,7 @@ const display = computed(() => props.modelValue.length
   : props.placeholder)
 
 function update(values) {
+  if (props.minCount > 0 && values.length < props.minCount) return
   emit('update:modelValue', values)
   emit('change', values)
 }
@@ -55,7 +58,7 @@ function clear() { update([]) }
         <div v-if="!filtered.length" class="mcs-empty">无匹配项</div>
       </div>
       <div class="mcs-ops">
-        <el-button link size="small" @click="clear">清空</el-button>
+        <el-button v-if="allowClear" link size="small" @click="clear">清空</el-button>
         <el-button link size="small" type="primary" @click="visible = false">完成</el-button>
       </div>
     </div>

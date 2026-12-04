@@ -15,6 +15,33 @@ export function hasPerm(code) {
   }
 }
 
+function canWriteByPermissionOrTabs(req, res, next, managePerm, tabA, tabB, label) {
+  const perms = req.profile?.perms || []
+  if (isSystemAdminRole(req.profile?.role_code, req.profile?.role)
+    || perms.includes(managePerm)
+    || (perms.includes(tabA) && perms.includes(tabB))) {
+    return next()
+  }
+  return fail(res, 403, ERR.FORBIDDEN, `无权限：${managePerm} 或（${label}）`)
+}
+
+// 权限配置写操作：PERMISSION_MANAGE 是显式写权限；同时拥有按钮权限与角色权限页签也视为可管理权限数据。
+export function canWritePermissionData(req, res, next) {
+  return canWriteByPermissionOrTabs(req, res, next,
+    'PERMISSION_MANAGE', 'SECURITY_TAB_BUTTON_DATA', 'SECURITY_TAB_MATRIX', '按钮权限页签 + 角色权限页签')
+}
+
+// 用户/角色写操作：显式管理权限优先；同时拥有用户管理页签与角色页签也可维护。
+export function canWriteUsers(req, res, next) {
+  return canWriteByPermissionOrTabs(req, res, next,
+    'USER_MANAGE', 'SECURITY_TAB_USERS', 'SECURITY_TAB_ROLES', '用户管理页签 + 角色页签')
+}
+
+export function canWriteRoles(req, res, next) {
+  return canWriteByPermissionOrTabs(req, res, next,
+    'ROLE_MANAGE', 'SECURITY_TAB_USERS', 'SECURITY_TAB_ROLES', '用户管理页签 + 角色页签')
+}
+
 // 仅系统管理员角色（R01/管理员）可操作，用于权限位菜单等收敛场景。
 export function systemAdminOnly(req, res, next) {
   const p = req.profile

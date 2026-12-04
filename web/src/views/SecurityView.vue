@@ -45,11 +45,18 @@ const canRoles = computed(() => auth.has(SECURITY_TAB_PERM.roles))
 const canPerms = computed(() => auth.has(SECURITY_TAB_PERM.permissions))
 const canMatrix = computed(() => auth.has(SECURITY_TAB_PERM.matrix))
 const canButtonData = computed(() => auth.has(SECURITY_TAB_PERM.buttonData))
-const canUserWrite = computed(() => canUsers.value && auth.has('USER_MANAGE'))
-const canRoleWrite = computed(() => canRoles.value && auth.has('ROLE_MANAGE'))
-const canMatrixWrite = computed(() => canMatrix.value && auth.has('PERMISSION_MANAGE'))
-const canButtonWrite = computed(() => canButtonData.value && auth.has('PERMISSION_MANAGE'))
-const canPermWrite = computed(() => canPerms.value && currentIsSystemAdmin.value)
+const canUserAndRoleTabs = computed(() => canUsers.value && canRoles.value)
+const canUserWrite = computed(() => canUsers.value
+  && (currentIsSystemAdmin.value || auth.has('USER_MANAGE') || canUserAndRoleTabs.value))
+const canRoleWrite = computed(() => canRoles.value
+  && (currentIsSystemAdmin.value || auth.has('ROLE_MANAGE') || canUserAndRoleTabs.value))
+const canManagePermissionData = computed(() => currentIsSystemAdmin.value
+  || auth.has('PERMISSION_MANAGE')
+  || (canButtonData.value && canMatrix.value))
+const canMatrixWrite = computed(() => canMatrix.value && canManagePermissionData.value)
+const canButtonWrite = computed(() => canButtonData.value && canManagePermissionData.value)
+const canPermWrite = computed(() => canPerms.value && currentIsSystemAdmin.value
+  && auth.has('PERMISSION_MANAGE'))
 const canAlerts = computed(() => auth.has(SECURITY_TAB_PERM.alerts))
 const canAlertWrite = computed(() => auth.has('DASH_ALERT'))
 const canSettings = computed(() => auth.has(SECURITY_TAB_PERM.settings))
@@ -145,6 +152,18 @@ const monitorCompanyOptions = computed(() => {
     .filter(Boolean)
   return [...new Set(names)].sort().map((name) => ({ value: name, label: name }))
 })
+// 用户监控默认按登录公司过滤；管理员未选公司时显示可见范围全部数据，其他角色未选公司时不展示监控内容。
+const userMonitorDefaultCompany = computed(() => {
+  const fromLogin = String(auth.loginCompany || '').trim()
+  if (fromLogin) return fromLogin
+  const code = auth.loginProject
+  if (!code || code === 'ALL') return ''
+  return String(projects.value.find((p) => p.code === code)?.company_name ?? '').trim()
+})
+watch(userMonitorDefaultCompany, (name) => {
+  if (name && !monitorCompanyFilter.value.length) monitorCompanyFilter.value = [name]
+}, { immediate: true })
+const userMonitorContentVisible = computed(() => currentIsSystemAdmin.value || monitorCompanyFilter.value.length > 0)
 const projectLabel = (code) => (code === 'ALL'
   ? '全部项目'
   : (projects.value.find((p) => p.code === code)?.name ?? code))
@@ -668,6 +687,17 @@ const FIELD_PERM_DEFS = {
 const customFields = ref([])
 const buttonDataProjects = ref([])
 const buttonDataRoles = ref([])
+const restoreSecurityProjectFilter = (codes, setter) => {
+  if (!currentIsSystemAdmin.value && !codes.length && auth.defaultProjects.length) setter([...auth.defaultProjects])
+}
+watch(alertProjectFilter, (codes) => restoreSecurityProjectFilter(codes, (v) => { alertProjectFilter.value = v }))
+watch(usersProjectFilter, (codes) => restoreSecurityProjectFilter(codes, (v) => { usersProjectFilter.value = v }))
+watch(rolesProjectFilter, (codes) => restoreSecurityProjectFilter(codes, (v) => { rolesProjectFilter.value = v }))
+watch(buttonDataProjects, (codes) => restoreSecurityProjectFilter(codes, (v) => { buttonDataProjects.value = v }))
+watch(settingsProjectFilter, (codes) => restoreSecurityProjectFilter(codes, (v) => { settingsProjectFilter.value = v }))
+watch(matrixTargetProject, (code) => {
+  if (!currentIsSystemAdmin.value && !code && auth.defaultProject) matrixTargetProject.value = auth.defaultProject
+})
 const buttonDataRoleOptions = ref([])
 const buttonDataTab = ref('plan')
 const buttonDataDraft = reactive({ perms: {}, fields: {} })
@@ -687,6 +717,12 @@ const groupPermDefs = (groupCode) => {
 }
 const draftPerms = (groupCode) => (buttonDataDraft.perms[groupCode] ??= [])
 const draftFields = (groupCode) => (buttonDataDraft.fields[groupCode] ??= {})
+function resetButtonDataDraft() {
+  for (const g of BUTTON_GROUP_DEFS) {
+    buttonDataDraft.perms[g.code] = []
+    buttonDataDraft.fields[g.code] = {}
+  }
+}
 const fieldDefsOf = (groupCode) => {
   const base = FIELD_PERM_DEFS[groupCode] || []
   if (groupCode !== 'plan' && groupCode !== 'issue') return base
@@ -702,23 +738,38 @@ const fieldDefsOf = (groupCode) => {
 }
 const canEditButtonRoles = computed(() => buttonDataRoles.value.length > 0
   && buttonDataRoles.value.every((code) => canEditRolePerms(code)))
+// 按钮权限必须先选项目再选角色，二者齐备后才展示下方配置。
+const buttonDataConfigReady = computed(() => buttonDataProjects.value.length > 0
+  && buttonDataRoles.value.length > 0)
+// 角色选项随所选项目收敛；ALL 表示全部项目，管理员角色始终不参与按钮权限配置。
+const buttonDataProjectRoleOptions = computed(() => {
+  const selected = buttonDataProjects.value
+  if (!selected.length) return []
+  const rows = selected.includes('ALL')
+    ? buttonDataRoleOptions.value
+    : filterByProject(buttonDataRoleOptions.value, selected)
+  return rows.filter((r) => !isSystemAdminRole(r.code, r.name))
+})
+
+// 页签全选：勾选该页签全部按钮权限，并把该页签全部字段权限设为可编辑。
+function selectAllButtonGroup(groupCode) {
+  if (!canEditButtonRoles.value) return ElMessage.warning('当前角色不可编辑')
+  const group = BUTTON_GROUP_DEFS.find((g) => g.code === groupCode)
+  const buttonCodes = groupPermDefs(groupCode).map((p) => p.code)
+  const fields = fieldDefsOf(groupCode)
+  buttonDataDraft.perms[groupCode] = buttonCodes
+  buttonDataDraft.fields[groupCode] = Object.fromEntries(fields.map((f) => [f.key, 'edit']))
+  ElMessage.success(`已全选「${group?.label || groupCode}」的 ${buttonCodes.length} 项按钮权限、${fields.length} 项字段权限，点击“保存授权”后生效`)
+}
 
 // 复制目标限定当前项目范围内可编辑的非管理员角色，来源为当前选中的单个角色。
 const buttonCopyRoleOptions = computed(() => {
-  const selected = buttonDataProjects.value
-  const all = selected.includes('ALL')
   const source = buttonDataRoles.value[0]
-  return buttonDataRoleOptions.value.filter((r) => {
-    if (!all && selected.length) {
-      const own = roles.value.find((x) => x.code === r.code)?.projects || r.projects || []
-      if (!own.includes('ALL') && !selected.some((p) => own.includes(p))) return false
-    }
-    return r.code !== source && canEditRolePerms(r.code) && !isSystemAdminRole(r.code, r.name)
-  })
+  return buttonDataProjectRoleOptions.value.filter((r) => r.code !== source && canEditRolePerms(r.code))
 })
 
 async function loadRoleButtonData() {
-  if (!canButtonData.value || !buttonDataRoles.value.length || !buttonDataProjects.value.length) return
+  if (!canButtonData.value || !buttonDataConfigReady.value) return
   buttonDataLoading.value = true
   try {
     const res = await getRoleActionPerms(buttonDataRoles.value, buttonDataProjects.value)
@@ -743,14 +794,19 @@ async function loadRoleButtonData() {
     buttonDataLoading.value = false
   }
 }
-watch([buttonDataRoles, buttonDataProjects], () => { if (canButtonData.value) loadRoleButtonData() })
+watch([buttonDataRoles, buttonDataProjects], () => {
+  if (canButtonData.value && buttonDataConfigReady.value) loadRoleButtonData()
+})
 
 function onButtonDataProjectChange(value) {
   buttonDataProjects.value = value ? [value] : []
+  buttonDataRoles.value = []
+  resetButtonDataDraft()
 }
 
 function onButtonDataRoleChange(value) {
   buttonDataRoles.value = value ? [value] : []
+  resetButtonDataDraft()
 }
 
 function openButtonCopyDialog() {
@@ -1086,18 +1142,24 @@ async function saveTodoStatuses() {
 }
 
 // ---------- 系统状态监控 ----------
-async function loadMonitor() {
+async function loadMonitor({ requireCompany = false } = {}) {
   if (!canMonitor.value || monitorLoading.value) return
+  if (requireCompany && !monitorCompanyFilter.value.length) {
+    monitor.value = null
+    monitorUpdatedAt.value = ''
+    return
+  }
   monitorLoading.value = true
   try {
     monitor.value = await getMonitorStatus(settingsTargetProjects.value, monitorCompanyFilter.value)
     monitorUpdatedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   } catch (e) {
-    ElMessage.error(e.message || '系统状态加载失败')
+    ElMessage.error(e.message || '监控数据加载失败')
   } finally {
     monitorLoading.value = false
   }
 }
+const loadUserMonitor = () => loadMonitor({ requireCompany: !currentIsSystemAdmin.value })
 
 function onSettingsProjectChange(value) {
   settingsProjectFilter.value = value ? [value] : []
@@ -1200,7 +1262,12 @@ function toggleMonitorAuto(enabled) {
     clearInterval(monitorTimer)
     monitorTimer = null
   }
-  if (enabled && canMonitor.value) monitorTimer = setInterval(loadMonitor, 30000)
+  if (enabled && canMonitor.value) {
+    monitorTimer = setInterval(() => {
+      if (tab.value === 'user-monitor') loadUserMonitor()
+      else loadMonitor()
+    }, 30000)
+  }
 }
 
 const formatUptime = (seconds) => {
@@ -1386,14 +1453,13 @@ onMounted(async () => {
     const defaults = [...auth.defaultProjects]
     usersProjectFilter.value = [...defaults]
     rolesProjectFilter.value = [...defaults]
-    matrixTargetProject.value = '' // 角色权限需先主动选择项目，再选角色授权
     settingsProjectFilter.value = [...defaults]
-    if (canButtonData.value) {
-      buttonDataProjects.value = auth.scope ? [...defaults] : ['ALL']
-      buttonDataRoles.value = buttonDataRoleOptions.value[0]?.code
-        ? [buttonDataRoleOptions.value[0].code] : []
-      await loadRoleButtonData()
-    }
+    alertProjectFilter.value = currentIsSystemAdmin.value ? [] : [...defaults]
+    // 非管理员必须带项目过滤；管理员保留全局视图。
+    matrixTargetProject.value = currentIsSystemAdmin.value ? '' : (auth.defaultProject || defaults[0] || '')
+    buttonDataProjects.value = currentIsSystemAdmin.value ? [] : [...defaults]
+    buttonDataRoles.value = []
+    resetButtonDataDraft()
     await Promise.all([
       loadUsers(), loadAllUsers(), loadMatrix(), loadSettings(),
       loadMonitor(), loadPortSettings(), loadIdleSettings(), loadBackup(),
@@ -1419,7 +1485,7 @@ onBeforeUnmount(() => {
       <el-tab-pane v-if="canUsers" label="用户管理" name="users">
         <div class="toolbar">
           <el-button v-if="canUserWrite" type="primary" @click="openUser()">新增用户</el-button>
-          <el-select v-model="usersProjectFilter" multiple collapse-tags clearable placeholder="按所属项目过滤" style="width:240px" @change="loadUsers">
+          <el-select v-model="usersProjectFilter" multiple collapse-tags :clearable="currentIsSystemAdmin" placeholder="按所属项目过滤" style="width:240px" @change="loadUsers">
             <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
           <span class="tip">共 {{ filteredUsers.length }} 个账号（密码 bcrypt 存储，不回显）</span>
@@ -1467,7 +1533,7 @@ onBeforeUnmount(() => {
       <el-tab-pane v-if="canRoles" label="角色" name="roles">
         <div class="toolbar">
           <el-button v-if="canRoleWrite" type="primary" @click="openRole()">新增角色</el-button>
-          <el-select v-model="rolesProjectFilter" multiple collapse-tags clearable placeholder="按所属项目过滤" style="width:240px" @change="loadRoles">
+          <el-select v-model="rolesProjectFilter" multiple collapse-tags :clearable="currentIsSystemAdmin" placeholder="按所属项目过滤" style="width:240px" @change="loadRoles">
             <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
           <span class="tip">角色授权在「角色权限」页签维护</span>
@@ -1592,29 +1658,37 @@ onBeforeUnmount(() => {
       <!-- ========== 按钮权限 ========== -->
       <el-tab-pane v-if="canButtonData" label="按钮权限" name="button-data">
         <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-          title="按项目和角色批量授权：管理员角色默认拥有全部权限，无需在此配置；选择一个项目、多个非管理员角色后统一配置。" />
+          title="先选择项目，再选择非管理员角色后配置按钮权限和字段权限；管理员角色默认拥有全部权限，无需在此配置。" />
         <div class="toolbar">
           <span class="ops-label">项目</span>
-          <el-select :model-value="buttonDataProjects[0] || ''" filterable clearable
-            placeholder="全部项目" style="width:280px" @change="onButtonDataProjectChange">
+          <el-select :model-value="buttonDataProjects[0] || ''" filterable :clearable="currentIsSystemAdmin"
+            placeholder="请先选择项目" style="width:280px" @change="onButtonDataProjectChange">
             <el-option v-for="p in projectSelectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
           <span class="ops-label">角色</span>
           <el-select :model-value="buttonDataRoles[0] || ''" filterable clearable
-            placeholder="全部角色" style="width:260px" @change="onButtonDataRoleChange">
-            <el-option v-for="r in buttonDataRoleOptions" :key="r.code" :value="r.code" :label="`${r.code} ${r.name}`" />
+            :disabled="!buttonDataProjects.length"
+            :placeholder="buttonDataProjects.length ? '请选择角色' : '请先选择项目'"
+            style="width:260px" @change="onButtonDataRoleChange">
+            <el-option v-for="r in buttonDataProjectRoleOptions" :key="r.code" :value="r.code" :label="`${r.code} ${r.name}`" />
           </el-select>
-          <el-button v-if="canButtonWrite" :disabled="!buttonDataRoles.length || !buttonDataProjects.length"
+          <el-button v-if="canButtonWrite && buttonDataConfigReady" :disabled="!canEditButtonRoles"
             title="将当前角色在本项目的按钮和字段权限复制到其他角色" @click="openButtonCopyDialog">复制</el-button>
-          <el-button :loading="buttonDataLoading" @click="loadRoleButtonData">刷新配置</el-button>
-          <el-button v-if="canButtonWrite" type="primary" :loading="buttonDataSaving" :disabled="!canEditButtonRoles" @click="saveButtonData">
+          <el-button :disabled="!buttonDataConfigReady" :loading="buttonDataLoading" @click="loadRoleButtonData">刷新配置</el-button>
+          <el-button v-if="canButtonWrite && buttonDataConfigReady" type="primary" :loading="buttonDataSaving" :disabled="!canEditButtonRoles" @click="saveButtonData">
             保存授权
           </el-button>
           <span class="tip">批量授权按页签配置；每个页签上半部分为按钮权限，下半部分为字段权限。</span>
         </div>
 
-        <el-tabs v-model="buttonDataTab" type="card" class="bd-tabs" v-loading="buttonDataLoading">
+        <el-empty v-if="!buttonDataConfigReady" description="请先选择项目，再选择角色后配置按钮权限和字段权限" />
+        <el-tabs v-else v-model="buttonDataTab" type="card" class="bd-tabs" v-loading="buttonDataLoading">
           <el-tab-pane v-for="g in BUTTON_GROUP_DEFS" :key="g.code" :label="g.label" :name="g.code">
+            <div class="toolbar" style="margin-bottom:12px">
+              <el-button size="small" type="primary" plain :disabled="!canEditButtonRoles"
+                @click="selectAllButtonGroup(g.code)">全选本页签</el-button>
+              <span class="tip">一键勾选本页签全部按钮权限，并将本页签全部字段权限设为可编辑；保存授权后生效。</span>
+            </div>
             <el-card shadow="never" class="bd-section">
               <template #header>按钮权限配置</template>
               <el-checkbox-group v-model="buttonDataDraft.perms[g.code]" class="bd-checks">
@@ -1657,7 +1731,7 @@ onBeforeUnmount(() => {
           <el-tab-pane label="项目计划" name="plan" />
         </el-tabs>
         <div class="toolbar">
-          <el-select :model-value="alertProjectFilter[0] || ''" clearable filterable
+          <el-select :model-value="alertProjectFilter[0] || ''" :clearable="currentIsSystemAdmin" filterable
             placeholder="按项目过滤预警规则" style="width:260px" @change="onAlertProjectChange">
             <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
@@ -1732,7 +1806,7 @@ onBeforeUnmount(() => {
       <!-- ========== 系统设置 ========== -->
       <el-tab-pane v-if="canSettings" label="系统设置" name="settings">
         <div class="toolbar">
-          <el-select :model-value="settingsProjectFilter[0] || ''" clearable placeholder="按项目过滤设置" style="width:260px"
+          <el-select :model-value="settingsProjectFilter[0] || ''" :clearable="currentIsSystemAdmin" placeholder="按项目过滤设置" style="width:260px"
             @change="onSettingsProjectChange">
             <el-option v-for="p in projectSelectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
@@ -1938,72 +2012,79 @@ onBeforeUnmount(() => {
       <!-- ========== 用户监控 ========== -->
       <el-tab-pane v-if="canUserMonitor" label="用户监控" name="user-monitor">
         <div class="toolbar">
-          <el-button :loading="monitorLoading" @click="loadMonitor">刷新</el-button>
+          <el-button :loading="monitorLoading" @click="loadUserMonitor">刷新</el-button>
           <el-select v-model="monitorCompanyFilter" multiple collapse-tags collapse-tags-tooltip clearable
-            placeholder="按公司过滤" style="width: 260px" @change="loadMonitor">
+            placeholder="按公司过滤（默认登录公司）" style="width: 260px" @change="loadUserMonitor">
             <el-option v-for="c in monitorCompanyOptions" :key="c.value" :value="c.value" :label="c.label" />
           </el-select>
-          <span class="tip">最后更新：{{ monitorUpdatedAt || '—' }}</span>
+          <span class="tip">最后更新：{{ monitorUpdatedAt || '—' }}<template v-if="!monitorCompanyFilter.length"> · 未选公司：{{ currentIsSystemAdmin ? '显示可见范围全部数据' : '不展示内容' }}</template></span>
         </div>
-        <div class="status-counts">
-          <div class="status-count">
-            <div class="label">用户总数</div>
-            <div class="value">{{ monitor?.users?.total ?? 0 }}</div>
+        <template v-if="userMonitorContentVisible">
+          <div class="status-counts">
+            <div class="status-count">
+              <div class="label">用户总数</div>
+              <div class="value">{{ monitor?.users?.total ?? 0 }}</div>
+            </div>
+            <div class="status-count">
+              <div class="label">启用</div>
+              <div class="value success">{{ monitor?.users?.enabled ?? 0 }}</div>
+            </div>
+            <div class="status-count">
+              <div class="label">停用</div>
+              <div class="value warning">{{ monitor?.users?.disabled ?? 0 }}</div>
+            </div>
+            <div class="status-count">
+              <div class="label">系统预置</div>
+              <div class="value">{{ monitor?.users?.preset ?? 0 }}</div>
+            </div>
+            <div class="status-count">
+              <div class="label">近 30 天新增</div>
+              <div class="value primary">{{ monitor?.users?.recent_30d ?? 0 }}</div>
+            </div>
+            <div class="status-count">
+              <div class="label">当前在线</div>
+              <div class="value primary">{{ monitor?.users?.online?.total ?? 0 }}</div>
+            </div>
+            <div class="status-count">
+              <div class="label">许可数（用户/项目）</div>
+              <div class="value primary">{{ monitor?.license?.unlimited ? '不限' : (monitor?.license?.users ?? 0) }} / {{ monitor?.license?.projects ?? 0 }}</div>
+            </div>
           </div>
-          <div class="status-count">
-            <div class="label">启用</div>
-            <div class="value success">{{ monitor?.users?.enabled ?? 0 }}</div>
-          </div>
-          <div class="status-count">
-            <div class="label">停用</div>
-            <div class="value warning">{{ monitor?.users?.disabled ?? 0 }}</div>
-          </div>
-          <div class="status-count">
-            <div class="label">系统预置</div>
-            <div class="value">{{ monitor?.users?.preset ?? 0 }}</div>
-          </div>
-          <div class="status-count">
-            <div class="label">近 30 天新增</div>
-            <div class="value primary">{{ monitor?.users?.recent_30d ?? 0 }}</div>
-          </div>
-          <div class="status-count">
-            <div class="label">当前在线</div>
-            <div class="value primary">{{ monitor?.users?.online?.total ?? 0 }}</div>
-          </div>
-        </div>
 
-        <div class="monitor-section-title">按项目在线分布</div>
-        <el-table :data="monitor?.users?.online?.by_project || []" size="small" border>
-          <el-table-column prop="project_code" label="项目编码" width="140" />
-          <el-table-column prop="project_name" label="项目名称" min-width="180" />
-          <el-table-column label="公司" min-width="160">
-            <template #default="{ row }">{{ row.company_name || '—' }}</template>
-          </el-table-column>
-          <el-table-column prop="count" label="在线用户数" width="120" />
-        </el-table>
+          <div class="monitor-section-title">按项目在线分布</div>
+          <el-table :data="monitor?.users?.online?.by_project || []" size="small" border>
+            <el-table-column prop="project_code" label="项目编码" width="140" />
+            <el-table-column prop="project_name" label="项目名称" min-width="180" />
+            <el-table-column label="公司" min-width="160">
+              <template #default="{ row }">{{ row.company_name || '—' }}</template>
+            </el-table-column>
+            <el-table-column prop="count" label="在线用户数" width="120" />
+          </el-table>
 
-        <div class="monitor-section-title">在线用户明细（可强制下线）</div>
-        <el-table :data="monitor?.users?.online?.sessions || []" size="small" border max-height="320">
-          <el-table-column prop="username" label="登录账号" width="130" />
-          <el-table-column prop="person" label="姓名" width="110" />
-          <el-table-column prop="role" label="角色" width="120" />
-          <el-table-column prop="project_name" label="登录项目" min-width="160" />
-          <el-table-column label="登录时间" width="170">
-            <template #default="{ row }">{{ formatDateTime(row.login_at) }}</template>
-          </el-table-column>
-          <el-table-column label="在线时长" width="120">
-            <template #default="{ row }">{{ formatDuration(row.online_seconds) }}</template>
-          </el-table-column>
-          <el-table-column label="最后活跃" width="170">
-            <template #default="{ row }">{{ formatDateTime(row.last_seen_at) }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="100" fixed="right">
-            <template #default="{ row }">
-              <el-button link type="danger" size="small" @click="kickSession(row)">强制下线</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-        <el-empty v-if="!monitor?.users?.online?.sessions?.length" description="当前没有在线用户" />
+          <div class="monitor-section-title">在线用户明细（可强制下线）</div>
+          <el-table :data="monitor?.users?.online?.sessions || []" size="small" border max-height="320">
+            <el-table-column prop="username" label="登录账号" width="130" />
+            <el-table-column prop="person" label="姓名" width="110" />
+            <el-table-column prop="role" label="角色" width="120" />
+            <el-table-column prop="project_name" label="登录项目" min-width="160" />
+            <el-table-column label="登录时间" width="170">
+              <template #default="{ row }">{{ formatDateTime(row.login_at) }}</template>
+            </el-table-column>
+            <el-table-column label="在线时长" width="120">
+              <template #default="{ row }">{{ formatDuration(row.online_seconds) }}</template>
+            </el-table-column>
+            <el-table-column label="最后活跃" width="170">
+              <template #default="{ row }">{{ formatDateTime(row.last_seen_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="100" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="danger" size="small" @click="kickSession(row)">强制下线</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-if="!monitor?.users?.online?.sessions?.length" description="当前没有在线用户" />
+        </template>
+        <el-empty v-else description="请选择公司过滤条件后查看用户监控" />
       </el-tab-pane>
 
       <!-- ========== 系统状态监控 ========== -->
@@ -2140,14 +2221,14 @@ onBeforeUnmount(() => {
             collapse-tags clearable placeholder="选择备份项目" style="width:280px">
             <el-option v-for="p in backupProjectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
-          <el-input v-model="backupManual.backup_dir" clearable style="width:320px"
+          <el-input v-model="backupManual.backup_dir" clearable maxlength="500" style="width:320px"
             placeholder="存放目录（留空用默认）">
             <template #append><el-button @click="openPathPicker('manual')">选择</el-button></template>
           </el-input>
           <el-button type="primary" :loading="backupRunning" @click="runManualBackup">立即备份</el-button>
         </div>
         <el-alert type="warning" :closable="false" show-icon style="margin-bottom:12px"
-          title="仅系统管理员可操作；备份目录可通过“选择”按钮浏览服务端磁盘目录，留空使用默认 backups 目录；恢复前请先保存现场。" />
+          title="仅系统管理员可操作；备份目录可通过“选择”按钮浏览服务端磁盘目录，留空使用默认 backups 目录；备份目录不能指向项目根、Web、上传或源码目录；恢复前请先保存现场。" />
 
         <el-row :gutter="16">
           <el-col :xs="24" :md="10">
@@ -2187,7 +2268,7 @@ onBeforeUnmount(() => {
                 </el-form-item>
                 <el-form-item label="备份目录">
                   <div style="width:100%">
-                    <el-input v-model="backupConfig.backup_dir" clearable
+                    <el-input v-model="backupConfig.backup_dir" clearable maxlength="500"
                       placeholder="留空使用默认 backups 目录">
                       <template #append><el-button @click="openPathPicker('auto')">选择</el-button></template>
                     </el-input>

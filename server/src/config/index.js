@@ -57,6 +57,10 @@ export const config = {
   },
   uploadDir: process.env.UPLOAD_DIR || path.resolve(__dirname, '../../../uploads'),
   // 私有文件目录：Excel 导入失败清单不再放入公网 /uploads，只能通过签名短链下载。
+  license: {
+    secret: process.env.LICENSE_FILE_SECRET || '',
+    filePath: process.env.LICENSE_FILE_PATH || path.resolve(__dirname, '../../license'),
+  },
   privateDir,
   failFileDir: path.join(privateDir, 'import-failures'),
   publicDir: path.resolve(__dirname, '../../../public'),

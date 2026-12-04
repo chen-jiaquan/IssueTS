@@ -65,18 +65,22 @@ const codeName = (codeMax = 32) => [
 
 export const projectRules = [
   body('code').optional({ nullable: true }).isString().trim().isLength({ max: 32 }).withMessage('项目编码最多 32 字符'),
-  body('name').optional({ nullable: true }).isString(),
-  body('note').optional({ nullable: true }).isString(),
+  body('name').optional({ nullable: true }).isString().isLength({ max: 128 }).withMessage('项目名称最多 128 字符'),
+  body('note').optional({ nullable: true }).isString().isLength({ max: 255 }).withMessage('备注最多 255 字符'),
   body('color').optional({ nullable: true }).isString(),
   enabledRule, presetRule,
   body('company_name').optional({ nullable: true }).isString().isLength({ max: 128 }).withMessage('公司名称最多 128 字符'),
-  body('manager_code').optional({ nullable: true }).isString().trim().isLength({ max: 32 }).withMessage('人员编码最多 32 位'),
+  body('manager_code').optional({ nullable: true }).isString().trim().isLength({ max: 16 }).withMessage('人员编码最多 16 位'),
   body('manager_name').optional({ nullable: true }).isString().bail().isLength({ max: 64 }).withMessage('项目经理最多 64 位'),
   body('manager_phone').optional({ nullable: true }).isString().bail().isLength({ max: 32 }).withMessage('手机号最多 32 字符'),
   body('manager_email').optional({ nullable: true }).isString().bail()
     .if((v) => String(v ?? '').trim() !== '').isEmail().withMessage('邮箱格式非法').bail()
     .isLength({ max: 128 }).withMessage('邮箱最多 128 字符'),
-  body('contract_man_days').optional({ nullable: true }).isFloat({ min: 0 }).withMessage('合同人天须为非负数字'),
+  body('contract_man_days').optional({ nullable: true }).isFloat({ min: 0 }).withMessage('合同人天须为非负数字').bail()
+    .custom((value) => /^\d+(?:\.\d{1,2})?$/.test(String(value)))
+    .withMessage('合同人天最多保留 2 位小数').bail()
+    .custom((value) => Number(value) <= 9999999999.99)
+    .withMessage('合同人天超出范围'),
 ]
 export const productRules = [...codeName(32), projectsRule().optional()]
 

@@ -40,9 +40,10 @@ function onAutoLogout(event) {
   if (router.currentRoute.value.name !== 'login') router.push('/login')
 }
 
-// 首次登录强制改密：未改密前业务接口由后端拦截，弹窗不可关闭。
+// 首次登录强制改密：未改密前业务接口由后端拦截；弹窗不可通过遮罩/ESC/右上角关闭，但可取消返回登录页。
 const pwdForm = reactive({ old: '', next: '', confirm: '' })
 const pwdSaving = ref(false)
+const pwdCancelling = ref(false)
 async function submitPasswordChange() {
   if (pwdForm.next !== pwdForm.confirm) return ElMessage.warning('两次输入的新密码不一致')
   if (pwdForm.next.length < 6) return ElMessage.warning('新密码至少 6 位')
@@ -58,6 +59,22 @@ async function submitPasswordChange() {
     ElMessage.error(e.message || '修改密码失败')
   } finally {
     pwdSaving.value = false
+  }
+}
+async function cancelPasswordChange() {
+  if (pwdCancelling.value) return
+  pwdCancelling.value = true
+  try {
+    await auth.logout()
+    pwdForm.old = ''
+    pwdForm.next = ''
+    pwdForm.confirm = ''
+    ElMessage.info('已取消修改，下次登录仍会提示修改密码')
+    router.replace('/login')
+  } catch (e) {
+    ElMessage.error(e.message || '退出登录失败，请重试')
+  } finally {
+    pwdCancelling.value = false
   }
 }
 
@@ -81,7 +98,7 @@ onBeforeUnmount(() => {
     <el-dialog :model-value="auth.mustChangePassword" title="首次登录请修改初始密码" width="440px" align-center
       :close-on-click-modal="false" :close-on-press-escape="false" :show-close="false">
       <el-alert type="warning" :closable="false" show-icon style="margin-bottom:16px"
-        title="为保障账号安全，请先设置自己的密码后再使用系统" />
+        title="为保障账号安全，请先设置自己的密码后再使用系统；取消将返回登录页，下次登录仍会提示修改" />
       <el-form label-width="90px">
         <el-form-item label="原密码">
           <el-input v-model="pwdForm.old" type="password" show-password autocomplete="current-password" />
@@ -94,7 +111,8 @@ onBeforeUnmount(() => {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button type="primary" :loading="pwdSaving" @click="submitPasswordChange">确认修改</el-button>
+        <el-button :loading="pwdCancelling" :disabled="pwdSaving" @click="cancelPasswordChange">取消，返回登录</el-button>
+        <el-button type="primary" :loading="pwdSaving" :disabled="pwdCancelling" @click="submitPasswordChange">确认修改</el-button>
       </template>
     </el-dialog>
   </el-config-provider>

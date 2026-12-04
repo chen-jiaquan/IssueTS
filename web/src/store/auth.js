@@ -8,11 +8,13 @@ export const useAuthStore = defineStore('auth', {
   state: () => ({
     user: null, // { id, username, person, role, perms: [], projects: []|['ALL'] }
     loginProject: tokens.loginProject || null, // 登录时选择的项目，用于各页面项目过滤默认值
+    loginCompany: tokens.loginCompany || null, // 登录时选择的公司，用于按公司过滤的默认值
     idleTimeoutMinutes: 30, // 无操作自动下线时间（分钟），由登录态接口下发
     mustChangePassword: false, // 首次登录/管理员重置后强制改密
   }),
   getters: {
     isLoggedIn: (s) => !!s.user,
+    isSystemAdmin: (s) => s.user?.role_code === 'R01' || s.user?.role === '管理员',
     perms: (s) => s.user?.perms ?? [],
     buttonPermissions: (s) => s.user?.button_permissions ?? [],
     fieldPermissions: (s) => Object.fromEntries(
@@ -45,6 +47,8 @@ export const useAuthStore = defineStore('auth', {
       tokens.save(data.accessToken)
       tokens.saveLoginProject(data.loginProject || project || null)
       this.loginProject = data.loginProject || project || null
+      this.loginCompany = data.loginCompany || String(company || '').trim() || null
+      tokens.saveLoginCompany(this.loginCompany)
       this.user = data.user
       this.mustChangePassword = !!(data.mustChangePassword ?? data.user?.must_change_password)
       this.idleTimeoutMinutes = data.idleTimeoutMinutes || 30
@@ -56,6 +60,8 @@ export const useAuthStore = defineStore('auth', {
       this.mustChangePassword = !!user?.must_change_password
       this.loginProject = user?.loginProject || this.loginProject
       tokens.saveLoginProject(this.loginProject)
+      this.loginCompany = user?.loginCompany || this.loginCompany
+      tokens.saveLoginCompany(this.loginCompany)
     },
     async changePassword(oldPassword, newPassword) {
       await apiChangePassword(oldPassword, newPassword)
@@ -76,6 +82,8 @@ export const useAuthStore = defineStore('auth', {
         this.idleTimeoutMinutes = user?.idleTimeoutMinutes || 30
         this.loginProject = user?.loginProject || tokens.loginProject
         tokens.saveLoginProject(this.loginProject)
+        this.loginCompany = user?.loginCompany || tokens.loginCompany
+        tokens.saveLoginCompany(this.loginCompany)
         return this.user
       } catch {
         this.clearSession()
@@ -87,6 +95,7 @@ export const useAuthStore = defineStore('auth', {
       tokens.clear()
       this.user = null
       this.loginProject = null
+      this.loginCompany = null
       this.idleTimeoutMinutes = 30
       this.mustChangePassword = false
     },

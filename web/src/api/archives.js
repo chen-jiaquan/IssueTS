@@ -26,6 +26,22 @@ export const createPersonnel = (d) => http.post('/archives/personnel', d)
 export const updatePersonnel = (code, d) => http.put(`/archives/personnel/${code}`, d)
 export const deletePersonnel = (code) => http.delete(`/archives/personnel/${code}`)
 
+// 项目档案导入/导出统一走 http 实例
+export const exportProjects = () => downloadBlob('/archives/projects/export')
+const postProjectFile = (url, fd) => postForm(url, fd)
+export const projectImportFields = () => http.get('/archives/projects/import/fields')
+export const readProjectHeaders = (file) => {
+  const fd = new FormData()
+  fd.append('file', file)
+  return postProjectFile('/archives/projects/import/headers', fd)
+}
+export const importProjects = (file, mapping) => {
+  const fd = new FormData()
+  fd.append('file', file)
+  fd.append('mapping', JSON.stringify(mapping || {}))
+  return postProjectFile('/archives/projects/import', fd)
+}
+
 // 人员档案导入/导出统一走 http 实例
 export const exportPersonnel = () => downloadBlob('/archives/personnel/export')
 const postPersonnelFile = (url, fd) => postForm(url, fd)

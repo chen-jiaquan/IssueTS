@@ -27,6 +27,7 @@ export const companyRules = [
   body('company_name').isString().trim().notEmpty().isLength({ max: 128 }).withMessage('公司名称必填'),
   body('edition_code').optional({ nullable: true }).isString().trim(),
   body('license_count').isInt({ min: 0 }).withMessage('许可数须为非负整数'),
+  body('project_count').optional({ nullable: true }).isInt({ min: 0 }).withMessage('关联项目数须为非负整数'),
   body('effective_date').optional({ nullable: true }).matches(/^\d{4}-\d{2}-\d{2}$/)
     .withMessage('生效时间格式须为 YYYY-MM-DD'),
   body('expiry_date').optional({ nullable: true }).matches(/^\d{4}-\d{2}-\d{2}$/)

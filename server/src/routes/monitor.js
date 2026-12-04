@@ -1,5 +1,7 @@
 import { Router } from 'express'
+import { query } from 'express-validator'
 import { asyncHandler } from '../middleware/error.js'
+import { validate } from '../middleware/validate.js'
 import { authRequired, loadProfile } from '../middleware/auth.js'
 import { attachScope, isSystemAdminRole } from '../middleware/scope.js'
 import { hasPerm, systemAdminOnly } from '../middleware/rbac.js'
@@ -15,9 +17,13 @@ const canViewMonitor = hasPerm(['SECURITY_TAB_USER_MONITOR', 'SECURITY_TAB_SYSTE
 const canUserMonitor = hasPerm('SECURITY_TAB_USER_MONITOR')
 const canSystemMonitor = hasPerm('SECURITY_TAB_SYSTEM_MONITOR')
 const isSystemAdmin = (req) => isSystemAdminRole(req.profile?.role_code, req.profile?.role)
+const monitorStatusRules = [
+  query('project').optional({ nullable: true }).isString().isLength({ max: 2000 }).withMessage('项目筛选值非法'),
+  query('company').optional({ nullable: true }).isString().isLength({ max: 2000 }).withMessage('公司筛选值非法'),
+]
 
 // 非管理员只有用户监控权限时，只返回用户侧数据，不暴露数据库/服务器状态。
-router.get('/status', canViewMonitor,
+router.get('/status', canViewMonitor, monitorStatusRules, validate,
   asyncHandler(async (req, res) => {
     const canSeeSystem = isSystemAdmin(req)
       && (req.profile?.perms || []).includes('SECURITY_TAB_SYSTEM_MONITOR')

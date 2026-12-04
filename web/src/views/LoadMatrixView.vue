@@ -11,6 +11,9 @@ const router = useRouter()
 const auth = useAuthStore()
 const todayStr = () => new Date().toLocaleDateString('sv-SE')
 const q = reactive({ from: '', to: '', granularity: 'month', projects: [...auth.defaultProjects] })
+watch(q.projects, (codes) => {
+  if (!auth.isSystemAdmin && !codes.length && auth.defaultProjects.length) q.projects = [...auth.defaultProjects]
+})
 const parseProjectCodes = (v) => [...new Set(String(v || '').split(',').map((s) => s.trim()).filter(Boolean))]
 const projectParam = () => q.projects.join(',')
 const data = ref(null)
@@ -89,7 +92,7 @@ watch(() => route.query.project, async (value) => {
     <div class="topbar">
       <el-button @click="backToPlan">返回项目计划</el-button>
       <span class="brand">人员负载矩阵</span>
-      <el-select v-model="q.projects" multiple collapse-tags collapse-tags-tooltip clearable
+      <el-select v-model="q.projects" multiple collapse-tags collapse-tags-tooltip :clearable="auth.isSystemAdmin"
         placeholder="全部项目" style="width: 240px" @change="onProjectChange">
         <el-option v-for="p in projectOptions" :key="p.code" :value="p.code" :label="p.name" />
       </el-select>

@@ -54,6 +54,11 @@ export const tokens = {
     if (project) sessionStorage.setItem('login_project', project)
     else sessionStorage.removeItem('login_project')
   },
+  get loginCompany() { return sessionStorage.getItem('login_company') || null },
+  saveLoginCompany(company) {
+    if (company) sessionStorage.setItem('login_company', company)
+    else sessionStorage.removeItem('login_company')
+  },
   save(access) {
     sessionStorage.setItem('access_token', access)
     // 清理旧版本遗留在 JS 可读存储中的 Refresh Token。
@@ -64,6 +69,7 @@ export const tokens = {
     sessionStorage.removeItem('access_token')
     sessionStorage.removeItem('refresh_token')
     sessionStorage.removeItem('login_project')
+    sessionStorage.removeItem('login_company')
   },
 }
 
@@ -89,7 +95,9 @@ function refreshAccessToken(baseURL) {
       const payload = data.data
       tokens.save(payload.accessToken)
       if ('loginProject' in payload) tokens.saveLoginProject(payload.loginProject)
+      if ('loginCompany' in payload) tokens.saveLoginCompany(payload.loginCompany)
       const auth = useAuthStore()
+      if ('loginCompany' in payload) auth.loginCompany = payload.loginCompany || null
       if (payload.user) auth.setUser(payload.user)
       if (payload.idleTimeoutMinutes) auth.setIdleTimeoutMinutes(payload.idleTimeoutMinutes)
       return true

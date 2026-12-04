@@ -39,8 +39,8 @@ export async function permsOfRole(roleCode, loginProject) {
   return rows.map((r) => r.code)
 }
 
-// 当前用户的按钮权限：按登录项目读取配置；未配置时默认拥有全部可配置按钮权限。
-// 系统管理员始终拥有全部按钮权限，不受历史遗留的显式授权行影响。
+// 当前用户的按钮权限：以 role_permissions 为运行时准绳，role_button_permissions 仅作为界面配置项。
+// 非-admin 只返回“已配置且后端认可”的按钮权限，避免界面按钮出现但接口 403。
 export async function buttonPermsOfUser(user, loginProject) {
   if (isSystemAdminRole(user?.role_code, user?.role_name)) {
     const { rows: adminDefaults } = await pool.query(
@@ -48,13 +48,19 @@ export async function buttonPermsOfUser(user, loginProject) {
     return adminDefaults.map((r) => r.code)
   }
   const target = loginProject && loginProject !== 'ALL' ? loginProject : 'ALL'
-  const { rows } = await pool.query(
-    `SELECT perm_code FROM role_button_permissions
-     WHERE role_code=$1 AND project_code=$2 ORDER BY perm_code`, [user.role_code, target])
-  if (rows.length) return rows.map((r) => r.perm_code)
-  const { rows: defaults } = await pool.query(
-    'SELECT code FROM permissions WHERE is_menu=false AND no_assign=false ORDER BY code')
-  return defaults.map((r) => r.code)
+  const [{ rows: configured }, effectivePerms, { rows: assignable }] = await Promise.all([
+    pool.query(
+      `SELECT perm_code FROM role_button_permissions
+       WHERE role_code=$1 AND project_code=$2 ORDER BY perm_code`, [user.role_code, target]),
+    permsOfRole(user.role_code, loginProject),
+    pool.query('SELECT code FROM permissions WHERE is_menu=false AND no_assign=false ORDER BY code'),
+  ])
+  const effective = new Set(effectivePerms)
+  const allowed = new Set(assignable.map((r) => r.code))
+  const configuredCodes = configured.map((r) => r.perm_code)
+    .filter((code) => effective.has(code) && allowed.has(code))
+  if (configuredCodes.length) return configuredCodes
+  return [...effective].filter((code) => allowed.has(code)).sort()
 }
 
 // 当前用户的字段权限：与按钮权限一致按登录项目解析（未选/ALL 走 ALL 模板）。

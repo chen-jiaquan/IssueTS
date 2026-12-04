@@ -79,6 +79,12 @@ const FILTER_KEYS = [
 const blankFilters = () => Object.fromEntries(FILTER_KEYS.map((k) => [k, []]))
 const query = reactive({ page: 1, pageSize: 50, code: '', q: '', ...blankFilters() })
 query.project = [...auth.defaultProjects]
+watch(query.project, (codes) => {
+  if (!auth.isSystemAdmin && !codes.length && auth.defaultProjects.length) query.project = [...auth.defaultProjects]
+})
+function onProjectFilterChange(codes) {
+  if (!auth.isSystemAdmin && !codes.length && auth.defaultProjects.length) query.project = [...auth.defaultProjects]
+}
 // 下钻提示（值已并入 query，extra 仅用于展示提示条）
 const extra = reactive({ developer: '', module: '', type: '', overdue: '', drill: '', person: '' })
 const selected = ref([])
@@ -962,7 +968,7 @@ onMounted(async () => {
     <!-- 工具栏：返回/项目筛选/查询 靠左，其余操作靠右 -->
     <div class="toolbar">
       <BackHome />
-      <el-select v-model="query.project" multiple collapse-tags placeholder="项目" clearable style="width: 170px">
+      <el-select v-model="query.project" multiple collapse-tags placeholder="项目" :clearable="auth.isSystemAdmin" style="width: 170px" @change="onProjectFilterChange">
         <el-option v-for="p in projectOptions" :key="p.code" :value="p.code" :label="p.code + ' ' + p.name" />
       </el-select>
       <el-button @click="search">查询</el-button>

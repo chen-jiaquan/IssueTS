@@ -28,6 +28,9 @@ const canPlan = (code) => auth.has(code) && auth.hasButton(code)
 const route = useRoute()
 const router = useRouter()
 const filter = reactive({ projects: [], project: '' })
+watch(filter.projects, (codes) => {
+  if (!auth.isSystemAdmin && !codes.length && auth.defaultProjects.length) filter.projects = [...auth.defaultProjects]
+})
 // filter.projects 为多选过滤条件；filter.project 保留首选项目，供新增行等单项目语义使用。
 watch(() => filter.projects, (codes) => { filter.project = codes[0] || '' })
 const projectMeta = ref([])
@@ -2029,13 +2032,13 @@ onUnmounted(() => {
         <el-button v-if="canPlan('PLAN_SHOW_GANTT')" size="small" @click="toggleGantt">
           {{ ganttVisible ? '隐藏甘特图' : '显示甘特图' }}
         </el-button>
-        <el-button v-if="auth.has('LOAD_MATRIX_VIEW')" size="small"
+        <el-button v-if="auth.has('LOAD_MATRIX_VIEW') && auth.hasButton('PLAN_LOAD_MATRIX')" size="small"
           @click="router.push({ path: '/load-matrix', query: filter.projects.length ? { project: filter.projects.join(',') } : {} })">负载矩阵</el-button>
         <el-button v-if="canPlan('PLAN_IMPORT')" size="small" @click="openPlanImport">导入 Excel</el-button>
         <el-button v-if="canPlan('PLAN_EXPORT')" size="small" :loading="exportBusy"
           :disabled="exportBusy" @click="doExport">导出 Excel</el-button>
       </div>
-      <el-select v-model="filter.projects" multiple collapse-tags collapse-tags-tooltip clearable filterable
+      <el-select v-model="filter.projects" multiple collapse-tags collapse-tags-tooltip :clearable="auth.isSystemAdmin" filterable
         placeholder="全部项目" style="width:280px" @change="onProjectChange">
         <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
       </el-select>

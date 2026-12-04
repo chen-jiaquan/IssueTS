@@ -3,6 +3,7 @@ import { pool } from '../db/pool.js'
 import { config } from '../config/index.js'
 import { getOnlineSessions } from './sessions.js'
 import { parseProjectFilter } from '../utils/projectFilter.js'
+import { readLicenseFile } from './licenseFile.js'
 
 export function monitorTargets(scope, project) {
   const selected = parseProjectFilter(project)
@@ -46,11 +47,35 @@ async function fetchUserMonitor(targets, companies) {
   return { ...userResult.rows[0], online: onlineResult }
 }
 
-// 用户监控专用数据：只返回用户统计与在线会话，不含数据库/服务器信息。
+// 许可汇总：按公司过滤条件汇总当前启用公司的授权用户数与关联项目数。
+// license_count=0 表示不限，此时 users 返回已配置的正数之和，unlimited=true 供前端展示。
+async function fetchLicenseSummary(companies) {
+  const { companies: licenseCompanies } = await readLicenseFile()
+  const filtered = licenseCompanies.filter((row) => row.enabled !== false
+    && (!companies || companies.includes(String(row.company_name || '').trim())))
+  return {
+    company_count: filtered.length,
+    users: filtered.reduce((sum, row) => {
+      const count = Number(row.license_count || 0)
+      return sum + (count > 0 ? count : 0)
+    }, 0),
+    projects: filtered.reduce((sum, row) => sum + Number(row.project_count || 0), 0),
+    unlimited: filtered.some((row) => Number(row.license_count || 0) === 0),
+  }
+}
+
+// 用户监控专用数据：只返回用户统计、在线会话与许可汇总，不含数据库/服务器信息。
 export async function getUserMonitorStatus(scope, project, company) {
+  const targets = monitorTargets(scope, project)
+  const companies = parseCompanyFilter(company)
+  const [users, license] = await Promise.all([
+    fetchUserMonitor(targets, companies),
+    fetchLicenseSummary(companies),
+  ])
   return {
     generated_at: new Date().toISOString(),
-    users: await fetchUserMonitor(monitorTargets(scope, project), parseCompanyFilter(company)),
+    users,
+    license,
   }
 }
 
@@ -58,7 +83,7 @@ export async function getMonitorStatus(scope, project, company) {
   const targets = monitorTargets(scope, project)
   const companies = parseCompanyFilter(company)
   const generatedAt = new Date().toISOString()
-  const [dbResult, users] = await Promise.all([
+  const [dbResult, users, license] = await Promise.all([
     pool.query(`
       SELECT current_database() AS name,
              current_setting('server_version') AS version,
@@ -68,6 +93,7 @@ export async function getMonitorStatus(scope, project, company) {
              current_setting('max_connections')::int AS max_connections
     `),
     fetchUserMonitor(targets, companies),
+    fetchLicenseSummary(companies),
   ])
 
   const mem = process.memoryUsage()
@@ -111,5 +137,6 @@ export async function getMonitorStatus(scope, project, company) {
       process_heap_total_mb: toMb(mem.heapTotal),
     },
     users,
+    license,
   }
 }

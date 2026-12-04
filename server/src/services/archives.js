@@ -11,7 +11,7 @@ import { isRegistrationReviewer } from '../middleware/rbac.js'
 import { getDefaultUserPassword } from './settings.js'
 import { ALERT_RULE_OPTIONS, ALERT_RULE_OPTIONS_BY_MODULE } from '../constants/alertRules.js'
 import { generateBusinessCode } from './codeGenerator.js'
-import { upsertCompanyLicense, assertProjectLimit } from './license.js'
+import { upsertCompanyLicense } from './license.js'
 import { parseProjectFilter } from '../utils/projectFilter.js'
 import { text, assertPersonnelCode } from './personnelRefs.js'
 
@@ -156,7 +156,6 @@ async function syncArchiveProjectManager(b, projectCode, req) {
 
 export async function createProject(b, req) {
   assertCompanyNameRequired(req, b.company_name)
-  await assertProjectLimit(String(b.company_name ?? '').trim())
   const code = String(b.code || '').trim()
     || await generateBusinessCode('project', { fields: b, company_name: b.company_name })
   try {
@@ -169,6 +168,10 @@ export async function createProject(b, req) {
     await pool.query(
       `INSERT INTO role_permissions(role_code, project_code, perm_code)
        SELECT role_code, $1, perm_code FROM role_permissions WHERE project_code='ALL'
+       ON CONFLICT DO NOTHING`, [code])
+    await pool.query(
+      `INSERT INTO role_button_permissions(role_code, project_code, perm_code)
+       SELECT role_code, $1, perm_code FROM role_button_permissions WHERE project_code='ALL'
        ON CONFLICT DO NOTHING`, [code])
     let managerCode = null
     try {
@@ -196,7 +199,6 @@ export async function updateProject(code, b, req) {
   }
   const companyName = b.company_name !== undefined ? b.company_name : existing.company_name
   assertCompanyNameRequired(req, companyName)
-  await assertProjectLimit(String(companyName ?? '').trim(), code)
   try {
     const { rows } = await pool.query(
       `UPDATE projects SET name=COALESCE($2,name), note=COALESCE($3,note), color=COALESCE($4,color),
@@ -302,7 +304,6 @@ export async function submitProjectApplication(b) {
   if (Number.isNaN(appliedAt.getTime())) {
     throw new HttpError(400, ERR.VALIDATION, '申请时间格式非法', [{ field: 'applied_at' }])
   }
-  await assertProjectLimit(companyName)
   const existingManager = await findPersonnelByCompanyName(companyName, managerName)
   if (existingManager && !updateExisting) {
     throw new HttpError(409, ERR.CONFLICT,
@@ -797,6 +798,10 @@ export async function updateRole(code, b, req) {
       await pool.query(
         `INSERT INTO role_permissions(role_code, project_code, perm_code)
          SELECT $1, $2, perm_code FROM role_permissions
+         WHERE role_code=$1 AND project_code='ALL' ON CONFLICT DO NOTHING`, [code, project])
+      await pool.query(
+        `INSERT INTO role_button_permissions(role_code, project_code, perm_code)
+         SELECT $1, $2, perm_code FROM role_button_permissions
          WHERE role_code=$1 AND project_code='ALL' ON CONFLICT DO NOTHING`, [code, project])
     }
     return rows[0]

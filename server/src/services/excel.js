@@ -13,8 +13,11 @@ import { getIssueExportLimit, getExcelImportSettings } from './settings.js'
 import { pool } from '../db/pool.js'
 import { config } from '../config/index.js'
 import { HttpError, ERR } from '../utils/resp.js'
-import { createPersonnel, updatePersonnel } from './archives.js'
+import {
+  createPersonnel, updatePersonnel, createProject, updateProject, listProjects,
+} from './archives.js'
 import { generateBusinessCode } from './codeGenerator.js'
+import { isSystemAdminRole } from '../middleware/scope.js'
 import { toDateStr } from '../utils/date.js'
 
 // 导入失败清单：写入私有目录，只能通过带 HMAC 签名的短链下载（30 分钟有效）。
@@ -329,6 +332,177 @@ export async function importExcel(buffer, req, mapping) {
   const failedRows = rows.filter((r) => errors.some((e) => e.row === r.row))
   const failUrl = failedRows.length ? await buildFailFile(buffer, ws, headers, failedRows, errors) : null
   return { imported: valid.length, failed: failedRows.length, errors, failUrl }
+}
+
+// ---------- 项目档案导入/导出 ----------
+const PROJECT_EXPORT_KEYS = [
+  'code', 'name', 'company_name', 'manager_code', 'manager_name',
+  'manager_phone', 'manager_email', 'contract_man_days', 'note', 'color', 'enabled', 'preset',
+]
+const PROJECT_LABELS = {
+  code: '项目编码', name: '项目名称', company_name: '公司名称',
+  manager_code: '经理编码', manager_name: '项目经理', manager_phone: '手机号', manager_email: '邮箱',
+  contract_man_days: '合同人天', note: '备注', color: '颜色', enabled: '启用', preset: '系统预置',
+}
+const PROJECT_HEADER_TO_KEY = Object.fromEntries(
+  Object.entries(PROJECT_LABELS).map(([k, v]) => [v, k]))
+// 项目编码必须提供，用于按编码新增/更新；名称与公司名称按业务规则必填。
+const PROJECT_REQUIRED = ['code', 'name']
+const PROJECT_MAX_LEN = {
+  code: 32, name: 128, company_name: 128, manager_code: 16,
+  manager_name: 64, manager_phone: 32, manager_email: 128, note: 255, color: 32,
+}
+
+export const projectImportFields = () =>
+  PROJECT_EXPORT_KEYS.map((k) => ({ key: k, label: PROJECT_LABELS[k] }))
+
+export async function exportProjectExcel(scope) {
+  const wb = new ExcelJS.Workbook()
+  const ws = wb.addWorksheet('项目档案')
+  ws.columns = PROJECT_EXPORT_KEYS.map((k) => ({
+    header: PROJECT_LABELS[k], key: k,
+    width: ['name', 'company_name', 'note', 'manager_email'].includes(k) ? 24 : 15,
+  }))
+  // 导出档案页全部记录（含申请中/已拒绝），并按可见项目范围过滤。
+  const rows = await listProjects(scope, true)
+  for (const row of rows) {
+    ws.addRow({
+      ...row,
+      contract_man_days: row.contract_man_days === null || row.contract_man_days === undefined
+        ? '' : Number(row.contract_man_days).toFixed(2),
+      enabled: row.enabled ? '是' : '否',
+      preset: row.preset ? '是' : '否',
+    })
+  }
+  return Buffer.from(await wb.xlsx.writeBuffer())
+}
+
+export async function importProjectExcel(buffer, req, mapping) {
+  const wb = new ExcelJS.Workbook()
+  try {
+    await wb.xlsx.load(buffer)
+  } catch (e) {
+    throw await structuralFail(buffer, `Excel 文件解析失败：${e.message}`)
+  }
+  const ws = wb.worksheets[0]
+  if (!ws) throw await structuralFail(buffer, '文件无工作表')
+
+  let headers
+  try {
+    headers = await readHeaders(buffer)
+  } catch {
+    throw await structuralFail(buffer, '首行未找到表头，请把表头放在第 1 行')
+  }
+  const headerCols = new Map(headers.map((h) => [h.label, h.col]))
+  const colMap = {}
+  if (mapping && Object.keys(mapping).length) {
+    for (const [key, label] of Object.entries(mapping)) {
+      if (!PROJECT_EXPORT_KEYS.includes(key) || !label) continue
+      const col = headerCols.get(String(label))
+      if (!col) throw await structuralFail(buffer, `映射的源列「${label}」已不在文件中，请重新选择文件`)
+      colMap[key] = col
+    }
+  } else {
+    for (const [label, key] of Object.entries(PROJECT_HEADER_TO_KEY)) {
+      if (headerCols.has(label)) colMap[key] = headerCols.get(label)
+    }
+  }
+  const missing = PROJECT_REQUIRED.filter((f) => !colMap[f])
+  if (missing.length) {
+    throw await structuralFail(buffer, `未映射必填列：${missing.map((f) => PROJECT_LABELS[f]).join('、')}`)
+  }
+
+  const rows = []
+  for (let r = 2; r <= ws.rowCount; r++) {
+    const vals = ws.getRow(r).values
+    const obj = { row: r }
+    let hasValue = false
+    for (const [key, col] of Object.entries(colMap)) {
+      obj[key] = cellValue(vals[col])
+      if (obj[key]) hasValue = true
+    }
+    if (hasValue) rows.push(obj)
+  }
+  if (!rows.length) throw await structuralFail(buffer, '无有效数据行')
+
+  // 可见项目范围与现有编码：非管理员只能维护自己可见的项目。
+  const { rows: existing } = await pool.query('SELECT code FROM projects')
+  const existingCodes = new Set(existing.map((r) => r.code))
+  const scopeSet = req?.scope ? new Set(req.scope) : null
+  const seenCodes = new Set()
+  const errors = []
+  const valid = []
+
+  rows.forEach((row) => {
+    const before = errors.length
+    for (const f of PROJECT_REQUIRED) {
+      if (!row[f]) errors.push({ row: row.row, field: PROJECT_LABELS[f], message: '必填' })
+    }
+    for (const [f, max] of Object.entries(PROJECT_MAX_LEN)) {
+      if (!row[f]) continue
+      const len = [...String(row[f])].length
+      if (len > max) {
+        errors.push({ row: row.row, field: PROJECT_LABELS[f],
+          message: `内容过长（最多 ${max} 字，当前 ${len} 字）` })
+      }
+    }
+    if (row.code) {
+      if (seenCodes.has(row.code)) errors.push({ row: row.row, field: '项目编码', message: '文件内重复' })
+      seenCodes.add(row.code)
+      if (scopeSet && !scopeSet.has(row.code)) {
+        errors.push({ row: row.row, field: '项目编码', message: `无权维护项目：${row.code}` })
+      }
+    }
+    if (row.manager_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(row.manager_email))) {
+      errors.push({ row: row.row, field: PROJECT_LABELS.manager_email, message: '邮箱格式非法' })
+    }
+    row._data = {}
+    for (const f of ['code', 'name', 'company_name', 'manager_code', 'manager_name',
+      'manager_phone', 'manager_email', 'note', 'color']) {
+      if (colMap[f]) row._data[f] = row[f] || (f === 'code' ? '' : null)
+    }
+    if (colMap.contract_man_days) {
+      if (row.contract_man_days === '' || row.contract_man_days === null || row.contract_man_days === undefined) {
+        row._data.contract_man_days = null
+      } else {
+        const n = Number(row.contract_man_days)
+        if (!Number.isFinite(n) || n < 0) {
+          errors.push({ row: row.row, field: '合同人天', message: '必须是非负数字' })
+        } else if (!/^\d+(?:\.\d{1,2})?$/.test(String(row.contract_man_days))) {
+          errors.push({ row: row.row, field: '合同人天', message: '最多保留 2 位小数' })
+        } else if (n > 9999999999.99) {
+          errors.push({ row: row.row, field: '合同人天', message: '超出范围（最多 10 位整数、2 位小数）' })
+        } else row._data.contract_man_days = n
+      }
+    }
+    for (const f of ['enabled', 'preset']) {
+      if (!colMap[f] || row[f] === '' || row[f] === null || row[f] === undefined) continue
+      const value = boolFromCell(row[f])
+      if (value === null) errors.push({ row: row.row, field: PROJECT_LABELS[f], message: '请填 是/否' })
+      else row._data[f] = value
+    }
+    if (row._data.preset === true && !isSystemAdminRole(req?.profile?.role_code, req?.profile?.role)) {
+      errors.push({ row: row.row, field: PROJECT_LABELS.preset, message: '仅系统管理员可设置' })
+      delete row._data.preset
+    }
+    if (errors.length === before) valid.push(row)
+  })
+
+  let imported = 0
+  for (const row of valid) {
+    try {
+      const data = { ...row._data }
+      if (!data.code) delete data.code
+      if (existingCodes.has(row.code)) await updateProject(row.code, data, req)
+      else await createProject(data, req)
+      imported += 1
+    } catch (e) {
+      errors.push({ row: row.row, field: '写入', message: e.message })
+    }
+  }
+  const failedRows = rows.filter((r) => errors.some((e) => e.row === r.row))
+  const failUrl = failedRows.length ? await buildFailFile(buffer, ws, headers, failedRows, errors) : null
+  return { imported, failed: failedRows.length, errors, failUrl }
 }
 
 // ---------- 人员档案导入/导出 ----------

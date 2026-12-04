@@ -16,6 +16,7 @@ public/
 *.tsbuildinfo
 
 # ============ 运行时数据（数据库/上传/日志） ============
+server/license
 pgdata/
 runtime/
 uploads/

@@ -38,22 +38,66 @@ function arrayLiteral(values) {
   return `${quoteLiteral(`{${items.join(',')}}`)}::text[]`
 }
 
+// pg 驱动把 PostgreSQL 的 date 读成 UTC 前一天的 Date（2026-01-01 → 2025-12-31T16:00:00Z），
+// 因此 date 类型必须按本地日历日格式化；timestamptz 用 UTC ISO 字符串。
+function dateLiteral(value) {
+  const y = value.getFullYear()
+  const m = String(value.getMonth() + 1).padStart(2, '0')
+  const d = String(value.getDate()).padStart(2, '0')
+  return quoteLiteral(`${y}-${m}-${d}`)
+}
+
+// date/timestamptz 字段由 pg 驱动读成 Date，必须转成正确字面量，
+// 否则 String(v) 会得到 "Thu Jan 01 2026 00:00:00 GMT+0800 (中国标准时间)" 而无法被 PostgreSQL 解析。
+function scalarToSql(value, base = '') {
+  if (value === null || value === undefined) return 'NULL'
+  if (value instanceof Date) return base === 'date' ? dateLiteral(value) : quoteLiteral(value.toISOString())
+  if (typeof value === 'boolean') return value ? 'true' : 'false'
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'NULL'
+  return quoteLiteral(value)
+}
+
 function toSqlValue(value, column = {}) {
   if (value === null || value === undefined) return 'NULL'
   if (typeof value === 'boolean') return value ? 'true' : 'false'
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'NULL'
-  if (value instanceof Date) return quoteLiteral(value.toISOString())
   const udt = String(column.udt_name || '').toLowerCase()
+  if (value instanceof Date) return udt === 'date' ? dateLiteral(value) : quoteLiteral(value.toISOString())
   if (udt === 'jsonb' || udt === 'json') return `${quoteLiteral(JSON.stringify(value))}::${udt}`
   if (Array.isArray(value)) {
     if (udt.startsWith('_')) {
       const base = udt.slice(1)
-      return `ARRAY[${value.map((v) => (v === null ? 'NULL' : quoteLiteral(String(v)))).join(',')}]::${quoteIdent(base)}[]`
+      return `ARRAY[${value.map((v) => scalarToSql(v, base)).join(',')}]::${quoteIdent(base)}[]`
     }
     return `${quoteLiteral(JSON.stringify(value))}::jsonb`
   }
   if (typeof value === 'object') return `${quoteLiteral(JSON.stringify(value))}::jsonb`
   return quoteLiteral(value)
+}
+
+// 兼容旧版项目备份 SQL：date[] 元素曾被写成 JS Date.toString()，
+// PostgreSQL 无法解析，恢复前按原时区日历日转成 YYYY-MM-DD（原文本自带单引号，这里只替换日期内容）。
+function normalizeLegacySql(sql) {
+  const jsDate = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{2} \d{4} \d{2}:\d{2}:\d{2} GMT([+-]\d{4}) \([^)]*\)/g
+  return String(sql).replace(jsDate, (match, offset) => {
+    const d = new Date(match)
+    if (Number.isNaN(d.getTime())) return match
+    // Date.toString() 带时区，toISOString 会偏移；按原 GMT 偏移还原本地日历日。
+    const sign = offset.startsWith('-') ? -1 : 1
+    const minutes = Number(offset.slice(1, 3)) * 60 + Number(offset.slice(3, 5))
+    const local = new Date(d.getTime() + sign * minutes * 60 * 1000)
+    return local.toISOString().slice(0, 10)
+  })
+}
+
+// 项目备份 SQL 恢复：执行失败时给出明确原因，避免统一变成“服务器内部错误”。
+async function executeRestoreSql(sql) {
+  try {
+    await pool.query(normalizeLegacySql(sql))
+  } catch (err) {
+    const detail = String(err?.message || err).split('\n')[0]
+    throw new HttpError(400, ERR.VALIDATION, `备份文件恢复失败：${detail}`)
+  }
 }
 
 function normalizeBackupDir(value) {
@@ -65,21 +109,35 @@ function normalizeBackupDir(value) {
   return { input, resolved }
 }
 
-// 备份目录不得指向 Web 静态目录、上传目录或源码目录，防止转储被公开下载。
+function isInsideDir(base, target) {
+  const rel = path.relative(base, target)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+}
+
+// 备份目录不得指向项目根、Web 静态目录、上传目录或源码目录，防止转储被公开下载。
+// 允许配置的备份目录（默认项目根下的 backups）及其子目录，否则留空用默认目录也会被误判。
 function assertSafeBackupBase(dir) {
   const resolved = path.resolve(dir)
-  const forbidden = [config.projectRoot, config.publicDir, config.uploadDir, path.resolve(config.projectRoot, 'server')]
-  if (forbidden.some((root) => {
-    const r = path.resolve(root)
-    return resolved === r || resolved.startsWith(r + path.sep)
-  })) {
+  if (isInsideDir(path.resolve(config.backupDir), resolved)) return
+  const forbidden = [
+    config.projectRoot,
+    config.publicDir,
+    config.uploadDir,
+    path.resolve(config.projectRoot, 'server'),
+    path.resolve(config.projectRoot, 'web'),
+  ]
+  if (forbidden.some((root) => isInsideDir(path.resolve(root), resolved))) {
     throw new HttpError(400, ERR.VALIDATION, '备份目录不能指向项目根、Web、上传或源码目录')
   }
 }
 
-function isInsideDir(base, target) {
-  const rel = path.relative(base, target)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+// 写入前解析真实路径并再次校验，防止符号链接把备份写进上述禁止目录。
+async function resolveBackupTarget(input) {
+  const candidate = path.resolve(String(input || ''))
+  await mkdir(candidate, { recursive: true })
+  const real = await realpath(candidate)
+  assertSafeBackupBase(real)
+  return real
 }
 
 // 所有来自请求的路径必须先 realpath 再确认位于配置备份目录内，符号链接也不得越界。
@@ -456,7 +514,7 @@ export async function runBackup(payload = {}, actor = '') {
   const mode = payload.mode === 'auto' ? 'auto' : 'manual'
   const backupDir = normalizeBackupDir(payload.backup_dir)
   assertSafeBackupBase(backupDir.resolved)
-  if (payload.backup_dir) backupDir.resolved = await resolveInsideBackupDir(backupDir.resolved, { allowMissing: true })
+  backupDir.resolved = await resolveBackupTarget(backupDir.resolved)
   const projects = await normalizeProjects(scope, payload.projects)
   const { rows } = await pool.query(
     `INSERT INTO backup_records(mode, scope, projects, status, triggered_by, backup_dir)
@@ -517,7 +575,7 @@ export async function restoreBackup(id, actor = '') {
   if (record.file_format === 'dump') {
     await restoreFullDump({ ...record, file_path: filePath })
   } else if (record.file_format === 'sql') {
-    await pool.query(await readFile(filePath, 'utf8'))
+    await executeRestoreSql(await readFile(filePath, 'utf8'))
   } else {
     throw new HttpError(400, ERR.VALIDATION, '未知备份文件格式')
   }
@@ -544,7 +602,7 @@ export async function restoreBackupFile(filePath, actor = '') {
   if (ext === '.dump') {
     await restoreFullDump({ file_path: resolved })
   } else {
-    await pool.query(await readFile(resolved, 'utf8'))
+    await executeRestoreSql(await readFile(resolved, 'utf8'))
   }
   await pool.query(
     `UPDATE backup_records SET restored_at=now(), restored_by=$1 WHERE file_path=$2`,

@@ -30,6 +30,9 @@ const owner = ref('')
 const parseProjectCodes = (v) => [...new Set(String(v || '').split(',').map((s) => s.trim()).filter(Boolean))]
 const project = ref(parseProjectCodes(route.query.project))
 if (!project.value.length) project.value = [...auth.defaultProjects]
+watch(project, (codes) => {
+  if (!auth.isSystemAdmin && !codes.length && auth.defaultProjects.length) project.value = [...auth.defaultProjects]
+})
 const personnelMeta = ref([])
 const projectMeta = ref([])
 const ownerOptions = computed(() => personnelOptionsFor(undefined, personnelMeta.value, projectMeta.value))
@@ -183,7 +186,7 @@ onMounted(async () => {
     <div class="toolbar">
       <BackHome />
       <span class="title">待办聚合清单</span>
-      <el-select v-model="project" multiple collapse-tags clearable filterable placeholder="按项目筛选" style="width: 220px" @change="load">
+      <el-select v-model="project" multiple collapse-tags :clearable="auth.isSystemAdmin" filterable placeholder="按项目筛选" style="width: 220px" @change="load">
         <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
       </el-select>
       <el-select v-if="auth.has('PROJECT_ALL')" v-model="owner" clearable filterable placeholder="按负责人筛选" style="width: 150px" @change="load">

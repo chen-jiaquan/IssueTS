@@ -8,6 +8,10 @@ import {
   codeRuleConfigToPattern, codeRulePatternToConfig,
 } from '../constants/codeRules.js'
 import { parseProjectFilter } from '../utils/projectFilter.js'
+import {
+  PROJECT_REGISTRATION_TEXT_KEY, DEFAULT_PROJECT_REGISTRATION_TEXT,
+  USER_REGISTRATION_TEXT_KEY, DEFAULT_USER_REGISTRATION_TEXT,
+} from '../constants/registrationTexts.js'
 
 // 系统设置：兼容历史 app_meta 全局值；新增项目维度设置存 system_settings。
 // 读取优先级：匹配项目 > ALL > 全局(空数组) > app_meta > 默认值。
@@ -28,10 +32,10 @@ export const TODO_DUE_DAYS_KEY = 'todo_due_days'
 export const DEFAULT_TODO_DUE_DAYS = 7 // 待办完成时间窗口：不晚于今天 + N 天（含逾期）
 export const TODO_STATUSES_KEY = 'todo_statuses'
 export const DEFAULT_TODO_STATUSES = ['未开始', '进行中', '暂停'] // 进入待办清单的状态白名单
-export const PROJECT_REGISTRATION_TEXT_KEY = 'project_registration_text'
-export const DEFAULT_PROJECT_REGISTRATION_TEXT = '提交后项目档案将标记为“申请中”，管理员审核通过后生效'
-export const USER_REGISTRATION_TEXT_KEY = 'user_registration_text'
-export const DEFAULT_USER_REGISTRATION_TEXT = '名称、岗位、所属公司、手机、邮箱、所属项目必填；人员编码由系统自动生成，提交后进入人员档案待审核，通过后生成用户账号'
+export {
+  PROJECT_REGISTRATION_TEXT_KEY, DEFAULT_PROJECT_REGISTRATION_TEXT,
+  USER_REGISTRATION_TEXT_KEY, DEFAULT_USER_REGISTRATION_TEXT,
+}
 export const IDLE_TIMEOUT_KEY = 'session_idle_timeout_minutes'
 export const DEFAULT_IDLE_MINUTES = 30 // 无操作自动下线默认时间（分钟）
 
@@ -159,10 +163,6 @@ function parseTodoStatuses(raw) {
   return [...DEFAULT_TODO_STATUSES]
 }
 
-function parseText(raw, fallback) {
-  return typeof raw === 'string' && raw.trim() ? raw : fallback
-}
-
 export const listCodeRuleFields = (type) => CODE_RULE_FIELD_OPTIONS[type] || []
 
 // 结构化规则校验：开头字母 + 当前单据可选字段 + 流水号位数。
@@ -238,6 +238,10 @@ export async function setCodeRules(payload = {}, { projects, req } = {}) {
   })
   await Promise.all(entries.map(([key, value]) => upsertSetting(req, key, value, targetProjects, null)))
   return getCodeRuleConfigs(targetProjects, null, req)
+}
+
+function parseText(raw, fallback) {
+  return typeof raw === 'string' && raw.trim() ? raw : fallback
 }
 
 export async function getRegistrationTexts() {

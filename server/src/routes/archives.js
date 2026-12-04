@@ -5,7 +5,9 @@ import { Router } from 'express'
 import { asyncHandler } from '../middleware/error.js'
 import { validate } from '../middleware/validate.js'
 import { authRequired, loadProfile } from '../middleware/auth.js'
-import { hasPerm, systemAdminOnly } from '../middleware/rbac.js'
+import {
+  hasPerm, systemAdminOnly, canWritePermissionData, canWriteUsers, canWriteRoles,
+} from '../middleware/rbac.js'
 import { attachScope, assertProjectsEditable, isSystemAdminRole } from '../middleware/scope.js'
 import * as S from '../services/archives.js'
 import * as X from '../services/excel.js'
@@ -70,16 +72,16 @@ const checkBodyProjects = (req, _res, next) => {
 
 // ---------- 用户 ----------
 router.get('/users', guard(P.SECURITY_USERS), asyncHandler(async (req, res) => ok(res, await S.listUsers(req.scope, req.query.project, req))))
-router.post('/users', guard(P.SECURITY_USERS), hasPerm('USER_MANAGE'), userRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createUser(req.body, req))))
-router.put('/users/:id', guard(P.SECURITY_USERS), hasPerm('USER_MANAGE'), userRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateUser(idOf(req), req.body, req))))
-router.delete('/users/:id', guard(P.SECURITY_USERS), hasPerm('USER_MANAGE'), asyncHandler(async (req, res) => { await S.removeUser(idOf(req), req); ok(res) }))
+router.post('/users', guard(P.SECURITY_USERS), canWriteUsers, userRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createUser(req.body, req))))
+router.put('/users/:id', guard(P.SECURITY_USERS), canWriteUsers, userRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateUser(idOf(req), req.body, req))))
+router.delete('/users/:id', guard(P.SECURITY_USERS), canWriteUsers, asyncHandler(async (req, res) => { await S.removeUser(idOf(req), req); ok(res) }))
 
 // ---------- 角色 / 权限 ----------
 // 角色列表同时供人员档案的岗位下拉使用：具备人员页签或角色页签任一权限即可读取。
 router.get('/roles', guard([...P.SECURITY_ROLES, ...P.ARCHIVE_PERSONNEL]), asyncHandler(async (req, res) => ok(res, await S.listRoles(req.scope, req.query.project))))
-router.post('/roles', guard(P.SECURITY_ROLES_WRITE), hasPerm('ROLE_MANAGE'), roleRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createRole(req.body, req))))
-router.put('/roles/:code', guard(P.SECURITY_ROLES_WRITE), hasPerm('ROLE_MANAGE'), roleRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateRole(req.params.code, req.body, req))))
-router.delete('/roles/:code', guard(P.SECURITY_ROLES_WRITE), hasPerm('ROLE_MANAGE'), asyncHandler(async (req, res) => { await S.removeRole(req.params.code); ok(res) }))
+router.post('/roles', guard(P.SECURITY_ROLES_WRITE), canWriteRoles, roleRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createRole(req.body, req))))
+router.put('/roles/:code', guard(P.SECURITY_ROLES_WRITE), canWriteRoles, roleRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updateRole(req.params.code, req.body, req))))
+router.delete('/roles/:code', guard(P.SECURITY_ROLES_WRITE), canWriteRoles, asyncHandler(async (req, res) => { await S.removeRole(req.params.code); ok(res) }))
 
 // 权限位列表供角色/矩阵页签加载下拉与展示，保持可读；写操作收敛为仅系统管理员角色。
 router.get('/permissions', guard(P.SECURITY_PERMISSIONS), asyncHandler(async (req, res) => ok(res, await S.listPermissions())))
@@ -89,19 +91,19 @@ router.delete('/permissions/:code', systemAdminOnly, guard(P.SECURITY_PERMISSION
 
 // ---------- 权限分配矩阵 ----------
 router.get('/role-permissions', guard(P.SECURITY_MATRIX), asyncHandler(async (req, res) => ok(res, await S.getRolePerms(req.scope, req.query.project))))
-router.put('/role-permissions', guard(P.SECURITY_MATRIX), hasPerm('PERMISSION_MANAGE'), rolePermPutRules, validate, asyncHandler(async (req, res) =>
+router.put('/role-permissions', guard(P.SECURITY_MATRIX), canWritePermissionData, rolePermPutRules, validate, asyncHandler(async (req, res) =>
   ok(res, await S.putRolePerms(req.body.role_code, req.body.perm_codes, req.profile, req.scope, req.body.project))))
 
 // ---------- 按钮权限 ----------
 router.get('/role-button-permissions', guard(P.SECURITY_BUTTON_DATA), roleCodeQuery, validate,
   asyncHandler(async (req, res) => ok(res, await S.getRoleButtonPerms(req.query.role_code, req.query.project))))
-router.put('/role-button-permissions', guard(P.SECURITY_BUTTON_DATA), hasPerm('PERMISSION_MANAGE'),
+router.put('/role-button-permissions', guard(P.SECURITY_BUTTON_DATA), canWritePermissionData,
   roleButtonPermsPutRules, validate, asyncHandler(async (req, res) =>
     ok(res, await S.putRoleButtonPerms(req.body.role_code, req.body.perm_codes, req.profile, req.scope, req.body.project))))
 router.get('/role-action-permissions', guard(P.SECURITY_BUTTON_DATA), roleActionQueryRules, validate,
   asyncHandler(async (req, res) => ok(res, await S.getRoleActionPerms(
     req.scope, parseProjectFilter(req.query.role_codes), parseProjectFilter(req.query.project_codes), req.profile))))
-router.put('/role-action-permissions', guard(P.SECURITY_BUTTON_DATA), hasPerm('PERMISSION_MANAGE'),
+router.put('/role-action-permissions', guard(P.SECURITY_BUTTON_DATA), canWritePermissionData,
   roleActionPutRules, validate, asyncHandler(async (req, res) =>
     ok(res, await S.putRoleActionPerms(req.body, req.profile, req.scope))))
 
@@ -112,6 +114,29 @@ router.get('/projects', asyncHandler(async (req, res) => ok(res, await S.listPro
 router.post('/projects', guard(P.ARCHIVE_PROJECTS), hasPerm('ARCHIVE_CREATE'), projectRules, validate, asyncHandler(async (req, res) => ok(res, await S.createProject(req.body, req))))
 router.put('/projects/:id', guard(P.ARCHIVE_PROJECTS), hasPerm('ARCHIVE_EDIT'), projectRules, validate, asyncHandler(async (req, res) => ok(res, await S.updateProject(req.params.id, req.body, req))))
 router.delete('/projects/:id', guard(P.ARCHIVE_PROJECTS), hasPerm('ARCHIVE_DELETE'), asyncHandler(async (req, res) => { await S.removeProject(req.params.id, req); ok(res) }))
+
+// 项目档案 Excel 导入/导出（按项目可见范围过滤）
+router.get('/projects/import/fields', guard(P.ARCHIVE_PROJECTS),
+  asyncHandler(async (_req, res) => ok(res, X.projectImportFields())))
+router.post('/projects/import/headers', guard(P.ARCHIVE_PROJECTS), X.uploadSingle,
+  asyncHandler(async (req, res) => ok(res, { headers: await X.readHeaders(req.file.buffer) })))
+router.post('/projects/import', guard(P.ARCHIVE_PROJECTS), hasPerm(['ARCHIVE_CREATE', 'ARCHIVE_EDIT']), X.uploadSingle,
+  asyncHandler(async (req, res) => {
+    let mapping = req.body?.mapping
+    if (typeof mapping === 'string') {
+      try { mapping = JSON.parse(mapping) } catch { mapping = null }
+    }
+    const result = await X.importProjectExcel(req.file.buffer, req, mapping)
+    console.log(`[project-import] ${req.profile.username} 成功=${result.imported} 失败=${result.failed} 清单=${result.failUrl || '-'}`)
+    ok(res, result)
+  }))
+router.get('/projects/export', guard(P.ARCHIVE_PROJECTS),
+  asyncHandler(async (req, res) => {
+    const buf = await X.exportProjectExcel(req.scope)
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    res.setHeader('Content-Disposition', `attachment; filename="projects-${Date.now()}.xlsx"`)
+    res.send(buf)
+  }))
 
 // ---------- 项目计划日历：全局仅管理员维护；项目日历允许该项目可见用户维护 ----------
 const calendarRead = guard(P.ARCHIVE_CALENDAR)

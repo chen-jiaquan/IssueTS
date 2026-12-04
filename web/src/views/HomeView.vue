@@ -28,9 +28,8 @@ const router = useRouter()
 const auth = useAuthStore()
 const canArchives = computed(() => auth.has(ARCHIVE_ENTRY_PERMS))
 const canSecurityEntry = computed(() => auth.has(SECURITY_ENTRY_PERMS))
-const canViewMeeting = computed(() => auth.has('ISSUE_VIEW') || auth.has('PLAN_VIEW')
-  || auth.has('DASH_VIEW') || auth.hasButton('DASH_TODO'))
-const canViewMeetingTodo = computed(() => auth.has('DASH_VIEW') || auth.hasButton('DASH_TODO'))
+const canViewMeeting = computed(() => auth.has('ISSUE_VIEW') || auth.has('PLAN_VIEW') || auth.has('DASH_VIEW'))
+const canViewMeetingTodo = computed(() => auth.has('DASH_VIEW'))
 
 const summary = ref(null)
 const statTab = ref(canViewMeeting.value ? '会议看板' : '问题跟踪')
@@ -41,6 +40,9 @@ const todos = ref([])
 
 // 统计过滤：项目
 const filter = reactive({ project: [...auth.defaultProjects] })
+watch(filter.project, (codes) => {
+  if (!auth.isSystemAdmin && !codes.length && auth.defaultProjects.length) filter.project = [...auth.defaultProjects]
+})
 const cfgProjects = ref([])
 const cfgPersonnel = ref([])
 const cfgMeta = ref({})
@@ -164,7 +166,7 @@ async function loadMeetingBoard() {
       auth.has('ISSUE_VIEW')
         ? listIssues({ meeting_board: 'true', pageSize: 2000 }).catch(() => ({ list: [] }))
         : Promise.resolve({ list: [] }),
-      (auth.has('DASH_VIEW') || auth.hasButton('DASH_TODO'))
+      auth.has('DASH_VIEW')
         ? listTodos({ meeting_board: 'true' }).catch(() => []) : Promise.resolve([]),
     ])
     meetingPlans.value = (plans || []).filter((r) => !!r.meeting_board)
@@ -248,14 +250,17 @@ async function loadStats() {
   statsLoading.value = true
   try {
     const params = filterParams()
+    const canDash = auth.has('DASH_VIEW')
     const [s, a, plans] = await Promise.all([
-      getSummary(params),
-      getAlerts(params),
+      canDash ? getSummary(params) : Promise.resolve(null),
+      canDash ? getAlerts(params) : Promise.resolve([]),
       auth.has('PLAN_VIEW') ? listPlans().catch(() => []) : Promise.resolve([]),
     ])
     if (seq !== statsSeq) return
-    summary.value = s
-    alerts.value = a
+    if (canDash) {
+      summary.value = s
+      alerts.value = a
+    }
     planRows.value = plans || []
   } catch (e) {
     if (seq === statsSeq) ElMessage.error(e.message)
@@ -620,7 +625,8 @@ onMounted(async () => {
       <div class="filters">
         <span class="filter-lbl">统计口径</span>
         <MultiCheckboxSelect v-model="filter.project" :options="projectSelectOptions" width="220px"
-          placeholder="全部项目" filterable @change="onStatFilterChange" />
+          placeholder="全部项目" filterable :allow-clear="auth.isSystemAdmin" :min-count="auth.isSystemAdmin ? 0 : 1"
+          @change="onStatFilterChange" />
         <el-button link type="primary" @click="resetFilter">重置</el-button>
         <span class="filter-hint">按本人负责/开发/提交的问题统计，随项目筛选自动刷新</span>
       </div>
@@ -638,7 +644,7 @@ onMounted(async () => {
             </div>
           </template>
           <el-tabs v-model="meetingSubTab" class="meeting-tabs">
-            <el-tab-pane v-if="auth.has('DASH_VIEW') || auth.hasButton('DASH_TODO')" name="手工待办">
+            <el-tab-pane v-if="auth.has('DASH_VIEW')" name="手工待办">
               <template #label>手工待办（{{ meetingTodoRows.length }}）</template>
               <el-table :data="meetingTodoRows" size="small" border stripe max-height="360"
                 empty-text="暂无标记为会议看板的手工待办">

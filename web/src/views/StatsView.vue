@@ -1,6 +1,6 @@
 <script setup>
 // 统计报表：行维度 × 时间桶透视，支持人员口径/粒度/项目/状态/期间过滤/导出
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import BackHome from '@/components/BackHome.vue'
@@ -22,6 +22,9 @@ const DIMS = [
 const GRANS = [{ key: 'day', label: '日' }, { key: 'week', label: '周' }, { key: 'month', label: '月' }]
 
 const q = reactive({ dim: 'owner', personField: 'owner', timeField: 'planEnd', granularity: 'month', project: [...auth.defaultProjects], stage: [], status: ['未开始', '进行中'], dateFrom: '', dateTo: '' })
+watch(q.project, (codes) => {
+  if (!auth.isSystemAdmin && !codes.length && auth.defaultProjects.length) q.project = [...auth.defaultProjects]
+})
 const data = ref(null)
 const loading = ref(false)
 const projectOptions = ref([])
@@ -36,6 +39,13 @@ function onProjectChange() {
   const allowed = stageOptions.value
   q.stage = q.stage.filter((s) => allowed.includes(s))
   load()
+}
+function onProjectFilterChange(codes) {
+  if (!auth.isSystemAdmin && !codes.length && auth.defaultProjects.length) {
+    q.project = [...auth.defaultProjects]
+    return
+  }
+  onProjectChange()
 }
 // 表格锁定：'' 不锁定 / 'header' 仅锁定表头 / 'both' 表头+行维度列与合计列固定（偏好存本地）
 const lockMode = ref(localStorage.getItem('stats_lock_mode') ?? '')
@@ -290,7 +300,7 @@ onMounted(async () => {
       <el-radio-group v-model="q.granularity" @change="load">
         <el-radio-button v-for="g in GRANS" :key="g.key" :value="g.key">{{ g.label }}</el-radio-button>
       </el-radio-group>
-      <el-select v-model="q.project" multiple collapse-tags clearable placeholder="项目过滤" style="width: 140px" @change="onProjectChange">
+      <el-select v-model="q.project" multiple collapse-tags :clearable="auth.isSystemAdmin" placeholder="项目过滤" style="width: 140px" @change="onProjectFilterChange">
         <el-option v-for="p in projectOptions" :key="p" :value="p" :label="p" />
       </el-select>
       <el-select v-model="q.stage" multiple collapse-tags clearable placeholder="阶段过滤" style="width: 125px" @change="load">

@@ -13,6 +13,8 @@ import * as RA from '@/api/registration'
 import {
   exportPersonnel, personnelImportFields as fetchPersonnelImportFields,
   readPersonnelHeaders, importPersonnel,
+  exportProjects, projectImportFields as fetchProjectImportFields,
+  readProjectHeaders, importProjects,
 } from '@/api/archives'
 import http, { saveBlob } from '@/api/http'
 
@@ -59,6 +61,12 @@ const dictFilter = ref('')
 const dictProjectFilter = ref([]) // 字典项按归属项目过滤（多选）：空=全部，选中=通用项+所选项目专属项
 const personnelProjectFilter = ref([]) // 人员档案按所属项目过滤（多选）：空=全部，选中=含 ALL 或任一所选项目的人员
 const archiveProjectFilter = ref([]) // 产品/自定义字段/通知类型/待办优先级的项目过滤（多选）
+const restoreArchiveProjectFilter = (codes, setter) => {
+  if (!currentIsSystemAdmin.value && !codes.length && auth.defaultProjects.length) setter([...auth.defaultProjects])
+}
+watch(dictProjectFilter, (codes) => restoreArchiveProjectFilter(codes, (v) => { dictProjectFilter.value = v }))
+watch(personnelProjectFilter, (codes) => restoreArchiveProjectFilter(codes, (v) => { personnelProjectFilter.value = v }))
+watch(archiveProjectFilter, (codes) => restoreArchiveProjectFilter(codes, (v) => { archiveProjectFilter.value = v }))
 let projectFiltersInitialized = false
 const customFields = ref([])
 const reqModule = ref('issue') // issue=问题跟踪，plan=项目计划
@@ -241,21 +249,28 @@ async function loadAll() {
 }
 onMounted(loadAll)
 
-// ---------- 人员档案导入/导出 ----------
+// ---------- 项目/人员档案导入/导出（共用弹窗） ----------
 const exportBusy = ref(false)
 const importDialog = ref(false)
 const importBusy = ref(false)
+const importKind = ref('personnel') // 'project' | 'personnel'
 const importFile = ref(null)
 const importFieldsList = ref([])
 const importHeaders = ref([])
 const importMapping = reactive({})
 const importResult = ref(null)
+const importTitle = computed(() => importKind.value === 'project' ? '项目档案导入 Excel' : '人员档案导入 Excel')
+const importRequiredKeys = computed(() => importKind.value === 'project'
+  ? ['code', 'name'] : ['code', 'name', 'phone', 'email'])
+const importRequiredLabel = computed(() => importRequiredKeys.value
+  .map((key) => importFieldsList.value.find((f) => f.key === key)?.label || key).join('、'))
 
-async function doPersonnelExport() {
+async function doArchiveExport(kind) {
   exportBusy.value = true
   try {
-    const blob = await exportPersonnel()
-    await saveBlob(blob, `人员档案-${new Date().toISOString().slice(0, 10)}.xlsx`)
+    const blob = kind === 'project' ? await exportProjects() : await exportPersonnel()
+    const label = kind === 'project' ? '项目档案' : '人员档案'
+    await saveBlob(blob, `${label}-${new Date().toISOString().slice(0, 10)}.xlsx`)
     ElMessage.success('导出完成')
   } catch (e) {
     ElMessage.error(`导出失败：${e.message}`)
@@ -263,28 +278,35 @@ async function doPersonnelExport() {
     exportBusy.value = false
   }
 }
+const doPersonnelExport = () => doArchiveExport('personnel')
+const doProjectExport = () => doArchiveExport('project')
 
-async function openPersonnelImport() {
+async function openArchiveImport(kind) {
+  importKind.value = kind
   importFile.value = null
   importHeaders.value = []
   Object.keys(importMapping).forEach((k) => delete importMapping[k])
   importResult.value = null
   importDialog.value = true
   try {
-    if (!importFieldsList.value.length) importFieldsList.value = await fetchPersonnelImportFields()
+    importFieldsList.value = kind === 'project'
+      ? await fetchProjectImportFields() : await fetchPersonnelImportFields()
   } catch (e) {
     ElMessage.error(e.message)
   }
 }
+const openPersonnelImport = () => openArchiveImport('personnel')
+const openProjectImport = () => openArchiveImport('project')
 
-async function pickPersonnelFile(e) {
+async function pickArchiveFile(e) {
   const file = e.target.files?.[0]
   e.target.value = ''
   if (!file) return
   importBusy.value = true
   importResult.value = null
   try {
-    const d = await readPersonnelHeaders(file)
+    const d = importKind.value === 'project'
+      ? await readProjectHeaders(file) : await readPersonnelHeaders(file)
     importFile.value = file
     importHeaders.value = d.headers
     for (const f of importFieldsList.value) {
@@ -299,9 +321,9 @@ async function pickPersonnelFile(e) {
   }
 }
 
-async function doPersonnelImport() {
+async function doArchiveImport() {
   if (!canCreateArchive() && !canEditArchive()) return
-  const missing = importFieldsList.value.filter((f) => ['code', 'name'].includes(f.key) && !importMapping[f.key])
+  const missing = importFieldsList.value.filter((f) => importRequiredKeys.value.includes(f.key) && !importMapping[f.key])
   if (missing.length) {
     ElMessage.warning(`必填列未映射：${missing.map((f) => f.label).join('、')}`)
     return
@@ -309,7 +331,9 @@ async function doPersonnelImport() {
   if (!importFile.value) return ElMessage.warning('请先选择 Excel 文件')
   importBusy.value = true
   try {
-    importResult.value = await importPersonnel(importFile.value, { ...importMapping })
+    importResult.value = importKind.value === 'project'
+      ? await importProjects(importFile.value, { ...importMapping })
+      : await importPersonnel(importFile.value, { ...importMapping })
     await loadAll()
   } catch (err) {
     const body = err.body || {}
@@ -489,20 +513,20 @@ const projectCfg = computed(() => ({
   ],
   form: [
     { key: 'code', label: '编码', disabled: true, placeholder: '保存后自动生成', autoGenerate: true },
-    { key: 'name', label: '名称' },
-    { key: 'company_name', label: '公司名称', type: 'select', options: companyOptions,
+    { key: 'name', label: '名称', maxlength: 128 },
+    { key: 'company_name', label: '公司名称', type: 'select', options: companyOptions, maxlength: 128,
       default: currentUserCompany.value, keepEmpty: true, noDefaultOnEdit: true, onChange: onProjectCompanyChange },
     { key: 'manager_personnel', label: '选择人员', type: 'select', options: companyPersonnelOptions, virtual: true,
       default: currentUserPersonnel.value?.code || MANUAL_MANAGER, onChange: onProjectManagerPersonChange },
-    { key: 'manager_code', label: '人员编码', hidden: true, default: '', keepEmpty: true, noDefaultOnEdit: true },
-    { key: 'manager_name', label: '项目经理', default: currentUserPersonnel.value?.name ?? '',
+    { key: 'manager_code', label: '人员编码', hidden: true, default: '', keepEmpty: true, noDefaultOnEdit: true, maxlength: 16 },
+    { key: 'manager_name', label: '项目经理', maxlength: 64, default: currentUserPersonnel.value?.name ?? '',
       keepEmpty: true, noDefaultOnEdit: true, disabled: managerFieldsDisabled },
-    { key: 'manager_phone', label: '手机号', default: currentUserPersonnel.value?.phone ?? '',
+    { key: 'manager_phone', label: '手机号', maxlength: 32, default: currentUserPersonnel.value?.phone ?? '',
       keepEmpty: true, noDefaultOnEdit: true, disabled: managerFieldsDisabled },
-    { key: 'manager_email', label: '邮箱', default: currentUserPersonnel.value?.email ?? '',
+    { key: 'manager_email', label: '邮箱', maxlength: 128, default: currentUserPersonnel.value?.email ?? '',
       keepEmpty: true, noDefaultOnEdit: true, disabled: managerFieldsDisabled },
-    { key: 'note', label: '备注', type: 'textarea' },
-    { key: 'contract_man_days', label: '合同人天', type: 'number', precision: 2, default: 0 },
+    { key: 'note', label: '备注', type: 'textarea', maxlength: 255 },
+    { key: 'contract_man_days', label: '合同人天', type: 'number', precision: 2, max: 9999999999.99, default: 0 },
     { key: 'color', label: '颜色', type: 'color' }, enabledForm, presetForm,
   ],
   api: { create: A.createProject, update: (row, d) => A.updateProject(row.code, d), del: (row) => A.deleteProject(row.code) },
@@ -734,6 +758,9 @@ async function reviewRegistration(row, approve) {
 // ---------- 必填字段（按项目过滤配置） ----------
 const reqDirty = ref(false)
 const requiredProjectFilter = ref('')
+watch(requiredProjectFilter, (code) => {
+  if (!currentIsSystemAdmin.value && !code && auth.defaultProject) requiredProjectFilter.value = auth.defaultProject
+})
 const ruleOf = (key) => requiredFieldRules.value.find((r) => r.field_key === key)
 const isGlobalRuleObj = (r) => !!r && ((r.projects || []).length === 0 || r.projects.includes('ALL'))
 const isGlobalRule = (key) => isGlobalRuleObj(ruleOf(key))
@@ -870,20 +897,21 @@ watch(reqModule, () => { reqDirty.value = false })
           <el-select v-if="key === 'dict'" v-model="dictFilter" clearable placeholder="按字典类型过滤" style="width:180px">
             <el-option v-for="d in DICT_KEYS" :key="d.key" :value="d.key" :label="d.label" />
           </el-select>
-          <el-select v-if="key === 'dict'" v-model="dictProjectFilter" multiple collapse-tags clearable placeholder="按归属项目过滤" style="width:220px">
+          <el-select v-if="key === 'dict'" v-model="dictProjectFilter" multiple collapse-tags :clearable="currentIsSystemAdmin" placeholder="按归属项目过滤" style="width:220px">
             <el-option v-for="p in visibleProjects()" :key="p.code" :value="p.code" :label="`${p.code} ${p.name}`" />
           </el-select>
           <el-select v-if="['products', 'custom', 'notice-types', 'todo-prios'].includes(key)"
-            v-model="archiveProjectFilter" multiple collapse-tags clearable placeholder="按所属项目过滤" style="width:220px">
+            v-model="archiveProjectFilter" multiple collapse-tags :clearable="currentIsSystemAdmin" placeholder="按所属项目过滤" style="width:220px">
             <el-option v-for="p in visibleProjects()" :key="p.code" :value="p.code" :label="`${p.code} ${p.name}`" />
           </el-select>
           <el-button v-if="canWriteTab(key) && canCreateArchive()" type="primary" size="small" @click="openDialog(c)">新增</el-button>
-          <el-select v-if="key === 'personnel'" v-model="personnelProjectFilter" multiple collapse-tags clearable placeholder="按所属项目过滤" style="width:220px">
+          <el-select v-if="key === 'personnel'" v-model="personnelProjectFilter" multiple collapse-tags :clearable="currentIsSystemAdmin" placeholder="按所属项目过滤" style="width:220px">
             <el-option v-for="p in visibleProjects()" :key="p.code" :value="p.code" :label="`${p.code} ${p.name}`" />
           </el-select>
-          <template v-if="key === 'personnel' && canWriteTab(key)">
-            <el-button size="small" :loading="exportBusy" @click="doPersonnelExport">导出 Excel</el-button>
-            <el-button v-if="canCreateArchive() || canEditArchive()" size="small" @click="openPersonnelImport">导入 Excel</el-button>
+          <template v-if="['projects', 'personnel'].includes(key) && canWriteTab(key)">
+            <el-button size="small" :loading="exportBusy" @click="key === 'projects' ? doProjectExport() : doPersonnelExport()">导出 Excel</el-button>
+            <el-button v-if="canCreateArchive() || canEditArchive()" size="small"
+              @click="key === 'projects' ? openProjectImport() : openPersonnelImport()">导入 Excel</el-button>
           </template>
         </div>
         <el-table :data="c.rows" size="small" border stripe max-height="calc(100vh - 230px)">
@@ -929,7 +957,7 @@ watch(reqModule, () => { reqDirty.value = false })
           <el-tab-pane label="项目计划" name="plan" />
         </el-tabs>
         <div class="toolbar">
-          <el-select v-model="requiredProjectFilter" clearable placeholder="全局配置（所有项目）" style="width:220px"
+          <el-select v-model="requiredProjectFilter" :clearable="currentIsSystemAdmin" placeholder="全局配置（所有项目）" style="width:220px"
             @change="onRequiredFilterChange">
             <el-option v-for="p in visibleProjects()" :key="p.code" :value="p.code" :label="`${p.code} ${p.name}`" />
           </el-select>
@@ -978,7 +1006,7 @@ watch(reqModule, () => { reqDirty.value = false })
             <el-switch v-else-if="f.type === 'switch'" v-model="form[f.key]"
               :disabled="f.key === 'preset' && !currentIsSystemAdmin" />
             <el-input-number v-else-if="f.type === 'number'" v-model="form[f.key]" style="width:100%"
-              :min="0" :precision="f.precision" :step="f.precision ? 0.5 : 1" />
+              :min="0" :max="f.max" :precision="f.precision" :step="f.precision ? 0.5 : 1" />
             <el-select v-else-if="f.type === 'select'" v-model="form[f.key]" style="width:100%" :multiple="!!f.multiple"
               :collapse-tags="!!f.multiple"
               :disabled="typeof f.disabled === 'function' ? f.disabled() : (!!f.disabled || (f.disabledOnEdit && !!editing))"
@@ -986,8 +1014,9 @@ watch(reqModule, () => { reqDirty.value = false })
               <el-option v-for="o in (typeof f.options === 'function' ? f.options() : f.options)" :key="o.key" :value="o.key" :label="o.label" />
             </el-select>
             <el-input v-else-if="f.type === 'textarea'" v-model="form[f.key]" type="textarea" :rows="2"
+              :maxlength="f.maxlength"
               :disabled="typeof f.disabled === 'function' ? f.disabled() : !!f.disabled" />
-            <el-input v-else v-model="form[f.key]" :placeholder="f.placeholder"
+            <el-input v-else v-model="form[f.key]" :placeholder="f.placeholder" :maxlength="f.maxlength"
               :disabled="typeof f.disabled === 'function' ? f.disabled() : (!!f.disabled || (f.disabledOnEdit && !!editing))" />
           </el-form-item>
         </template>
@@ -998,22 +1027,24 @@ watch(reqModule, () => { reqDirty.value = false })
       </template>
     </el-dialog>
 
-    <!-- 人员档案 Excel 导入 -->
-    <el-dialog v-model="importDialog" title="人员档案导入 Excel" width="720px" destroy-on-close>
+    <!-- 项目/人员档案 Excel 导入 -->
+    <el-dialog v-model="importDialog" :title="importTitle" width="720px" destroy-on-close>
       <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-        title="先选择文件并确认字段对照，再导入；按人员编码新增或更新，成功后会自动下推用户" />
+        :title="importKind === 'project'
+          ? '先选择文件并确认字段对照，再导入；按项目编码新增或更新，导入会按现有校验规则校验公司、项目经理与字段格式'
+          : '先选择文件并确认字段对照，再导入；按人员编码新增或更新，成功后会自动下推用户'" />
       <div class="toolbar">
-        <input ref="personnelXlsxInput" type="file" accept=".xlsx" style="display:none" @change="pickPersonnelFile" />
-        <el-button :loading="importBusy" @click="$refs.personnelXlsxInput.click()">选择 Excel 文件</el-button>
+        <input ref="archiveXlsxInput" type="file" accept=".xlsx" style="display:none" @change="pickArchiveFile" />
+        <el-button :loading="importBusy" @click="$refs.archiveXlsxInput.click()">选择 Excel 文件</el-button>
         <span v-if="importFile" class="tip">{{ importFile.name }}（{{ importHeaders.length }} 列）</span>
       </div>
       <template v-if="importHeaders.length">
-        <div class="imp-title">字段对照（人员编码、姓名必填）</div>
+        <div class="imp-title">字段对照（{{ importRequiredLabel }}必填）</div>
         <el-table :data="importFieldsList" size="small" border max-height="320">
           <el-table-column label="系统字段" width="140">
             <template #default="{ row }">
               <span>{{ row.label }}</span>
-              <span v-if="['code', 'name'].includes(row.key)" style="color:#e6a23c"> *</span>
+              <span v-if="importRequiredKeys.includes(row.key)" style="color:#e6a23c"> *</span>
             </template>
           </el-table-column>
           <el-table-column label="Excel 列">
@@ -1025,7 +1056,7 @@ watch(reqModule, () => { reqDirty.value = false })
           </el-table-column>
         </el-table>
         <div style="margin-top:12px; text-align:right">
-          <el-button v-if="canCreateArchive() || canEditArchive()" type="primary" :loading="importBusy" @click="doPersonnelImport">开始导入</el-button>
+          <el-button v-if="canCreateArchive() || canEditArchive()" type="primary" :loading="importBusy" @click="doArchiveImport">开始导入</el-button>
         </div>
       </template>
       <template v-if="importResult">

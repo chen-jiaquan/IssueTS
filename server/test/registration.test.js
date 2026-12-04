@@ -1,9 +1,14 @@
 // 注册/项目申请链路的集成式单元测试：真实 Express 路由 + 校验器，数据库用内存替身。
-import test, { afterEach, beforeEach } from 'node:test'
+import test, { after, afterEach, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import bcrypt from 'bcryptjs'
+import os from 'node:os'
+import path from 'node:path'
+import { rm } from 'node:fs/promises'
 
 process.env.NODE_ENV = 'test'
+process.env.LICENSE_FILE_SECRET ||= 'test-only-license-file-secret-32chars'
+process.env.LICENSE_FILE_PATH ||= path.join(os.tmpdir(), `issuests-license-test-${process.pid}`)
 
 const { default: app } = await import('../src/app.js')
 const { pool } = await import('../src/db/pool.js')
@@ -25,6 +30,10 @@ const { isLockedPlanDateStatus, shouldClearPlanVersions, resolveUpdatedPlanStatu
 const { assertProjectsVisible } = await import('../src/middleware/scope.js')
 const { denyReadonlyFields } = await import('../src/middleware/rbac.js')
 const { monitorTargets } = await import('../src/services/monitor.js')
+const {
+  assertOnlineUserLimit, syncCompaniesFromProjects, upsertCompanyLicense,
+} = await import('../src/services/license.js')
+const { writeLicenseFile, readLicenseFile } = await import('../src/services/licenseFile.js')
 const { DEFAULT_USER_PASSWORD } = await import('../src/services/settings.js')
 
 const PERSONNEL_COLS = [
@@ -42,6 +51,19 @@ const rowsOf = (rows = []) => ({ rows, rowCount: rows.length })
 const compact = (sql) => String(sql).replace(/\s+/g, ' ').replace(/\s*=\s*/g, '=').trim()
 const pick = (row, cols) => Object.fromEntries(cols.map((c) => [c, row?.[c] ?? null]))
 const asArray = (value) => (Array.isArray(value) ? value : typeof value === 'string' ? JSON.parse(value) : [])
+const baseLicenseFile = (companies = []) => ({
+  version: 1,
+  updated_at: new Date().toISOString(),
+  companies,
+})
+const baselineLicenseCompanies = () => [
+  { id: 1, company_name: '演示公司', license_count: 0, project_count: 0, enabled: true, effective_date: '2000-01-01', expiry_date: '2099-12-31' },
+  { id: 2, company_name: '其他公司', license_count: 0, project_count: 0, enabled: true, effective_date: '2000-01-01', expiry_date: '2099-12-31' },
+]
+const setLicenseCompanies = async (companies) => {
+  const current = await readLicenseFile()
+  await writeLicenseFile({ ...current, companies, updated_at: new Date().toISOString() })
+}
 
 function personnelFixture(overrides = {}) {
   return {
@@ -110,6 +132,9 @@ function createDb() {
       { name: '公告', enabled: true },
       { name: '提醒', enabled: true },
     ],
+    buttonDefs: [],
+    buttonGrants: [],
+    monitorPermsEnabled: false,
   }
   const calls = []
   let nextUserId = 3
@@ -240,16 +265,28 @@ function createDb() {
       const user = state.users.find((u) => Number(u.id) === Number(params[0]))
       return rowsOf(user ? [userRow(user)] : [])
     }
+    if (s.startsWith('INSERT INTO role_permissions(role_code, project_code, perm_code) SELECT role_code')
+      || s.startsWith('INSERT INTO role_permissions(role_code, project_code, perm_code) SELECT $1, $2')
+      || s.startsWith('INSERT INTO role_button_permissions(role_code, project_code, perm_code) SELECT role_code')
+      || s.startsWith('INSERT INTO role_button_permissions(role_code, project_code, perm_code) SELECT $1, $2')
+      || s.startsWith('INSERT INTO role_button_permissions(role_code, project_code, perm_code) VALUES')) {
+      return rowsOf([])
+    }
     if (s.startsWith('SELECT p.code FROM role_permissions')) {
       const perms = ['R01', 'R02'].includes(params[0])
       ? ['SECURITY_TAB_USERS', 'SECURITY_TAB_SETTINGS', 'USER_MANAGE',
         'ARCHIVE_TAB_PERSONNEL', 'ARCHIVE_TAB_PROJECTS',
-        'ARCHIVE_CREATE', 'ARCHIVE_EDIT', 'ARCHIVE_DELETE'] : []
+        'ARCHIVE_CREATE', 'ARCHIVE_EDIT', 'ARCHIVE_DELETE',
+        ...(state.monitorPermsEnabled ? ['SECURITY_TAB_USER_MONITOR'] : [])] : []
       return rowsOf(perms.map((code) => ({ code })))
     }
-    if (s.startsWith('SELECT perm_code FROM role_button_permissions')
-      || s.startsWith('SELECT code FROM permissions WHERE is_menu=false')
-      || s.startsWith('SELECT module, field_key, mode FROM role_field_permissions')
+    if (s.startsWith('SELECT perm_code FROM role_button_permissions')) {
+      return rowsOf((state.buttonGrants || []).map((code) => ({ perm_code: code })))
+    }
+    if (s.startsWith('SELECT code FROM permissions WHERE is_menu=false')) {
+      return rowsOf((state.buttonDefs || []).map((code) => ({ code })))
+    }
+    if (s.startsWith('SELECT module, field_key, mode FROM role_field_permissions')
       || s.startsWith('SELECT key, module FROM custom_fields')) {
       return rowsOf([])
     }
@@ -258,11 +295,37 @@ function createDb() {
       return rowsOf(state.projects.filter((p) => codes.includes(p.code)
         && (!s.includes("status='已生效'") || p.status === '已生效')).map((p) => ({ code: p.code })))
     }
+    if (s.startsWith('SELECT btrim(company_name) AS company_name, count(*)::int AS project_count')) {
+      const counts = new Map()
+      for (const project of state.projects) {
+        const company = String(project.company_name ?? '').trim()
+        if (!company) continue
+        counts.set(company, (counts.get(company) || 0) + 1)
+      }
+      return rowsOf([...counts].map(([company_name, project_count]) => ({ company_name, project_count })))
+    }
     if (s.includes('AS limit_value') && s.includes('FROM license_companies')) {
       const company = String(params[0] || '').trim()
-      const license = state.licenseCompanies.find((c) => String(c.company_name).trim() === company && c.enabled !== false)
-      const edition = license && state.editions.find((e) => e.code === license.edition_code)
-      return rowsOf(edition && Number(edition.max_projects) > 0 ? [{ limit_value: Number(edition.max_projects) }] : [])
+      const license = state.licenseCompanies.find((c) => String(c.company_name).trim() === company)
+      if (!license) return rowsOf([])
+      const column = s.includes('project_count') ? 'project_count' : 'license_count'
+      return rowsOf([{
+        limit_value: Number(license[column] || 0),
+        enabled: license.enabled !== false,
+        effective_date: license.effective_date || '2000-01-01',
+        expiry_date: license.expiry_date || '2099-12-31',
+      }])
+    }
+    if (s.startsWith('SELECT count(DISTINCT s.user_id)::int AS n FROM user_sessions')) {
+      const company = String(params[0] || '').trim()
+      const userIds = state.sessions
+        .filter((session) => {
+          if (session.ended_at) return false
+          const project = state.projects.find((p) => p.code === session.login_project)
+          return String(project?.company_name ?? '').trim() === company
+        })
+        .map((session) => session.user_id)
+      return rowsOf([{ n: new Set(userIds).size }])
     }
     if (s.startsWith('SELECT count(*)::int AS n FROM projects WHERE btrim(company_name)')) {
       const company = String(params[0] || '').trim()
@@ -522,6 +585,7 @@ let originalQuery
 let originalConnect
 
 beforeEach(async () => {
+  await writeLicenseFile(baseLicenseFile(baselineLicenseCompanies()))
   db = createDb()
   originalQuery = pool.query
   originalConnect = pool.connect
@@ -538,6 +602,10 @@ afterEach(async () => {
   await new Promise((resolve) => server.close(resolve))
   pool.query = originalQuery
   pool.connect = originalConnect
+})
+
+after(async () => {
+  await rm(process.env.LICENSE_FILE_PATH, { force: true })
 })
 
 async function request(path, { method = 'GET', body, token } = {}) {
@@ -777,38 +845,33 @@ test('项目申请遇到同名负责人时拒绝，确认复用后不提前授�
   assert.equal(person.password_hash, 'hash')
 })
 
-test('项目申请受公司授权项目数限制', async () => {
-  db.state.editions[0].max_projects = 1
-  db.state.licenseCompanies.push({ company_name: '演示公司', edition_code: 'FREE', enabled: true })
+test('项目申请不受公司项目数上限限制', async () => {
+  await setLicenseCompanies([{ id: 1, company_name: '演示公司', license_count: 0, project_count: 1, enabled: true, effective_date: '2000-01-01', expiry_date: '2099-12-31' }])
   db.state.projects.push(projectFixture({
     code: 'EXIST1', name: '已有项目', company_name: '演示公司', status: '已生效', enabled: true,
   }))
   const before = db.state.projects.length
   const res = await request('/api/project-applications', { method: 'POST', body: applicationPayload() })
-  assert.equal(res.status, 409)
-  assert.ok(res.data.message.includes('最多管理 1 个项目'))
-  assert.equal(db.state.projects.length, before)
+  assert.equal(res.status, 200, JSON.stringify(res.data))
+  assert.equal(db.state.projects.length, before + 1)
 })
 
-test('项目档案新增项目受公司授权项目数限制', async () => {
-  db.state.editions[0].max_projects = 1
-  db.state.licenseCompanies.push({ company_name: '演示公司', edition_code: 'FREE', enabled: true })
+test('项目档案新增不受公司项目数上限限制', async () => {
+  await setLicenseCompanies([{ id: 1, company_name: '演示公司', license_count: 0, project_count: 1, enabled: true, effective_date: '2000-01-01', expiry_date: '2099-12-31' }])
   db.state.projects.push(projectFixture({
     code: 'EXIST1', name: '已有项目', company_name: '演示公司', status: '已生效', enabled: true,
   }))
   const before = db.state.projects.length
   const res = await request('/api/archives/projects', {
     method: 'POST', token: adminToken(),
-    body: { name: '超限项目', company_name: '演示公司' },
+    body: { name: '新增项目', company_name: '演示公司' },
   })
-  assert.equal(res.status, 409, JSON.stringify(res.data))
-  assert.ok(res.data.message.includes('最多管理 1 个项目'))
-  assert.equal(db.state.projects.length, before)
+  assert.equal(res.status, 200, JSON.stringify(res.data))
+  assert.equal(db.state.projects.length, before + 1)
 })
 
-test('项目档案编辑变更公司受目标公司项目数限制', async () => {
-  db.state.editions[0].max_projects = 1
-  db.state.licenseCompanies.push({ company_name: '演示公司', edition_code: 'FREE', enabled: true })
+test('项目档案编辑变更公司不受目标公司项目数上限限制', async () => {
+  await setLicenseCompanies([{ id: 1, company_name: '演示公司', license_count: 0, project_count: 1, enabled: true, effective_date: '2000-01-01', expiry_date: '2099-12-31' }])
   db.state.projects.push(projectFixture({
     code: 'EXIST1', name: '已有项目', company_name: '演示公司', status: '已生效', enabled: true,
   }))
@@ -816,20 +879,121 @@ test('项目档案编辑变更公司受目标公司项目数限制', async () =>
     method: 'PUT', token: adminToken(),
     body: { name: '改名', company_name: '演示公司' },
   })
-  assert.equal(res.status, 409, JSON.stringify(res.data))
-  assert.ok(res.data.message.includes('最多管理 1 个项目'))
-  assert.equal(db.state.projects.find((p) => p.code === 'ACTIVE1').company_name, '其他公司')
+  assert.equal(res.status, 200, JSON.stringify(res.data))
+  assert.equal(db.state.projects.find((p) => p.code === 'ACTIVE1').company_name, '演示公司')
 })
 
-test('项目档案编辑未变更公司时不受项目数上限误拦截', async () => {
-  db.state.editions[0].max_projects = 1
-  db.state.licenseCompanies.push({ company_name: '其他公司', edition_code: 'FREE', enabled: true })
+test('项目档案编辑未变更公司时正常保存', async () => {
+  await setLicenseCompanies([{ id: 1, company_name: '其他公司', license_count: 0, project_count: 1, enabled: true, effective_date: '2000-01-01', expiry_date: '2099-12-31' }])
   const res = await request('/api/archives/projects/ACTIVE1', {
     method: 'PUT', token: adminToken(),
     body: { name: '改名' },
   })
   assert.equal(res.status, 200, JSON.stringify(res.data))
   assert.equal(db.state.projects.find((p) => p.code === 'ACTIVE1').name, '改名')
+})
+
+test('公司未配置许可时项目申请仍成功并补建停用许可', async () => {
+  await setLicenseCompanies([])
+  const before = db.state.projects.length
+  const res = await request('/api/project-applications', { method: 'POST', body: applicationPayload() })
+  assert.equal(res.status, 200, JSON.stringify(res.data))
+  assert.equal(db.state.projects.length, before + 1)
+  const created = (await readLicenseFile()).companies.find((row) => row.company_name === '演示公司')
+  assert.ok(created)
+  assert.equal(created.enabled, false)
+})
+
+test('公司未配置许可时登录并发校验被拒绝', async () => {
+  await setLicenseCompanies([])
+  await assert.rejects(
+    () => assertOnlineUserLimit('未配置公司'),
+    /未配置许可/,
+  )
+})
+
+test('公司许可未启用时登录并发校验被拒绝', async () => {
+  await setLicenseCompanies([{
+    id: 1, company_name: '演示公司', license_count: 0, project_count: 0, enabled: false,
+    effective_date: '2000-01-01', expiry_date: '2099-12-31',
+  }])
+  await assert.rejects(
+    () => assertOnlineUserLimit('演示公司'),
+    /未启用/,
+  )
+})
+
+test('公司许可未生效或已到期时登录并发校验被拒绝', async () => {
+  const license = {
+    id: 1, company_name: '演示公司', license_count: 0, project_count: 0, enabled: true,
+    effective_date: '2099-01-01', expiry_date: '2099-12-31',
+  }
+  await setLicenseCompanies([license])
+  await assert.rejects(() => assertOnlineUserLimit('演示公司'), /未生效/)
+  license.effective_date = '2000-01-01'
+  license.expiry_date = '2020-01-01'
+  await setLicenseCompanies([license])
+  await assert.rejects(() => assertOnlineUserLimit('演示公司'), /已到期/)
+})
+
+test('未指定公司主体时不参与公司许可校验', async () => {
+  await setLicenseCompanies([])
+  await assertOnlineUserLimit('')
+})
+
+test('从项目档案同步新增公司许可时默认停用', async () => {
+  db.state.projects.push(projectFixture({
+    code: 'SYNC1', name: '同步项目', company_name: '新同步公司', status: '已生效', enabled: true,
+  }))
+  const result = await syncCompaniesFromProjects()
+  assert.equal(result.created, 1)
+  const created = (await readLicenseFile()).companies.find((row) => row.company_name === '新同步公司')
+  assert.ok(created)
+  assert.equal(created.enabled, false)
+})
+
+test('项目申请自动建立公司许可时默认停用', async () => {
+  await setLicenseCompanies([])
+  const saved = await upsertCompanyLicense('自动建立公司')
+  assert.equal(saved.enabled, false)
+  const created = (await readLicenseFile()).companies.find((row) => row.company_name === '自动建立公司')
+  assert.ok(created)
+  assert.equal(created.enabled, false)
+})
+
+test('公司许可按 license_count 拦截同时在线用户', async () => {
+  await setLicenseCompanies([{
+    id: 1, company_name: '其他公司', license_count: 1, project_count: 0, enabled: true,
+    effective_date: '2000-01-01', expiry_date: '2099-12-31',
+  }])
+  db.state.sessions[0].login_project = 'ACTIVE1'
+  db.state.sessions[1].login_project = 'ACTIVE1'
+  await assert.rejects(
+    () => assertOnlineUserLimit('其他公司'),
+    /最多允许 1 个同时在线许可用户/,
+  )
+})
+
+test('项目档案新增不受公司许可启用和有效期限制', async () => {
+  const license = {
+    id: 1, company_name: '演示公司', project_count: 0, license_count: 0, enabled: true,
+    effective_date: '2099-01-01', expiry_date: '2099-12-31',
+  }
+  await setLicenseCompanies([license])
+  const future = await request('/api/archives/projects', {
+    method: 'POST', token: adminToken(),
+    body: { name: '未生效公司项目', company_name: '演示公司' },
+  })
+  assert.equal(future.status, 200, JSON.stringify(future.data))
+
+  license.effective_date = '2000-01-01'
+  license.expiry_date = '2020-01-01'
+  await setLicenseCompanies([license])
+  const expired = await request('/api/archives/projects', {
+    method: 'POST', token: adminToken(),
+    body: { name: '过期公司项目', company_name: '演示公司' },
+  })
+  assert.equal(expired.status, 200, JSON.stringify(expired.data))
 })
 
 test('管理员审核通过项目申请：项目生效并下推负责人账号', async () => {
@@ -1588,4 +1752,91 @@ test('首次登录强制改密：改密前业务接口被拦截，成功后恢�
     user.password_hash = originalHash
     user.must_change_password = originalFlag
   }
+})
+
+test('首次登录强制改密期间可取消并退出登录', async () => {
+  const user = db.state.users.find((u) => u.id === 1)
+  const originalFlag = user.must_change_password
+  user.must_change_password = true
+  try {
+    const blocked = await request('/api/archives/users', { token: adminToken() })
+    assert.equal(blocked.status, 403, JSON.stringify(blocked.data))
+    const canceled = await request('/api/auth/logout', { method: 'POST', token: adminToken() })
+    assert.equal(canceled.status, 200, JSON.stringify(canceled.data))
+    assert.equal(user.must_change_password, true)
+  } finally {
+    user.must_change_password = originalFlag
+  }
+})
+
+test('按钮权限只下发后端认可的可分配非菜单权限', async () => {
+  const { buttonPermsOfUser } = await import('../src/services/auth.js')
+  db.state.buttonDefs = ['ARCHIVE_CREATE', 'ARCHIVE_EDIT', 'ARCHIVE_DELETE', 'DASH_TODO']
+  db.state.buttonGrants = ['ARCHIVE_CREATE', 'DASH_TODO']
+  const configured = await buttonPermsOfUser({ role_code: 'R02', role_name: '项目经理' }, 'ALL')
+  assert.deepEqual(configured, ['ARCHIVE_CREATE'])
+
+  db.state.buttonGrants = []
+  const fallback = await buttonPermsOfUser({ role_code: 'R02', role_name: '项目经理' }, 'ALL')
+  assert.deepEqual(fallback, ['ARCHIVE_CREATE', 'ARCHIVE_DELETE', 'ARCHIVE_EDIT'])
+})
+
+test('同时拥有按钮权限和角色权限页签即可保存权限配置', async () => {
+  const { canWritePermissionData } = await import('../src/middleware/rbac.js')
+  let nextCalled = false
+  canWritePermissionData({
+    profile: { perms: ['SECURITY_TAB_BUTTON_DATA', 'SECURITY_TAB_MATRIX'] },
+  }, {}, () => { nextCalled = true })
+  assert.equal(nextCalled, true)
+
+  const statusCodes = []
+  const res = {
+    locals: {},
+    status(code) { statusCodes.push(code); return this },
+    json() { return this },
+  }
+  nextCalled = false
+  canWritePermissionData({ profile: { perms: ['SECURITY_TAB_BUTTON_DATA'] } }, res, () => {
+    nextCalled = true
+  })
+  assert.deepEqual(statusCodes, [403])
+  assert.equal(nextCalled, false)
+})
+
+test('同时拥有用户管理和角色页签即可维护用户与角色', async () => {
+  const { canWriteUsers, canWriteRoles } = await import('../src/middleware/rbac.js')
+  const profile = { perms: ['SECURITY_TAB_USERS', 'SECURITY_TAB_ROLES'] }
+  let nextCalled = 0
+  canWriteUsers({ profile }, {}, () => { nextCalled += 1 })
+  canWriteRoles({ profile }, {}, () => { nextCalled += 1 })
+  assert.equal(nextCalled, 2)
+
+  const statusCodes = []
+  const res = {
+    locals: {},
+    status(code) { statusCodes.push(code); return this },
+    json() { return this },
+  }
+  canWriteUsers({ profile: { perms: ['SECURITY_TAB_USERS'] } }, res, () => { nextCalled += 1 })
+  assert.deepEqual(statusCodes, [403])
+  assert.equal(nextCalled, 2)
+})
+
+test('公司许可部分更新保留未提交字段', async () => {
+  const { saveCompany } = await import('../src/services/license.js')
+  await setLicenseCompanies([{
+    id: 1, company_name: '演示公司', license_count: 7, project_count: 3, enabled: false,
+    effective_date: '2020-01-01', expiry_date: '2030-01-01', note: '原备注',
+  }])
+  const saved = await saveCompany({ id: 1, company_name: '演示公司' })
+  assert.equal(saved.license_count, 7)
+  assert.equal(saved.project_count, 3)
+  assert.equal(saved.enabled, false)
+  assert.equal(saved.note, '原备注')
+})
+
+test('监控查询拒绝超长公司筛选参数', async () => {
+  db.state.monitorPermsEnabled = true
+  const res = await request(`/api/monitor/status?company=${'x'.repeat(2001)}`, { token: adminToken() })
+  assert.equal(res.status, 400, JSON.stringify(res.data))
 })

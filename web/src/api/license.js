@@ -1,4 +1,4 @@
-import http from './http'
+import http, { downloadBlob } from './http'
 
 export const getRegistrationTexts = () => http.get('/license/registration-texts')
 export const getLicenseOverview = () => http.get('/license/overview')
@@ -12,3 +12,5 @@ export const listLicenseCompanies = () => http.get('/license/companies')
 export const syncLicenseCompanies = () => http.post('/license/companies/sync')
 export const saveLicenseCompany = (data) => http.post('/license/companies', data)
 export const deleteLicenseCompany = (id) => http.delete(`/license/companies/${id}`)
+// 导出加密许可文件（仅系统管理员）
+export const exportLicense = () => downloadBlob('/license/export')

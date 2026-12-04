@@ -1,15 +1,24 @@
 <script setup>
 // 用户与权限 → 许可管理：注册说明、收费版本、公司许可数
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { saveBlob } from '@/api/http'
 import { listProjects } from '@/api/archives'
 import {
   getLicenseOverview, saveRegistrationTexts, saveLicenseEdition, deleteLicenseEdition,
-  syncLicenseCompanies, saveLicenseCompany, deleteLicenseCompany,
+  syncLicenseCompanies, saveLicenseCompany, deleteLicenseCompany, exportLicense,
 } from '@/api/license'
 
 const loading = ref(false)
 const textSaving = ref(false)
+// 公司许可管理区块默认隐藏，仅按 Ctrl+H 显示（避免敏感许可信息直接暴露）；同时阻止浏览器历史快捷键。
+const companyCardVisible = ref(false)
+function onGlobalKeydown(e) {
+  if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'h') {
+    e.preventDefault()
+    companyCardVisible.value = !companyCardVisible.value
+  }
+}
 const overview = reactive({
   texts: { project_registration: '', user_registration: '' },
   editions: [],
@@ -28,7 +37,7 @@ const editingEdition = ref(false)
 const companyDialog = ref(false)
 const companySaving = ref(false)
 const companyForm = reactive({
-  id: null, company_name: '', edition_code: null, license_count: 0,
+  id: null, company_name: '', edition_code: null, license_count: 0, project_count: 0,
   effective_date: '', expiry_date: '', enabled: true, note: '',
 })
 const editingCompany = ref(false)
@@ -136,11 +145,12 @@ function openCompany(row = null) {
   Object.assign(companyForm, row
     ? {
       id: row.id, company_name: row.company_name, edition_code: row.edition_code,
-      license_count: row.license_count, effective_date: row.effective_date,
-      expiry_date: row.expiry_date, enabled: row.enabled, note: row.note || '',
+      license_count: row.license_count, project_count: row.project_count ?? 0,
+      effective_date: row.effective_date, expiry_date: row.expiry_date,
+      enabled: row.enabled, note: row.note || '',
     }
     : {
-      id: null, company_name: '', edition_code: null, license_count: 0,
+      id: null, company_name: '', edition_code: null, license_count: 0, project_count: 0,
       effective_date: todayString(), expiry_date: addOneYear(todayString()),
       enabled: true, note: '',
     })
@@ -183,17 +193,31 @@ async function removeCompany(row) {
   }
 }
 
+async function doExportLicense() {
+  try {
+    const blob = await exportLicense()
+    const name = saveBlob(blob, `issue-license-${new Date().toISOString().slice(0, 10)}.lic`)
+    ElMessage.success(`许可文件已导出：${name}`)
+  } catch (error) {
+    ElMessage.error(error.message || '许可文件导出失败')
+  }
+}
+
 async function syncCompanies() {
   try {
     const result = await syncLicenseCompanies()
-    ElMessage.success(result.created ? `已从项目档案同步 ${result.created} 家公司` : '没有新增公司')
+    ElMessage.success(result.created ? `已从项目档案同步 ${result.created} 家公司，新增记录默认为停用` : '没有新增公司')
     await loadAll()
   } catch (error) {
     ElMessage.error(error.message || '同步公司失败')
   }
 }
 
-onMounted(loadAll)
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown)
+  loadAll()
+})
+onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
 </script>
 
 <template>
@@ -220,6 +244,7 @@ onMounted(loadAll)
         <el-button type="primary" @click="openEdition()">新增版本</el-button>
         <span class="tip">公司许可配置中选择版本后，会自动带出该版本的默认许可数。</span>
       </div>
+      <div class="tip" style="margin-bottom:8px">版本中的“项目上限 / 在线用户上限”为容量参考，当前运行时仅校验公司许可数与公司项目数上限。</div>
       <el-table :data="overview.editions" size="small" border stripe>
         <el-table-column prop="code" label="编码" width="130" />
         <el-table-column prop="name" label="版本名称" width="140" />
@@ -230,10 +255,10 @@ onMounted(loadAll)
         <el-table-column label="默认许可数" width="120">
           <template #default="{ row }">{{ row.default_license_count === 0 ? '不限' : formatCount(row.default_license_count) }}</template>
         </el-table-column>
-        <el-table-column label="项目上限" width="100">
+        <el-table-column label="项目上限（参考）" width="120">
           <template #default="{ row }">{{ row.max_projects ? formatCount(row.max_projects) : '不限' }}</template>
         </el-table-column>
-        <el-table-column label="在线用户上限" width="120">
+        <el-table-column label="在线用户上限（参考）" width="140">
           <template #default="{ row }">{{ row.max_online_users ? formatCount(row.max_online_users) : '不限' }}</template>
         </el-table-column>
         <el-table-column label="启用" width="80">
@@ -251,11 +276,12 @@ onMounted(loadAll)
       </el-table>
     </el-card>
 
-    <el-card shadow="never" header="公司许可数管理">
+    <el-card v-show="companyCardVisible" shadow="never" header="公司许可数管理">
       <div class="toolbar">
         <el-button type="primary" @click="openCompany()">新增公司许可</el-button>
         <el-button @click="syncCompanies">从项目档案同步公司</el-button>
-        <span class="tip">许可数按公司维护；关联项目数来自项目档案中的公司名称。</span>
+        <el-button @click="doExportLicense">导出许可</el-button>
+        <span class="tip">许可数按公司维护；项目注册/新增不校验许可，未配置许可的公司会在登录时被拦截。关联项目数可在编辑弹窗调整并用于监控展示，点击“从项目档案同步公司”可按项目档案刷新，新增公司默认为停用，需确认后启用；“导出许可”下载的是加密许可文件，请妥善保管。</span>
       </div>
       <el-table :data="overview.companies" size="small" border stripe max-height="420">
         <el-table-column prop="company_name" label="公司名称" min-width="180" show-overflow-tooltip />
@@ -305,13 +331,13 @@ onMounted(loadAll)
         <el-form-item label="默认许可数">
           <el-input-number v-model="editionForm.default_license_count" :min="0" controls-position="right" />
         </el-form-item>
-        <el-form-item label="项目上限">
+        <el-form-item label="项目上限（参考）">
           <el-input-number v-model="editionForm.max_projects" :min="0" controls-position="right" />
-          <span class="tip" style="margin-left:8px">同一公司最多管理项目数，0 表示不限</span>
+          <span class="tip" style="margin-left:8px">容量参考，0 表示不限；当前运行时不按此值拦截</span>
         </el-form-item>
-        <el-form-item label="在线用户上限">
+        <el-form-item label="在线用户上限（参考）">
           <el-input-number v-model="editionForm.max_online_users" :min="0" controls-position="right" />
-          <span class="tip" style="margin-left:8px">同一公司最多同时在线用户数，0 表示不限</span>
+          <span class="tip" style="margin-left:8px">容量参考，0 表示不限；当前运行时不按此值拦截</span>
         </el-form-item>
         <el-form-item label="排序">
           <el-input-number v-model="editionForm.sort" controls-position="right" />
@@ -330,7 +356,7 @@ onMounted(loadAll)
       <el-form :model="companyForm" label-width="110px">
         <el-form-item label="公司名称" required>
           <el-select v-model="companyForm.company_name" filterable allow-create default-first-option clearable
-            style="width:100%" placeholder="可输入新公司名称">
+            maxlength="128" style="width:100%" placeholder="可输入新公司名称">
             <el-option v-for="item in companyOptions" :key="item.value" :value="item.value" :label="item.label" />
           </el-select>
         </el-form-item>
@@ -344,6 +370,10 @@ onMounted(loadAll)
         <el-form-item label="许可数">
           <el-input-number v-model="companyForm.license_count" :min="0" controls-position="right" style="width:180px" />
           <span class="tip" style="margin-left:8px">0 表示不限</span>
+        </el-form-item>
+        <el-form-item label="关联项目数">
+          <el-input-number v-model="companyForm.project_count" :min="0" controls-position="right" style="width:180px" />
+          <span class="tip" style="margin-left:8px">可按合同调整；同步项目档案时会刷新</span>
         </el-form-item>
         <el-form-item label="生效时间">
           <el-date-picker v-model="companyForm.effective_date" type="date" value-format="YYYY-MM-DD"
