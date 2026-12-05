@@ -43,7 +43,11 @@ npm run dev:web      # 前端 http://localhost:5173（/api 代理到 3000）
 | `npm run migrate` / `seed` | 执行数据库迁移 / 种子（生产受 `SEED_ON_BOOT` 控制） |
 | `./deploy/scripts/install.sh` | Docker 一键安装与首次初始化（详见 `docs/首次安装与初始化.md`） |
 | `npm run build` | 前端构建 → `public/`（后端同进程托管） |
+| `npm run release` | 生成 Docker 生产发布包（`dist/issuets-v<版本>-source/`，含初始化手册与 manifest） |
+| `npm run release:enterprise` | 同上，额外附带 `API契约.md` 与 `架构设计.md` |
 | `docker compose up -d --build` | 生产形态（redis: `--profile cache`，nginx: `--profile proxy`） |
+
+发版包按白名单复制源码与文档，排除 `.env`、证书、运行时数据与内部开发文档；`manifest.json` 记录每个文件的 SHA256。`docs/` 被 gitignore，故由脚本显式复制。命令行可覆盖版本：`node scripts/release.js --version=1.0.0`。
 
 ## 目录
 

@@ -10,6 +10,7 @@ config/app.*.env
 node_modules/
 
 # ============ 构建产物 ============
+dist/
 web/dist/
 server/dist/
 public/

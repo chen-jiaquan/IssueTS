@@ -14,6 +14,8 @@
     "migrate": "npm --prefix server run migrate",
     "seed": "npm --prefix server run seed",
     "build": "npm --prefix web run build",
+    "release": "node scripts/release.js",
+    "release:enterprise": "node scripts/release.js --enterprise",
     "test": "npm --prefix server test",
     "start": "npm --prefix server run start"
   }
