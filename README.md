@@ -49,6 +49,8 @@ npm run dev:web      # 前端 http://localhost:5173（/api 代理到 3000）
 
 发版包按白名单复制源码与文档，排除 `.env`、证书、运行时数据与内部开发文档；`manifest.json` 记录每个文件的 SHA256。`docs/` 被 gitignore，故由脚本显式复制。命令行可覆盖版本：`node scripts/release.js --version=1.0.0`。
 
+暂不配置 CI 时，按 `docs/手动发版清单.md` 逐步执行发版；执行过程中若有步骤或命令变化，需同步更新该手册。
+
 ## 目录
 
 ```

@@ -1,6 +1,6 @@
 {
   "name": "issue-tracker-server",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "问题跟踪系统 · Express 后端",
