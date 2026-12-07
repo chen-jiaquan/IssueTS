@@ -45,9 +45,9 @@ npm run dev:web      # 前端 http://localhost:5173（/api 代理到 3000）
 | `npm run build` | 前端构建 → `public/`（后端同进程托管） |
 | `npm run release` | 生成 Docker 生产发布包（`dist/issuets-v<版本>-source/`，含初始化手册与 manifest） |
 | `npm run release:enterprise` | 同上，额外附带 `API契约.md` 与 `架构设计.md` |
-| `docker compose up -d --build` | 生产形态（redis: `--profile cache`，nginx: `--profile proxy`） |
+| `docker compose up -d --build` | 生产形态（postgres + redis + app + nginx 默认全部启动） |
 
-发版包按白名单复制源码与文档，排除 `.env`、证书、运行时数据与内部开发文档；`manifest.json` 记录每个文件的 SHA256。`docs/` 被 gitignore，故由脚本显式复制。最小包输出 `dist/issuets-v<版本>-source/`，企业版输出 `dist/issuets-v<版本>-source-enterprise/`，两者不会互相覆盖。命令行可覆盖版本：`node scripts/release.js --version=1.0.0`。
+发版包按白名单复制源码与文档，排除 `.env`、证书、运行时数据与内部开发文档；`manifest.json` 记录每个文件的 SHA256。`docs/` 被 gitignore，故由脚本显式复制。最小包输出 `dist/issuets-v<版本>-source/`，企业版输出 `dist/issuets-v<版本>-source-enterprise/`，两者不会互相覆盖。命令行可覆盖版本：`node scripts/release.js --version=1.0.1`。
 
 暂不配置 CI 时，按 `docs/手动发版清单.md` 逐步执行发版；执行过程中若有步骤或命令变化，需同步更新该手册。
 
@@ -57,7 +57,7 @@ npm run dev:web      # 前端 http://localhost:5173（/api 代理到 3000）
 server/   Express 后端（routes→services→db 分层，无 controllers；migrations 版本化）
 web/      Vue3 前端（views/components/composables/store/api，主题三套）
 deploy/   Docker 入口脚本与 DB 等待探针
-nginx/    反代与静态托管配置（可选 profile）
+nginx/    反代与安全头配置（默认启用，静态资源由 app 托管）
 scripts/  构建/打包脚本
 docs/     规格文档（需求/架构/数据模型/API 契约/页面原型）
 config/   app.env.example 部署配置模板
@@ -69,7 +69,7 @@ config/   app.env.example 部署配置模板
 
 ## 生产部署：证书开关（TLS）
 
-`TLS_ENABLED` 是唯一开关，默认 `false`（HTTP，仅限本机或可信内网）。nginx 按该值选择 `nginx/nginx.conf`（HTTP）或 `nginx/nginx.ssl.conf`（HTTPS）；后端 Refresh Cookie 的 `Secure` 属性自动跟随该开关，如需单独覆盖可显式设置 `COOKIE_SECURE=true/false`。
+`TLS_ENABLED` 是唯一开关，默认 `false`（HTTP，nginx 对外监听 80，仅用于本机或可信内网）。nginx 按该值选择 `nginx/nginx.conf`（HTTP）或 `nginx/nginx.ssl.conf`（HTTPS）；后端 Refresh Cookie 的 `Secure` 属性自动跟随该开关，如需单独覆盖可显式设置 `COOKIE_SECURE=true/false`。
 
 证书固定在项目根目录 `certs/`，文件名必须为 `fullchain.pem`（证书链）与 `privkey.pem`（私钥）。这两个文件已被 `.gitignore` 排除，打包/提交时不会带上。
 
@@ -78,7 +78,7 @@ config/   app.env.example 部署配置模板
 ```powershell
 # .env
 TLS_ENABLED=false
-docker compose --profile proxy up -d --force-recreate
+docker compose up -d --force-recreate nginx app
 ```
 
 访问 `http://<主机>:80`（端口由 `NGINX_PORT` 控制）。此时 app 端口只绑定 `127.0.0.1`，不要对外暴露。
@@ -91,7 +91,7 @@ docker compose --profile proxy up -d --force-recreate
 TLS_ENABLED=true
 NGINX_SSL_PORT=443
 # 3. 重建 nginx（同时重启 app 以刷新 Cookie 的 Secure 属性）
-docker compose --profile proxy up -d --force-recreate
+docker compose up -d --force-recreate nginx app
 ```
 
 访问 `https://<主机>`，HTTP 80 自动跳转 HTTPS。若 `TLS_ENABLED=true` 但证书缺失或为空，nginx 容器会打印明确错误并拒绝启动，这是预期的安全行为；要么补齐证书，要么改回 `false`。
