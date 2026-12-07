@@ -34,6 +34,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
       PG_POOL_MAX: ${PG_POOL_MAX:-20}
       JWT_SECRET: ${JWT_SECRET}
+      LICENSE_FILE_SECRET: ${LICENSE_FILE_SECRET}
       COOKIE_SECURE: ${COOKIE_SECURE:-}
       TLS_ENABLED: ${TLS_ENABLED:-false}
       # 生产默认不写入演示种子；如需初始化，设为 true 并同时提供 SEED_PASSWORD_* 强口令
