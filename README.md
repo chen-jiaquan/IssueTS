@@ -47,7 +47,7 @@ npm run dev:web      # 前端 http://localhost:5173（/api 代理到 3000）
 | `npm run release:enterprise` | 同上，额外附带 `API契约.md` 与 `架构设计.md` |
 | `docker compose up -d --build` | 生产形态（redis: `--profile cache`，nginx: `--profile proxy`） |
 
-发版包按白名单复制源码与文档，排除 `.env`、证书、运行时数据与内部开发文档；`manifest.json` 记录每个文件的 SHA256。`docs/` 被 gitignore，故由脚本显式复制。命令行可覆盖版本：`node scripts/release.js --version=1.0.0`。
+发版包按白名单复制源码与文档，排除 `.env`、证书、运行时数据与内部开发文档；`manifest.json` 记录每个文件的 SHA256。`docs/` 被 gitignore，故由脚本显式复制。最小包输出 `dist/issuets-v<版本>-source/`，企业版输出 `dist/issuets-v<版本>-source-enterprise/`，两者不会互相覆盖。命令行可覆盖版本：`node scripts/release.js --version=1.0.0`。
 
 暂不配置 CI 时，按 `docs/手动发版清单.md` 逐步执行发版；执行过程中若有步骤或命令变化，需同步更新该手册。
 

@@ -17,7 +17,8 @@ const argValue = (name) => {
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
 const version = argValue('version') || pkg.version
 const enterprise = args.includes('--enterprise')
-const bundleName = `issuets-v${version}-source`
+// 企业版带独立后缀，避免覆盖最小客户包
+const bundleName = `issuets-v${version}-source${enterprise ? '-enterprise' : ''}`
 const outDir = path.join(root, 'dist', bundleName)
 const archive = path.join(root, 'dist', `${bundleName}.tar.gz`)
 
