@@ -1,5 +1,5 @@
-# 生产/部署编排：app + postgres + 可选 redis/nginx
-# 用法：docker compose up -d [--scale app=N]；可选服务：docker compose --profile cache --profile proxy up -d
+# 生产/部署编排：app + postgres + redis + nginx（redis/nginx 默认启用）
+# 用法：docker compose up -d [--scale app=N]；TLS 开启时 nginx 选择 HTTPS 配置
 services:
   postgres:
     image: docker.m.daocloud.io/library/postgres:14-alpine
@@ -40,11 +40,11 @@ services:
       # 生产默认不写入演示种子；如需初始化，设为 true 并同时提供 SEED_PASSWORD_* 强口令
       SEED_ON_BOOT: ${SEED_ON_BOOT:-false}
       SEED_PASSWORD_ADMIN: ${SEED_PASSWORD_ADMIN:-}
-      REDIS_ENABLED: ${REDIS_ENABLED:-false}
+      REDIS_ENABLED: ${REDIS_ENABLED:-true}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD}
-    # 不对外发布 app 端口；仅允许宿主机本地排障访问，外部流量走 nginx（proxy profile）。
+    # 不对外发布 app 端口；仅允许宿主机本地排障访问，外部流量默认走 nginx。
     ports:
       - "127.0.0.1:${APP_PORT:-3000}:3000"
     volumes:
@@ -55,8 +55,12 @@ services:
     image: docker.m.daocloud.io/library/redis:7-alpine
     container_name: issuests-redis-prod
     restart: unless-stopped
-    profiles: ["cache"]
     command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD}"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     volumes:
       - redisdata:/data
 
@@ -64,10 +68,9 @@ services:
     image: docker.m.daocloud.io/library/nginx:alpine
     container_name: issuests-nginx
     restart: unless-stopped
-    profiles: ["proxy"]
     depends_on:
       - app
-    entrypoint: ["/bin/sh", "/etc/nginx/issuests/nginx-entrypoint.sh"]
+    entrypoint: ["/bin/sh", "/usr/local/bin/nginx-entrypoint.sh"]
     environment:
       TLS_ENABLED: ${TLS_ENABLED:-false}
     ports:
@@ -76,6 +79,7 @@ services:
     volumes:
       - ./nginx:/etc/nginx/issuests:ro
       - ./certs:/etc/nginx/certs:ro
+      - ./deploy/nginx-entrypoint.sh:/usr/local/bin/nginx-entrypoint.sh:ro
 
 volumes:
   pgdata:

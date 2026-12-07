@@ -1,8 +1,8 @@
 #!/bin/sh
 # IssueTS 一键安装（Docker 生产部署）
 # 用法：./deploy/scripts/install.sh
-# 可选：ENABLE_CACHE=1 ENABLE_PROXY=1 ./deploy/scripts/install.sh
 # 行为：准备 .env → 补齐密钥 → 检测是否已初始化 → 首次初始化 → 等待健康 → 关闭种子开关
+# Redis 与 Nginx 已默认随 compose 启动，不再需要 ENABLE_CACHE / ENABLE_PROXY
 set -e
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -82,6 +82,10 @@ if [ -z "$(read_env_key POSTGRES_PASSWORD)" ]; then
   set_env_key POSTGRES_PASSWORD "$(gen_secret)"
   log "已生成 POSTGRES_PASSWORD"
 fi
+if [ -z "$(read_env_key REDIS_PASSWORD)" ]; then
+  set_env_key REDIS_PASSWORD "$(gen_secret)"
+  log "已生成 REDIS_PASSWORD"
+fi
 
 FRESH_INSTALL=0
 cfg_admin_pwd=${SEED_PASSWORD_ADMIN:-$(read_env_key SEED_PASSWORD_ADMIN)}
@@ -101,10 +105,7 @@ case "$(printf '%s' "$cfg_tls" | tr '[:upper:]' '[:lower:]')" in
     ;;
 esac
 
-# 通过 compose 命令行参数传递 profile，不修改 compose 文件
-set --
-if [ "${ENABLE_CACHE:-0}" = "1" ]; then set -- "$@" --profile cache; fi
-if [ "${ENABLE_PROXY:-0}" = "1" ]; then set -- "$@" --profile proxy; fi
+# Redis 与 Nginx 默认由 compose 启动，无需额外 profile 参数
 
 # 先起数据库，避免应用抢跑；同时用种子标记判断是否已有数据
 log "启动 PostgreSQL..."
@@ -123,8 +124,8 @@ else
   set_env_key SEED_ON_BOOT true
 fi
 
-log "启动应用服务..."
-docker compose "$@" up -d
+log "启动应用服务（postgres + redis + app + nginx）..."
+docker compose up -d
 wait_app
 
 if [ "$SEEDED" != "1" ]; then
@@ -135,18 +136,14 @@ fi
 
 # 关键：关闭种子开关并重建 app，避免后续重启把演示数据写回
 set_env_key SEED_ON_BOOT false
-docker compose "$@" up -d --force-recreate app
+docker compose up -d --force-recreate app
 wait_app
 
 log "安装完成"
-if [ "${ENABLE_PROXY:-0}" = "1" ]; then
-  case "$(printf '%s' "$cfg_tls" | tr '[:upper:]' '[:lower:]')" in
-    true|1|yes) printf '  访问地址：https://<主机>:%s/\n' "$cfg_ssl_port" ;;
-    *) printf '  访问地址：http://<主机>:%s/\n' "$cfg_nginx_port" ;;
-  esac
-else
-  printf '  访问地址：http://127.0.0.1:%s/（未启用 proxy，仅本机可访问）\n' "$cfg_app_port"
-fi
+case "$(printf '%s' "$cfg_tls" | tr '[:upper:]' '[:lower:]')" in
+  true|1|yes) printf '  访问地址：https://<主机>:%s/\n' "$cfg_ssl_port" ;;
+  *) printf '  访问地址：http://<主机>:%s/\n' "$cfg_nginx_port" ;;
+esac
 if [ "$FRESH_INSTALL" = "1" ]; then
   printf '  管理员账号：admin / %s\n' "$cfg_admin_pwd"
   printf '  该口令只显示这一次，首次登录会强制改密。\n'

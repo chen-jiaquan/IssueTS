@@ -1,6 +1,6 @@
 {
   "name": "issue-tracker",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "问题跟踪系统（Vue3 + Express + PostgreSQL，支持 Docker 与 Windows 部署）",
   "engines": {
