@@ -1,4 +1,4 @@
-# 多阶段构建：builder（前端构建+依赖安装）→ runtime（仅 node:24-alpine + 运行产物）
+# 多阶段构建：builder（前端构建+依赖安装）→ runtime（node:24-alpine + PG14 客户端）
 # 基础镜像走 DaoCloud 源（本机 Docker Hub 直连不通）
 FROM docker.m.daocloud.io/library/node:24-alpine AS builder
 
@@ -13,11 +13,18 @@ WORKDIR /build/server
 COPY server/package.json server/package-lock.json* ./
 RUN npm install --omit=dev --no-audit --no-fund
 
+FROM docker.m.daocloud.io/library/postgres:14-alpine AS pgclient
+
 FROM docker.m.daocloud.io/library/node:24-alpine AS runtime
 
 ENV NODE_ENV=production
 WORKDIR /app
-RUN apk add --no-cache postgresql-client
+# PG14 客户端二进制取自 postgres:14-alpine，避免 Alpine 默认 PG19 客户端与 PG14 服务端不兼容
+RUN apk add --no-cache libcrypto3 libssl3 zlib krb5-libs libldap cyrus-sasl keyutils
+COPY --from=pgclient /usr/local/bin/pg_dump /usr/local/bin/pg_dump
+COPY --from=pgclient /usr/local/bin/pg_restore /usr/local/bin/pg_restore
+COPY --from=pgclient /usr/local/lib/libpq.so.5* /usr/local/lib/
+ENV LD_LIBRARY_PATH=/usr/local/lib
 
 COPY --from=builder /build/server/node_modules ./server/node_modules
 COPY server/ ./server/
