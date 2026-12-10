@@ -147,7 +147,7 @@ function createDb() {
   const userRow = (u) => pick(u, USER_COLS)
   const noticeRow = (n) => pick(n, [
     'id', 'type', 'title', 'content', 'date', 'pinned', 'created_by', 'created_at',
-    'projects', 'recipients', 'groups', 'issue_seq',
+    'projects', 'recipients', 'groups', 'issue_seq', 'plan_id',
   ])
 
   function query(sql, params = []) {
@@ -545,12 +545,12 @@ function createDb() {
       return rowsOf(state.notices.map((n) => ({ id: n.id })))
     }
     if (s.startsWith('INSERT INTO notices')) {
-      const [id, type, title, content, createdBy, projects, recipients, issueSeq, recipientCodes] = params
+      const [id, type, title, content, createdBy, projects, recipients, issueSeq, recipientCodes, planId] = params
       const notice = {
         id, type, title, content, date: new Date().toISOString().slice(0, 10), pinned: false,
         created_by: createdBy, created_at: new Date().toISOString(), projects: asArray(projects),
         recipients: asArray(recipients), recipient_codes: asArray(recipientCodes || []),
-        groups: [], issue_seq: issueSeq ?? null,
+        groups: [], issue_seq: issueSeq ?? null, plan_id: planId ?? null,
       }
       state.notices.push(notice)
       return rowsOf([{ id: notice.id }])
@@ -1566,6 +1566,7 @@ test('项目计划新增负责人时只通知新负责人', async () => {
   assert.deepEqual(notice.recipient_codes, ['P004'])
   assert.deepEqual(notice.projects, ['DMS-2026'])
   assert.equal(notice.issue_seq, null)
+  assert.equal(notice.plan_id, 'p1')
 })
 
 test('项目计划变更负责人时只通知新负责人', async () => {
@@ -1578,6 +1579,7 @@ test('项目计划变更负责人时只通知新负责人', async () => {
   assert.deepEqual(notice.recipient_codes, ['P004'])
   assert.ok(!notice.recipient_codes.includes('P900'))
   assert.ok(!notice.recipient_codes.includes('P009'))
+  assert.equal(notice.plan_id, 'p1')
 })
 
 test('项目计划负责人未变更或为空时不发送提醒', async () => {

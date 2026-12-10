@@ -152,11 +152,11 @@ export async function alerts(scope, filters = {}, profile = null) {
   for (const group of effectiveRules('overdue')) {
     const c = projectClause(group)
     const { rows } = await pool.query(
-      `SELECT seq, "desc", plan_end FROM issues i
+      `SELECT project, seq, "desc", plan_end FROM issues i
        WHERE ${w.sql} AND ${c.sql} AND i.plan_end < CURRENT_DATE AND i.status NOT IN ('已解决','关闭')
        ORDER BY i.plan_end`, [...w.params, c.param])
     for (const r of rows) {
-      out.push({ type: 'overdue', level: 'high',
+      out.push({ type: 'overdue', module: 'issue', project: r.project, level: 'high',
         text: `问题 #${r.seq} 预计完成 ${ymd(r.plan_end)} 已过期且未关闭`, issueSeq: r.seq })
     }
   }
@@ -164,11 +164,11 @@ export async function alerts(scope, filters = {}, profile = null) {
   for (const group of effectiveRules('highPause')) {
     const c = projectClause(group)
     const { rows } = await pool.query(
-      `SELECT seq, "desc", priority, status FROM issues i
+      `SELECT project, seq, "desc", priority, status FROM issues i
        WHERE ${w.sql} AND ${c.sql} AND i.priority IN ('C','H') AND i.status IN ('未开始','暂停')
        ORDER BY i.seq`, [...w.params, c.param])
     for (const r of rows) {
-      out.push({ type: 'highPause', level: 'mid',
+      out.push({ type: 'highPause', module: 'issue', project: r.project, level: 'mid',
         text: `问题 #${r.seq} ${r.desc}：高优先级（${r.priority}）且状态为「${r.status}」，长期未推进`, issueSeq: r.seq })
     }
   }
@@ -177,13 +177,14 @@ export async function alerts(scope, filters = {}, profile = null) {
     const c = projectClause(group)
     const days = group.rule.days || 7
     const { rows } = await pool.query(
-      `SELECT seq, "desc" FROM issues i
+      `SELECT project, seq, "desc" FROM issues i
        WHERE ${w.sql} AND ${c.sql} AND i.customer_test = '是' AND i.status = '已解决'
          AND i.customer_test_done IS NULL
          AND i.resolved_at <= CURRENT_DATE - $${c.dayIdx}::int
        ORDER BY i.resolved_at`, [...w.params, c.param, days])
     for (const r of rows) {
-      out.push({ type: 'custTest', level: 'low', text: `问题 #${r.seq} ${r.desc}：已解决但客户测试超 ${days} 天未完成`, issueSeq: r.seq })
+      out.push({ type: 'custTest', module: 'issue', project: r.project, level: 'low',
+        text: `问题 #${r.seq} ${r.desc}：已解决但客户测试超 ${days} 天未完成`, issueSeq: r.seq })
     }
   }
 
@@ -191,12 +192,12 @@ export async function alerts(scope, filters = {}, profile = null) {
     const c = projectClause(group)
     const days = group.rule.days || 14
     const { rows } = await pool.query(
-      `SELECT seq, "desc", priority FROM issues i
+      `SELECT project, seq, "desc", priority FROM issues i
        WHERE ${w.sql} AND ${c.sql} AND i.priority IN ('C','H') AND i.status NOT IN ('已解决','关闭')
          AND i.reported_at <= CURRENT_DATE - $${c.dayIdx}::int
        ORDER BY i.reported_at`, [...w.params, c.param, days])
     for (const r of rows) {
-      out.push({ type: 'unresolvedHigh', level: 'high',
+      out.push({ type: 'unresolvedHigh', module: 'issue', project: r.project, level: 'high',
         text: `问题 #${r.seq} ${r.desc}：高优先级（${r.priority}）已登记超 ${days} 天仍未解决`, issueSeq: r.seq })
     }
   }
@@ -205,13 +206,13 @@ export async function alerts(scope, filters = {}, profile = null) {
     const c = projectClause(group)
     const days = group.rule.days || 7
     const { rows } = await pool.query(
-      `SELECT seq, "desc" FROM issues i
+      `SELECT project, seq, "desc" FROM issues i
        WHERE ${w.sql} AND ${c.sql}
          AND COALESCE(i.owner_code, '') = '' AND (i.owner IS NULL OR btrim(i.owner) = '')
          AND i.reported_at <= CURRENT_DATE - $${c.dayIdx}::int
        ORDER BY i.reported_at`, [...w.params, c.param, days])
     for (const r of rows) {
-      out.push({ type: 'noOwner', level: 'mid',
+      out.push({ type: 'noOwner', module: 'issue', project: r.project, level: 'mid',
         text: `问题 #${r.seq} ${r.desc}：已登记超 ${days} 天仍未指定负责人`, issueSeq: r.seq })
     }
   }
@@ -225,11 +226,11 @@ export async function alerts(scope, filters = {}, profile = null) {
   for (const group of effectiveRules('planOverdue')) {
     const c = planClause(group)
     const { rows } = await pool.query(
-      `SELECT id, title, end_date FROM project_plans p
+      `SELECT project, id, title, end_date FROM project_plans p
        WHERE ${pw.sql} AND ${c.sql} AND p.end_date < CURRENT_DATE AND p.actual_end_date IS NULL
        ORDER BY p.end_date`, [...pw.params, c.param])
     for (const r of rows) {
-      out.push({ type: 'planOverdue', module: 'plan', level: 'high',
+      out.push({ type: 'planOverdue', module: 'plan', project: r.project, level: 'high',
         text: `计划「${r.title}」预计完成 ${ymd(r.end_date)} 已过期且未完成`, planId: r.id })
     }
   }
@@ -238,13 +239,13 @@ export async function alerts(scope, filters = {}, profile = null) {
     const c = planClause(group)
     const days = group.rule.days || 7
     const { rows } = await pool.query(
-      `SELECT id, title FROM project_plans p
+      `SELECT project, id, title FROM project_plans p
        WHERE ${pw.sql} AND ${c.sql}
          AND COALESCE(p.owner_code, '') = '' AND (p.owner IS NULL OR btrim(p.owner) = '')
          AND COALESCE(p.start_date, p.created_at::date) <= CURRENT_DATE - $${c.dayIdx}::int
        ORDER BY p.created_at`, [...pw.params, c.param, days])
     for (const r of rows) {
-      out.push({ type: 'planNoOwner', module: 'plan', level: 'mid',
+      out.push({ type: 'planNoOwner', module: 'plan', project: r.project, level: 'mid',
         text: `计划「${r.title}」已超过 ${days} 天仍未指定负责人`, planId: r.id })
     }
   }
@@ -252,12 +253,12 @@ export async function alerts(scope, filters = {}, profile = null) {
   for (const group of effectiveRules('planNotStarted')) {
     const c = planClause(group)
     const { rows } = await pool.query(
-      `SELECT id, title, start_date FROM project_plans p
+      `SELECT project, id, title, start_date FROM project_plans p
        WHERE ${pw.sql} AND ${c.sql} AND p.start_date <= CURRENT_DATE
          AND p.actual_start_date IS NULL AND p.status = '未开始'
        ORDER BY p.start_date`, [...pw.params, c.param])
     for (const r of rows) {
-      out.push({ type: 'planNotStarted', module: 'plan', level: 'mid',
+      out.push({ type: 'planNotStarted', module: 'plan', project: r.project, level: 'mid',
         text: `计划「${r.title}」计划开始 ${ymd(r.start_date)} 但仍未开始`, planId: r.id })
     }
   }
@@ -266,13 +267,13 @@ export async function alerts(scope, filters = {}, profile = null) {
     const c = planClause(group)
     const days = group.rule.days || 7
     const { rows } = await pool.query(
-      `SELECT id, title, completion_rate FROM project_plans p
+      `SELECT project, id, title, completion_rate FROM project_plans p
        WHERE ${pw.sql} AND ${c.sql} AND p.actual_start_date IS NOT NULL AND p.actual_end_date IS NULL
          AND p.actual_start_date <= CURRENT_DATE - $${c.dayIdx}::int
          AND COALESCE(p.completion_rate, 0) < 50
        ORDER BY p.actual_start_date`, [...pw.params, c.param, days])
     for (const r of rows) {
-      out.push({ type: 'planStalled', module: 'plan', level: 'low',
+      out.push({ type: 'planStalled', module: 'plan', project: r.project, level: 'low',
         text: `计划「${r.title}」已开始超 ${days} 天，完成率仅 ${Number(r.completion_rate || 0)}%`, planId: r.id })
     }
   }
@@ -318,7 +319,7 @@ export async function listNotices(profile, scope) {
   }
   const { rows } = await pool.query(
     `SELECT n.id, n.type, n.title, n.content, n.date, n.pinned, n.created_by, n.created_at,
-            n.projects, n.recipients, n.recipient_codes, n."groups", n.issue_seq
+            n.projects, n.recipients, n.recipient_codes, n."groups", n.issue_seq, n.plan_id
      FROM notices n
      WHERE ${projectClause} AND ${audienceClause}
      ORDER BY n.pinned DESC, n.date DESC NULLS LAST, n.id`, params)

@@ -203,6 +203,11 @@ const alertGroups = computed(() => {
     .filter(([, items]) => items.length)
     .map(([key, items]) => ({ key, items, label: ALERT_CATEGORIES.find((c) => c.key === key)?.label || '其他预警' }))
 })
+const alertTab = ref('')
+watch(alertGroups, (groups) => {
+  if (!groups.some((g) => g.key === alertTab.value)) alertTab.value = groups[0]?.key || ''
+}, { immediate: true })
+
 const aggTodos = ref([])
 const aggTab = ref('问题')
 // 通知和待办同样跟随统计口径（所选项目）过滤；全员记录在任何口径下都可见
@@ -212,6 +217,49 @@ const inStatScope = (row) => {
   return projects.length === 0 || projects.some((p) => filter.project.includes(p))
 }
 const scopedNotices = computed(() => notices.value.filter(inStatScope))
+
+// 通知公告按类型分页签：类型来自启用的通知类型字典，同时兼容历史数据中已不在字典里的类型。
+const noticeTypeTab = ref('全部')
+const noticeTypeOf = (n) => n.type || '未分类'
+const noticeTabTypes = computed(() => {
+  const names = new Set(['全部'])
+  for (const t of noticeTypes.value) if (t?.name) names.add(t.name)
+  for (const n of scopedNotices.value) names.add(noticeTypeOf(n))
+  return [...names]
+})
+const noticeCounts = computed(() => {
+  const c = { 全部: scopedNotices.value.length }
+  for (const t of noticeTabTypes.value) if (t !== '全部') c[t] = 0
+  for (const n of scopedNotices.value) c[noticeTypeOf(n)] = (c[noticeTypeOf(n)] || 0) + 1
+  return c
+})
+watch(noticeTabTypes, (types) => {
+  if (!types.includes(noticeTypeTab.value)) noticeTypeTab.value = '全部'
+}, { immediate: true })
+const tabNotices = computed(() => noticeTypeTab.value === '全部'
+  ? scopedNotices.value
+  : scopedNotices.value.filter((n) => noticeTypeOf(n) === noticeTypeTab.value))
+
+// 通知公告展示口径：主区只放一个月内和置顶提醒，更早的进入历史列表。
+function noticeDateValue(n) {
+  const raw = n.date || n.created_at
+  if (!raw) return new Date(0)
+  const s = String(raw).slice(0, 10)
+  const [y, m, d] = s.split('-').map(Number)
+  if (y && m && d) return new Date(y, m - 1, d)
+  const parsed = new Date(raw)
+  return Number.isNaN(parsed.getTime()) ? new Date(0) : parsed
+}
+const recentNoticeCutoff = computed(() => {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  d.setMonth(d.getMonth() - 1)
+  return d
+})
+const isRecentNotice = (n) => !!n.pinned || noticeDateValue(n) >= recentNoticeCutoff.value
+const featuredNotices = computed(() => tabNotices.value.filter(isRecentNotice))
+const historyNotices = computed(() => tabNotices.value.filter((n) => !isRecentNotice(n)))
+
 const scopedTodos = computed(() => todos.value.filter(inStatScope))
 const scopedAggTodos = computed(() => aggTodos.value.filter(inStatScope))
 const aggGroups = computed(() => {
@@ -420,8 +468,11 @@ const goPlans = (extra = {}) => {
   router.push({ path: '/plan', query: q })
 }
 const openAlert = (item) => {
-  if (item.planId) return goPlans({ id: item.planId })
-  return goIssues(drillQuery({ seq: item.issueSeq }))
+  const project = item.project || ''
+  if (item.module === 'plan' || item.planId) {
+    return router.push({ path: '/plan', query: { project, id: item.planId } })
+  }
+  return router.push({ path: '/issues', query: { seq: item.issueSeq, project, locate: '1' } })
 }
 const goTodoList = () => router.push({
   path: '/todo-list',
@@ -568,10 +619,14 @@ function locateAggregate(row) {
     router.push({ path: '/plan', query: { project: row.projects?.[0] || '', wbs: row.ref_no, id: row.ref } })
   }
 }
-const openIssueNotice = (n) => {
-  if (!n.issue_seq) return
-  router.push({ path: '/issues', query: { seq: n.issue_seq, project: n.projects?.[0] || '', locate: '1' } })
+function openLinkedNotice(n) {
+  if (n.issue_seq) {
+    router.push({ path: '/issues', query: { seq: n.issue_seq, project: n.projects?.[0] || '', locate: '1' } })
+  } else if (n.plan_id) {
+    router.push({ path: '/plan', query: { project: n.projects?.[0] || '', id: n.plan_id } })
+  }
 }
+const canViewAlert = (a) => (a.module === 'plan' || a.planId ? auth.has('PLAN_VIEW') : auth.has('ISSUE_VIEW'))
 
 async function doLogout() {
   await auth.logout()
@@ -822,20 +877,20 @@ onMounted(async () => {
           <div class="hd"><span>预警事项</span><el-tag size="small" type="danger" effect="plain">{{ alerts.length }}</el-tag></div>
         </template>
         <div v-if="!alerts.length" class="empty">暂无预警</div>
-        <div v-for="g in alertGroups" :key="g.key" class="alert-group">
-          <div class="alert-group-hd">
-            <span>{{ g.label }}</span>
-            <el-tag size="small" effect="plain">{{ g.items.length }}</el-tag>
-          </div>
-          <CollapsibleList :items="g.items" :limit="6" empty-text="暂无该分类预警">
-            <template #item="{ item }">
-              <div class="alert-item" @click="openAlert(item)">
-                <el-tag size="small" :type="LEVEL[item.level]?.type || 'info'">{{ LEVEL[item.level]?.text || item.level }}</el-tag>
-                <span class="alert-text">{{ item.text }}</span>
-              </div>
-            </template>
-          </CollapsibleList>
-        </div>
+        <el-tabs v-else v-model="alertTab" class="alert-tabs">
+          <el-tab-pane v-for="g in alertGroups" :key="g.key" :name="g.key">
+            <template #label>{{ g.label }}（{{ g.items.length }}）</template>
+            <CollapsibleList :items="g.items" :limit="6" empty-text="暂无该分类预警">
+              <template #item="{ item }">
+                <div class="alert-item">
+                  <el-tag size="small" :type="LEVEL[item.level]?.type || 'info'">{{ LEVEL[item.level]?.text || item.level }}</el-tag>
+                  <span class="alert-text">{{ item.text }}</span>
+                  <el-button v-if="canViewAlert(item)" link size="small" type="primary" class="alert-view" @click.stop="openAlert(item)">查看</el-button>
+                </div>
+              </template>
+            </CollapsibleList>
+          </el-tab-pane>
+        </el-tabs>
       </el-card>
 
       <!-- 通知公告 -->
@@ -846,7 +901,12 @@ onMounted(async () => {
             <el-button v-if="auth.hasButton('DASH_NOTICE')" size="small" type="primary" plain @click="openNotice()">新增</el-button>
           </div>
         </template>
-        <CollapsibleList :items="scopedNotices" :limit="6" empty-text="暂无通知">
+        <el-tabs v-model="noticeTypeTab" class="notice-tabs">
+          <el-tab-pane v-for="t in noticeTabTypes" :key="t" :name="t">
+            <template #label>{{ t }}（{{ noticeCounts[t] || 0 }}）</template>
+          </el-tab-pane>
+        </el-tabs>
+        <CollapsibleList :items="featuredNotices" :limit="6" empty-text="暂无该类型通知">
           <template #item="{ item: n }">
             <div :key="n.id" class="notice-item">
               <div class="notice-main">
@@ -862,7 +922,8 @@ onMounted(async () => {
                 <div v-if="n.content" class="notice-content">{{ n.content }}</div>
               </div>
               <div class="notice-ops">
-                <el-button v-if="n.issue_seq" link size="small" type="primary" @click="openIssueNotice(n)">查看问题</el-button>
+                <el-button v-if="n.issue_seq" link size="small" type="primary" @click="openLinkedNotice(n)">查看问题</el-button>
+                <el-button v-else-if="n.plan_id" link size="small" type="primary" @click="openLinkedNotice(n)">查看计划</el-button>
                 <template v-if="auth.hasButton('DASH_NOTICE')">
                   <el-button link size="small" @click="openNotice(n)">编辑</el-button>
                   <el-button link size="small" type="danger" @click="removeNotice(n)">删除</el-button>
@@ -871,6 +932,36 @@ onMounted(async () => {
             </div>
           </template>
         </CollapsibleList>
+        <el-collapse v-if="historyNotices.length" class="notice-history">
+          <el-collapse-item name="history" :title="`历史公告（一个月以前，${historyNotices.length} 条）`">
+            <CollapsibleList :items="historyNotices" :limit="10" empty-text="暂无历史公告">
+              <template #item="{ item: n }">
+                <div :key="n.id" class="notice-item">
+                  <div class="notice-main">
+                    <div class="notice-title">
+                      <el-tag v-if="n.pinned" size="small" type="danger" effect="dark" style="margin-right:6px">置顶</el-tag>
+                      <el-tag v-for="p in (n.projects || [])" :key="p" size="small" effect="plain" style="margin-right:6px">{{ p }}</el-tag>
+                      <el-tag v-if="n.type" size="small" effect="plain" style="margin-right:6px">{{ n.type }}</el-tag>
+                      {{ n.title }}
+                    </div>
+                    <div class="notice-meta">
+                      {{ fmtDate(n.date) }} · {{ n.created_by || '系统' }}<template v-if="noticeAudience(n)"> · {{ noticeAudience(n) }}</template>
+                    </div>
+                    <div v-if="n.content" class="notice-content">{{ n.content }}</div>
+                  </div>
+                  <div class="notice-ops">
+                    <el-button v-if="n.issue_seq" link size="small" type="primary" @click="openLinkedNotice(n)">查看问题</el-button>
+                    <el-button v-else-if="n.plan_id" link size="small" type="primary" @click="openLinkedNotice(n)">查看计划</el-button>
+                    <template v-if="auth.hasButton('DASH_NOTICE')">
+                      <el-button link size="small" @click="openNotice(n)">编辑</el-button>
+                      <el-button link size="small" type="danger" @click="removeNotice(n)">删除</el-button>
+                    </template>
+                  </div>
+                </div>
+              </template>
+            </CollapsibleList>
+          </el-collapse-item>
+        </el-collapse>
       </el-card>
 
       <!-- 待办事项：问题 / 计划 / 手工分类聚合 -->
@@ -1098,15 +1189,17 @@ onMounted(async () => {
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
 .hd { display: flex; justify-content: space-between; align-items: center; }
 .empty { color: var(--el-text-color-disabled); font-size: 13px; padding: 12px 0; }
-.alert-group + .alert-group { margin-top: 10px; }
-.alert-group-hd { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--el-text-color-primary); margin-bottom: 4px; }
-.alert-item { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-bottom: 1px dashed var(--el-border-color-lighter); cursor: pointer; }
-.alert-text { font-size: 13px; line-height: 1.5; }
+.alert-tabs :deep(.el-tabs__header) { margin-bottom: 6px; }
+.alert-item { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-bottom: 1px dashed var(--el-border-color-lighter); }
+.alert-text { flex: 1; font-size: 13px; line-height: 1.5; }
+.alert-view { flex: none; margin-left: auto; }
+.notice-tabs :deep(.el-tabs__header) { margin-bottom: 6px; }
 .notice-item { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px dashed var(--el-border-color-lighter); }
 .notice-title { font-size: 14px; font-weight: 500; }
 .notice-meta { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 2px; }
 .notice-content { font-size: 13px; margin-top: 4px; color: var(--el-text-color-regular); }
 .notice-ops { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.notice-history { margin-top: 8px; border-top: 1px solid var(--el-border-color-lighter); }
 .todo-item { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-bottom: 1px dashed var(--el-border-color-lighter); }
 .todo-item.done .todo-text, .todo-text.done { text-decoration: line-through; color: var(--el-text-color-disabled); }
 .todo-main { flex: 1; }

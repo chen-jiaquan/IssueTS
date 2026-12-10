@@ -29,7 +29,7 @@ const excerpt = (issue) => {
   return desc ? `「${desc}」` : ''
 }
 
-export async function createIssueNotice({ issue, recipients, recipientCodes, title, content, actor }, client = pool) {
+export async function createIssueNotice({ issue, recipients, recipientCodes, title, content, actor, planId = null }, client = pool) {
   const names = unique(Array.isArray(recipients) ? recipients : [recipients])
   const codes = unique(Array.isArray(recipientCodes) ? recipientCodes : [recipientCodes])
   if (!names.length && !codes.length) return null
@@ -55,10 +55,11 @@ export async function createIssueNotice({ issue, recipients, recipientCodes, tit
   const body = [excerpt(issue), content].filter(Boolean).join(' ')
   const { rows } = await client.query(
     `INSERT INTO notices(id, type, title, content, date, pinned, created_by, projects, recipients, issue_seq,
-                         recipient_codes, "groups")
-     VALUES ($1,$2,$3,$4,CURRENT_DATE,false,$5,$6::text[],$7::text[],$8,$9::text[],'{}'::text[]) RETURNING id`,
+                         recipient_codes, "groups", plan_id)
+     VALUES ($1,$2,$3,$4,CURRENT_DATE,false,$5,$6::text[],$7::text[],$8,$9::text[],'{}'::text[],$10)
+     RETURNING id`,
     [id, type, title, body, text(actor) || null, text(issue?.project) ? [text(issue.project)] : [],
-      people, text(issue?.seq) || null, peopleCodes])
+      people, text(issue?.seq) || null, peopleCodes, text(planId) || null])
   return rows[0] ?? null
 }
 
@@ -138,8 +139,9 @@ export async function notifyPlanOwnerChange({ oldPlan, plan, actor }, client = p
   if (!afterKey || (oldPlan && beforeKey === afterKey)) return null
   const no = text(plan?.seq_no) || '无'
   return createIssueNotice({
-    // 不传 seq，避免工作台把计划提醒误判为“查看问题”消息。
+    // 不传 issue seq；计划提醒用 plan_id 单独关联，避免误判为“查看问题”消息。
     issue: { project: plan?.project },
+    planId: text(plan?.id),
     recipients: [refName(plan, 'owner')],
     recipientCodes: [text(plan?.owner_code) || afterKey],
     title: oldPlan ? `项目计划「${text(plan?.title)}」负责人已变更` : `项目计划「${text(plan?.title)}」已分配负责人给你`,
