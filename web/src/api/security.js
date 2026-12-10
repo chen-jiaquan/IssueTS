@@ -47,8 +47,6 @@ export const getDefaultUserPassword = (project, reveal = false) => {
 }
 export const putDefaultUserPassword = (value, projects) =>
   http.put('/config/settings/default-user-password', { value, projects })
-export const getCodeRuleFields = (type) =>
-  http.get('/config/settings/code-rule-fields', { params: { type } })
 export const getCodeRules = (project) => http.get('/config/settings/code-rules', projectParams(project))
 export const putCodeRules = (data) => http.put('/config/settings/code-rules', data)
 export const getTodoDueDays = (project) => http.get('/config/settings/todo-due-days', projectParams(project))

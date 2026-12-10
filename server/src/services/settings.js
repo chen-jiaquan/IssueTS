@@ -3,8 +3,8 @@ import { pool } from '../db/pool.js'
 import { HttpError, ERR } from '../utils/resp.js'
 import { isSystemAdminRole } from '../middleware/scope.js'
 import {
-  CODE_RULE_FIELD_OPTIONS, CODE_RULE_FIELD_TOKENS, CODE_RULE_FIELD_TOKENS_BY_TYPE,
-  CODE_RULE_GLOBAL_LOCKED_TOKENS, DEFAULT_CODE_RULE_CONFIGS, DEFAULT_CODE_RULES,
+  CODE_RULE_FIELD_OPTIONS, CODE_RULE_MIDDLE_PATTERN,
+  DEFAULT_CODE_RULE_CONFIGS, DEFAULT_CODE_RULES,
   codeRuleConfigToPattern, codeRulePatternToConfig,
 } from '../constants/codeRules.js'
 import { parseProjectFilter } from '../utils/projectFilter.js'
@@ -165,7 +165,8 @@ function parseTodoStatuses(raw) {
 
 export const listCodeRuleFields = (type) => CODE_RULE_FIELD_OPTIONS[type] || []
 
-// 结构化规则校验：开头字母 + 当前单据可选字段 + 流水号位数。
+// 结构化规则校验：开头字母 + 中间固定字符（1~6 位数字或字母）+ 流水号位数。
+// type 仅为兼容旧调用保留，中间配置不再区分单据类型。
 export function assertCodeRuleConfig(raw, label = '编码规则', type = null) {
   const config = typeof raw === 'string' ? codeRulePatternToConfig(raw) : raw
   if (!config) throw new HttpError(400, ERR.VALIDATION, `${label}格式非法`, [{ field: label }])
@@ -173,19 +174,16 @@ export function assertCodeRuleConfig(raw, label = '编码规则', type = null) {
   if (!/^[A-Z]{1,8}$/.test(prefix)) {
     throw new HttpError(400, ERR.VALIDATION, `${label}的开头字母须为 1~8 位字母`, [{ field: label }])
   }
-  const fields = Array.isArray(config.fields) ? [...new Set(config.fields)] : []
-  if (!fields.length || fields.length > 5) {
-    throw new HttpError(400, ERR.VALIDATION, `${label}请选择 1~5 个字段`, [{ field: label }])
-  }
-  const allowed = CODE_RULE_FIELD_TOKENS_BY_TYPE[type] || CODE_RULE_FIELD_TOKENS
-  if (fields.some((f) => !allowed.includes(f))) {
-    throw new HttpError(400, ERR.VALIDATION, `${label}含当前单据不可选字段`, [{ field: label }])
+  // 历史存储值在读取时已由 codeRulePatternToConfig 转成 middle，这里按新口径严格校验。
+  const middle = String(config.middle ?? '').trim()
+  if (!CODE_RULE_MIDDLE_PATTERN.test(middle)) {
+    throw new HttpError(400, ERR.VALIDATION, `${label}的中间配置须为 1~6 位数字或字母`, [{ field: label }])
   }
   const seqLength = Number(config.seqLength)
   if (!Number.isInteger(seqLength) || seqLength < 1 || seqLength > 10) {
     throw new HttpError(400, ERR.VALIDATION, `${label}的流水号位数须为 1~10`, [{ field: label }])
   }
-  return { prefix, fields, seqLength }
+  return { prefix, middle, seqLength }
 }
 
 // 兼容历史字符串规则；新配置以 JSON 存储，读取时统一转成生成器可用的规则串。
@@ -225,15 +223,6 @@ export async function setCodeRules(payload = {}, { projects, req } = {}) {
   const targetProjects = normalizeProjects(projects)
   const entries = Object.entries(CODE_RULE_KEYS).map(([type, key]) => {
     const config = assertCodeRuleConfig(payload[type], labels[type], type)
-    if (!targetProjects.length) {
-      const locked = CODE_RULE_GLOBAL_LOCKED_TOKENS[type] || []
-      const missing = locked.filter((token) => !config.fields.includes(token))
-      if (missing.length) {
-        throw new HttpError(400, ERR.VALIDATION,
-          `${labels[type]}全局默认必须包含项目字段，不能移除`, [{ field: labels[type] }])
-      }
-      config.fields = [...config.fields, ...locked.filter((token) => !config.fields.includes(token))]
-    }
     return [key, JSON.stringify(config)]
   })
   await Promise.all(entries.map(([key, value]) => upsertSetting(req, key, value, targetProjects, null)))
