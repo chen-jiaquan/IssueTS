@@ -17,6 +17,7 @@ FROM docker.m.daocloud.io/library/node:24-alpine AS runtime
 
 ENV NODE_ENV=production
 WORKDIR /app
+RUN apk add --no-cache postgresql-client
 
 COPY --from=builder /build/server/node_modules ./server/node_modules
 COPY server/ ./server/

@@ -65,7 +65,7 @@ export const config = {
   failFileDir: path.join(privateDir, 'import-failures'),
   publicDir: path.resolve(__dirname, '../../../public'),
   backupDir: process.env.BACKUP_DIR || path.resolve(__dirname, '../../../backups'),
-  postgresContainer: process.env.POSTGRES_CONTAINER || 'issuests-postgres',
+  postgresContainer: process.env.POSTGRES_CONTAINER ?? 'issuests-postgres',
 }
 
 // 实际读取的环境文件路径，供系统设置类接口持久化端口配置。
