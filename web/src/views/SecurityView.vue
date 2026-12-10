@@ -17,7 +17,7 @@ import {
   getPlanExportLimit, putPlanExportLimit, getReportExportLimit, putReportExportLimit,
   getExcelImportSettings, putExcelImportSettings,
   getTodoDueDays, putTodoDueDays, getTodoStatuses, putTodoStatuses,
-  getCodeRuleFields, getCodeRules, putCodeRules,
+  getCodeRules, putCodeRules,
 } from '@/api/security'
 import {
   createRole, updateRole, deleteRole, listAlertRules, listAlertRuleOptions,
@@ -897,57 +897,28 @@ const todoStatusOptions = ref([])
 const todoDaysSaving = ref(false)
 const todoStatusesSaving = ref(false)
 const codeRules = reactive({
-  project: { prefix: 'PRJ', fields: ['YYMMDD'], seqLength: 4 },
-  personnel: { prefix: 'P', fields: ['YYMMDD', 'PROJECT'], seqLength: 4 },
-  issue: { prefix: 'ISS', fields: ['YYMMDD', 'PROJECT'], seqLength: 4 },
+  project: { prefix: 'PRJ', middle: 'issue', seqLength: 4 },
+  personnel: { prefix: 'P', middle: 'issue', seqLength: 4 },
+  issue: { prefix: 'ISS', middle: 'issue', seqLength: 4 },
 })
-const codeRuleFieldsByType = reactive({ project: [], personnel: [], issue: [] })
 const codeRulesSaving = ref(false)
-const globalLockedCodeRuleTokens = { project: [], personnel: ['PROJECT'], issue: ['PROJECT'] }
 
-const isCodeRuleFieldLocked = (type, token) =>
-  !settingsTargetProjects.value.length && (globalLockedCodeRuleTokens[type] || []).includes(token)
-
-const effectiveCodeRuleFields = (type, fields) => {
-  const list = Array.isArray(fields) ? [...new Set(fields)] : []
-  const locked = settingsTargetProjects.value.length ? [] : (globalLockedCodeRuleTokens[type] || [])
-  return [...new Set([...list, ...locked])]
+// 中间配置只允许数字或字母，最长 6 位；输入时即时过滤，保存前再次校验。
+const sanitizeCodeRuleMiddle = (value) =>
+  String(value ?? '').replace(/[^A-Za-z0-9]/g, '').slice(0, 6)
+const onCodeRuleMiddleInput = (type, value) => {
+  codeRules[type].middle = sanitizeCodeRuleMiddle(value)
 }
 
-function enforceGlobalCodeRuleLocks() {
-  for (const type of ['personnel', 'issue']) {
-    const current = codeRules[type].fields || []
-    const next = effectiveCodeRuleFields(type, current)
-    if (next.join('|') !== current.join('|')) codeRules[type].fields = next
-  }
-}
-
-watch([settingsTargetProjects, () => codeRules.personnel.fields, () => codeRules.issue.fields],
-  enforceGlobalCodeRuleLocks, { deep: true })
-
-const groupedCodeRuleFields = (type) => {
-  const groups = new Map()
-  for (const field of codeRuleFieldsByType[type] || []) {
-    if (!groups.has(field.group)) groups.set(field.group, [])
-    groups.get(field.group).push(field)
-  }
-  return [...groups.entries()].map(([label, options]) => ({ label, options }))
-}
-
-function validateCodeRuleConfig(config, label, type) {
+function validateCodeRuleConfig(config, label) {
   const prefix = String(config?.prefix || '').trim().toUpperCase()
   if (!/^[A-Z]{1,8}$/.test(prefix)) {
     ElMessage.warning(`${label}的开头字母须为 1~8 位字母`)
     return null
   }
-  const fields = effectiveCodeRuleFields(type, config?.fields)
-  const allowed = (codeRuleFieldsByType[type] || []).map((f) => f.token)
-  if (!fields.length || fields.length > 5) {
-    ElMessage.warning(`${label}请选择 1~5 个字段`)
-    return null
-  }
-  if (fields.some((f) => !allowed.includes(f))) {
-    ElMessage.warning(`${label}含当前单据不可选字段`)
+  const middle = sanitizeCodeRuleMiddle(config?.middle)
+  if (!/^[A-Za-z0-9]{1,6}$/.test(middle)) {
+    ElMessage.warning(`${label}的中间配置须为 1~6 位数字或字母`)
     return null
   }
   const seqLength = Number(config?.seqLength)
@@ -955,31 +926,25 @@ function validateCodeRuleConfig(config, label, type) {
     ElMessage.warning(`${label}的流水号位数须为 1~10`)
     return null
   }
-  return { prefix, fields, seqLength }
+  return { prefix, middle, seqLength }
 }
 
-function codeRulePreview(config, type) {
+function codeRulePreview(config) {
   const prefix = String(config?.prefix || '').trim().toUpperCase() || 'XXX'
-  const fields = effectiveCodeRuleFields(type, config?.fields)
-  const samples = Object.fromEntries((codeRuleFieldsByType[type] || []).map((f) => [f.token, f.sample]))
+  const middle = sanitizeCodeRuleMiddle(config?.middle) || 'issue'
   const seqLength = Number(config?.seqLength) || 1
-  const parts = [prefix, ...fields.map((f) => `{${f}}`), `{SEQ:${seqLength}}`]
-  return parts.join('-')
-    .replace(/\{SEQ:(\d+)\}/, (_m, n) => String(1).padStart(Number(n), '0'))
-    .replace(/\{([A-Z][A-Z0-9_]*)\}/g, (_m, token) => samples[token] || token)
+  return `${prefix}-${middle}-${String(1).padStart(seqLength, '0')}`
 }
 
 async function loadSettings() {
   if (!canSettings.value) return
   const projects = settingsTargetProjects.value
-  const [limit, planLimit, reportLimit, importCfg, password, days, statuses, rules,
-    projectFields, personnelFields, issueFields, cfg] = await Promise.all([
+  const [limit, planLimit, reportLimit, importCfg, password, days, statuses, rules, cfg] = await Promise.all([
     getIssueExportLimit(projects), getPlanExportLimit(projects), getReportExportLimit(projects),
     currentIsSystemAdmin.value ? getExcelImportSettings() : Promise.resolve(null),
     canConfigureDefaultPassword.value ? getDefaultUserPassword(projects) : Promise.resolve(null),
     getTodoDueDays(projects), getTodoStatuses(projects),
-    getCodeRules(projects), getCodeRuleFields('project'), getCodeRuleFields('personnel'),
-    getCodeRuleFields('issue'), http.get('/config/fields'),
+    getCodeRules(projects), http.get('/config/fields'),
   ])
   exportLimit.value = limit
   planExportLimit.value = planLimit
@@ -994,10 +959,9 @@ async function loadSettings() {
   todoDueDays.value = days
   todoStatuses.value = statuses
   Object.assign(codeRules, rules)
-  enforceGlobalCodeRuleLocks()
-  codeRuleFieldsByType.project = projectFields
-  codeRuleFieldsByType.personnel = personnelFields
-  codeRuleFieldsByType.issue = issueFields
+  for (const type of ['project', 'personnel', 'issue']) {
+    codeRules[type].middle = sanitizeCodeRuleMiddle(codeRules[type].middle)
+  }
   todoStatusOptions.value = (cfg.dicts?.status || []).map((s) => s.value)
 }
 
@@ -1090,9 +1054,9 @@ async function saveImportSettings() {
 }
 
 async function saveCodeRules() {
-  const project = validateCodeRuleConfig(codeRules.project, '项目编码规则', 'project')
-  const personnel = validateCodeRuleConfig(codeRules.personnel, '人员编码规则', 'personnel')
-  const issue = validateCodeRuleConfig(codeRules.issue, '问题跟踪编码规则', 'issue')
+  const project = validateCodeRuleConfig(codeRules.project, '项目编码规则')
+  const personnel = validateCodeRuleConfig(codeRules.personnel, '人员编码规则')
+  const issue = validateCodeRuleConfig(codeRules.issue, '问题跟踪编码规则')
   if (!project || !personnel || !issue) return
   if (!checkSettingsTarget()) return
   codeRulesSaving.value = true
@@ -1936,57 +1900,43 @@ onBeforeUnmount(() => {
               </template>
               <el-divider content-position="left">编码规则</el-divider>
               <div class="tip" style="margin-bottom: 12px">
-                按“开头字母 + 日期/单据字段 + 流水号位数”配置；全局默认的“项目/所属项目”为必选，不可移除，其他字段可在具体项目中调整。流水号按项目隔离（项目编码按公司隔离）。
+                按“开头字母 + 中间配置 + 流水号位数”配置；中间配置只允许数字或字母，最长 6 位，默认 issue。流水号按项目隔离（项目编码按公司隔离）。
               </div>
               <el-form-item label="项目编码规则">
                 <div style="display:flex; align-items:center; gap:8px; width:100%">
                   <el-input v-model="codeRules.project.prefix" :disabled="settingsFieldsDisabled" maxlength="8"
                     placeholder="PRJ" style="width:80px" />
-                  <el-select v-model="codeRules.project.fields" multiple collapse-tags collapse-tags-tooltip filterable
-                    :disabled="settingsFieldsDisabled" placeholder="选择字段" style="width:220px">
-                    <el-option-group v-for="g in groupedCodeRuleFields('project')" :key="g.label" :label="g.label">
-                      <el-option v-for="f in g.options" :key="f.token" :value="f.token" :label="f.label"
-                        :disabled="isCodeRuleFieldLocked('project', f.token)" />
-                    </el-option-group>
-                  </el-select>
+                  <el-input :model-value="codeRules.project.middle" :disabled="settingsFieldsDisabled" maxlength="6"
+                    placeholder="issue" style="width:120px"
+                    @input="(value) => onCodeRuleMiddleInput('project', value)" />
                   <el-input-number v-model="codeRules.project.seqLength" :min="1" :max="10"
                     :disabled="settingsFieldsDisabled" controls-position="right" style="width:90px" />
                 </div>
-                <div class="tip">示例：{{ codeRulePreview(codeRules.project, 'project') }}</div>
+                <div class="tip">示例：{{ codeRulePreview(codeRules.project) }}</div>
               </el-form-item>
               <el-form-item label="人员编码规则">
                 <div style="display:flex; align-items:center; gap:8px; width:100%">
                   <el-input v-model="codeRules.personnel.prefix" :disabled="settingsFieldsDisabled" maxlength="8"
                     placeholder="P" style="width:80px" />
-                  <el-select v-model="codeRules.personnel.fields" multiple collapse-tags collapse-tags-tooltip filterable
-                    :disabled="settingsFieldsDisabled" placeholder="选择字段" style="width:220px">
-                    <el-option-group v-for="g in groupedCodeRuleFields('personnel')" :key="g.label" :label="g.label">
-                      <el-option v-for="f in g.options" :key="f.token" :value="f.token"
-                        :label="isCodeRuleFieldLocked('personnel', f.token) ? `${f.label}（全局必选，不可移除）` : f.label"
-                        :disabled="isCodeRuleFieldLocked('personnel', f.token)" />
-                    </el-option-group>
-                  </el-select>
+                  <el-input :model-value="codeRules.personnel.middle" :disabled="settingsFieldsDisabled" maxlength="6"
+                    placeholder="issue" style="width:120px"
+                    @input="(value) => onCodeRuleMiddleInput('personnel', value)" />
                   <el-input-number v-model="codeRules.personnel.seqLength" :min="1" :max="10"
                     :disabled="settingsFieldsDisabled" controls-position="right" style="width:90px" />
                 </div>
-                <div class="tip">示例：{{ codeRulePreview(codeRules.personnel, 'personnel') }}</div>
+                <div class="tip">示例：{{ codeRulePreview(codeRules.personnel) }}</div>
               </el-form-item>
               <el-form-item label="问题跟踪编码规则">
                 <div style="display:flex; align-items:center; gap:8px; width:100%">
                   <el-input v-model="codeRules.issue.prefix" :disabled="settingsFieldsDisabled" maxlength="8"
                     placeholder="ISS" style="width:80px" />
-                  <el-select v-model="codeRules.issue.fields" multiple collapse-tags collapse-tags-tooltip filterable
-                    :disabled="settingsFieldsDisabled" placeholder="选择字段" style="width:220px">
-                    <el-option-group v-for="g in groupedCodeRuleFields('issue')" :key="g.label" :label="g.label">
-                      <el-option v-for="f in g.options" :key="f.token" :value="f.token"
-                        :label="isCodeRuleFieldLocked('issue', f.token) ? `${f.label}（全局必选，不可移除）` : f.label"
-                        :disabled="isCodeRuleFieldLocked('issue', f.token)" />
-                    </el-option-group>
-                  </el-select>
+                  <el-input :model-value="codeRules.issue.middle" :disabled="settingsFieldsDisabled" maxlength="6"
+                    placeholder="issue" style="width:120px"
+                    @input="(value) => onCodeRuleMiddleInput('issue', value)" />
                   <el-input-number v-model="codeRules.issue.seqLength" :min="1" :max="10"
                     :disabled="settingsFieldsDisabled" controls-position="right" style="width:90px" />
                 </div>
-                <div class="tip">示例：{{ codeRulePreview(codeRules.issue, 'issue') }}</div>
+                <div class="tip">示例：{{ codeRulePreview(codeRules.issue) }}</div>
               </el-form-item>
               <el-form-item>
                 <el-button type="primary" :disabled="settingsFieldsDisabled" :loading="codeRulesSaving"

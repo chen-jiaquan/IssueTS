@@ -2,7 +2,7 @@
 // 流水号按项目隔离：问题、人员按所属项目；项目编码生成时尚无项目，按公司隔离。
 import { pool } from '../db/pool.js'
 import { HttpError, ERR } from '../utils/resp.js'
-import { CODE_RULE_FIELD_SOURCE } from '../constants/codeRules.js'
+import { CODE_RULE_FIELD_SOURCE, CODE_COLUMN_MAX_LENGTHS } from '../constants/codeRules.js'
 import { getCodeRule } from './settings.js'
 
 const TABLES = { project: 'projects', personnel: 'personnel', issue: 'issues' }
@@ -34,6 +34,19 @@ async function nextValue(type, scope, rule, day) {
      ON CONFLICT (scope_key) DO UPDATE SET next_value = code_sequences.next_value + 1
      RETURNING next_value - 1 AS next`, [scopeKey])
   return Number(rows[0].next)
+}
+
+// 生成结果必须能写入目标表的 code 字段；超限时抛出业务异常并写入服务端日志。
+// HttpError 由全局中间件直接返回响应、不再进入 500 日志，因此这里显式记录。
+export function assertGeneratedCodeFits(code, type, rule = '') {
+  const max = CODE_COLUMN_MAX_LENGTHS[type] ?? 64
+  if (code && code.length <= max) return code
+  const reason = code
+    ? `生成的编码长度 ${code.length} 超过 ${TABLES[type] || type}.code 字段上限 ${max}`
+    : '生成了空编码'
+  const error = new HttpError(500, ERR.SERVER, `${reason}（规则：${rule}）`)
+  console.error(`[code-rule] ${error.message}`)
+  throw error
 }
 
 // options.fields 传当前单据表单值；options.project 指定项目级规则及流水号范围。
@@ -71,9 +84,7 @@ export async function generateBusinessCode(type, options = {}) {
   for (let i = 0; i < 20; i += 1) {
     const seq = await nextValue(type, sequenceScope, rule, values.YYYYMMDD)
     const code = formatRule(rule, { ...values, seq }).trim()
-    if (!code || code.length > 64) {
-      throw new HttpError(500, ERR.SERVER, `编码规则生成了非法编码：${rule}`)
-    }
+    assertGeneratedCodeFits(code, type, rule)
     const { rowCount } = await pool.query(`SELECT 1 FROM ${table} WHERE code=$1`, [code])
     if (!rowCount) return code
   }

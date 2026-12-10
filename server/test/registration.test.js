@@ -828,7 +828,7 @@ test('项目申请参数校验覆盖名称、负责人、邮箱和密码', async
 test('项目申请忽略外部传入的编码，始终按系统规则生成', async () => {
   const data = await submitApplication({ code: 'MANUAL1' })
   assert.notEqual(data.code, 'MANUAL1')
-  assert.match(data.code, /^PRJ-\d{6}-\d{4}$/)
+  assert.match(data.code, /^PRJ-issue-\d{4}$/)
   assert.ok(db.state.projects.some((p) => p.code === data.code))
 })
 
@@ -1839,4 +1839,68 @@ test('监控查询拒绝超长公司筛选参数', async () => {
   db.state.monitorPermsEnabled = true
   const res = await request(`/api/monitor/status?company=${'x'.repeat(2001)}`, { token: adminToken() })
   assert.equal(res.status, 400, JSON.stringify(res.data))
+})
+
+test('编码规则中间配置默认 issue，并支持自定义数字字母', async () => {
+  const {
+    DEFAULT_CODE_RULE_CONFIGS, DEFAULT_CODE_RULES,
+    codeRuleConfigToPattern, codeRulePatternToConfig,
+  } = await import('../src/constants/codeRules.js')
+  for (const type of ['project', 'personnel', 'issue']) {
+    assert.equal(DEFAULT_CODE_RULE_CONFIGS[type].middle, 'issue')
+  }
+  assert.equal(DEFAULT_CODE_RULES.project, 'PRJ-issue-{SEQ:4}')
+  assert.equal(codeRuleConfigToPattern({ prefix: 'PRJ', middle: 'Ab12', seqLength: 4 }), 'PRJ-Ab12-{SEQ:4}')
+  assert.deepEqual(codeRulePatternToConfig('PRJ-Ab12-{SEQ:4}'), { prefix: 'PRJ', middle: 'Ab12', seqLength: 4 })
+  assert.deepEqual(codeRulePatternToConfig('PRJ-{YYMMDD}-{SEQ:4}'), { prefix: 'PRJ', middle: 'issue', seqLength: 4 })
+  assert.equal(codeRulePatternToConfig('ISS-{YYMMDD}-{PROJECT}-{SEQ:4}').middle, 'issue')
+})
+
+test('编码规则中间配置只接受 1~6 位数字或字母', async () => {
+  const { assertCodeRuleConfig } = await import('../src/services/settings.js')
+  assert.equal(assertCodeRuleConfig({ prefix: 'PRJ', middle: 'a1B2c3', seqLength: 4 }).middle, 'a1B2c3')
+  for (const bad of ['', 'abcdefg', 'ab-c', '项目', undefined]) {
+    assert.throws(
+      () => assertCodeRuleConfig({ prefix: 'PRJ', middle: bad, seqLength: 4 }, '项目编码规则'),
+      /1~6 位数字或字母/,
+    )
+  }
+})
+
+test('编码规则接口校验中间配置并按新结构回显', async () => {
+  const body = (middle) => ({
+    project: { prefix: 'PRJ', middle, seqLength: 4 },
+    personnel: { prefix: 'P', middle, seqLength: 4 },
+    issue: { prefix: 'ISS', middle, seqLength: 4 },
+  })
+  const bad = await request('/api/config/settings/code-rules', {
+    method: 'PUT', body: body('abcdefg'), token: adminToken(),
+  })
+  assert.equal(bad.status, 400, JSON.stringify(bad.data))
+
+  const saved = await request('/api/config/settings/code-rules', {
+    method: 'PUT', body: body('issue'), token: adminToken(),
+  })
+  assert.equal(saved.status, 200, JSON.stringify(saved.data))
+  assert.equal(saved.data.data.project.middle, 'issue')
+
+  const read = await request('/api/config/settings/code-rules', { token: adminToken() })
+  assert.equal(read.status, 200, JSON.stringify(read.data))
+  assert.equal(read.data.data.issue.middle, 'issue')
+})
+
+test('生成编码超过数据库字段上限时抛异常并写服务端日志', async () => {
+  const { assertGeneratedCodeFits } = await import('../src/services/codeGenerator.js')
+  const originalError = console.error
+  const logs = []
+  console.error = (...args) => logs.push(args.join(' '))
+  try {
+    assert.equal(assertGeneratedCodeFits('PRJ-issue-0001', 'project'), 'PRJ-issue-0001')
+    assert.throws(() => assertGeneratedCodeFits('X'.repeat(17), 'project'), /超过 projects.code 字段上限 16/)
+    assert.throws(() => assertGeneratedCodeFits('X'.repeat(65), 'issue'), /超过 issues.code 字段上限 64/)
+    assert.equal(logs.length, 2)
+    for (const line of logs) assert.match(line, /^\[code-rule\] /)
+  } finally {
+    console.error = originalError
+  }
 })

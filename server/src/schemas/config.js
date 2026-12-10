@@ -1,5 +1,5 @@
 import { body, query } from 'express-validator'
-import { CODE_RULE_FIELD_OPTIONS, CODE_RULE_FIELD_TOKENS_BY_TYPE } from '../constants/codeRules.js'
+import { CODE_RULE_FIELD_OPTIONS, CODE_RULE_MIDDLE_PATTERN } from '../constants/codeRules.js'
 
 const settingProjectsRules = [
   body('projects').optional().isArray().withMessage('所属项目须为数组'),
@@ -44,14 +44,13 @@ export const defaultPasswordQueryRules = [
   query('reveal').optional().isIn(['1']).withMessage('reveal 参数非法'),
 ]
 
-// 系统设置：项目/人员/问题跟踪编码规则（开头字母 + 当前单据必填字段 + 流水号位数）
+// 系统设置：项目/人员/问题跟踪编码规则（开头字母 + 中间配置 + 流水号位数）
 const codeRuleObject = (field, label) => [
   body(field).isObject().withMessage(`${label}须为对象`),
   body(`${field}.prefix`).isString().trim().matches(/^[A-Za-z]{1,8}$/)
     .withMessage(`${label}的开头字母须为 1~8 位字母`),
-  body(`${field}.fields`).isArray({ min: 1, max: 5 }).withMessage(`${label}请选择 1~5 个字段`),
-  body(`${field}.fields.*`).isString().isIn(CODE_RULE_FIELD_TOKENS_BY_TYPE[field])
-    .withMessage(`${label}含当前单据不可选字段`),
+  body(`${field}.middle`).isString().trim().matches(CODE_RULE_MIDDLE_PATTERN)
+    .withMessage(`${label}的中间配置须为 1~6 位数字或字母`),
   body(`${field}.seqLength`).isInt({ min: 1, max: 10 }).withMessage(`${label}的流水号位数须为 1~10`).toInt(),
 ]
 export const codeRulesRules = [
