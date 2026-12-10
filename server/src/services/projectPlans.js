@@ -549,7 +549,7 @@ export async function batchSavePlans(rows, user, scope) {
            start_date, end_date, actual_start_date, actual_end_date, completion_rate, adjusted_hours,
            hours, man_days, day_rate, amount, actual_amount, sort, note, category, predecessor, track,
            meeting_board, custom_fields, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
         [a.id, b.project, b.seq_no || null, b.title, people.owner, people.owner_code,
           people.assistant1 || null, people.assistant1_codes, people.assistant2 || null, people.assistant2_codes,
           status, b.start_date || null, b.end_date || null,

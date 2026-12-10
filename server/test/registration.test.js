@@ -26,7 +26,9 @@ const { FILTERABLE } = await import('../src/schemas/issues.js')
 const {
   nextPlanVersionNo, planCompareKey, mapPlanLinks, planVersionDeleteError, planLeafCount, snapshotStatus,
 } = await import('../src/services/projectPlanVersions.js')
-const { isLockedPlanDateStatus, shouldClearPlanVersions, resolveUpdatedPlanStatus } = await import('../src/services/projectPlans.js')
+const {
+  isLockedPlanDateStatus, shouldClearPlanVersions, resolveUpdatedPlanStatus, batchSavePlans,
+} = await import('../src/services/projectPlans.js')
 const { assertProjectsVisible } = await import('../src/middleware/scope.js')
 const { denyReadonlyFields } = await import('../src/middleware/rbac.js')
 const { monitorTargets } = await import('../src/services/monitor.js')
@@ -1900,6 +1902,40 @@ test('生成编码超过数据库字段上限时抛异常并写服务端日志',
     assert.throws(() => assertGeneratedCodeFits('X'.repeat(65), 'issue'), /超过 issues.code 字段上限 64/)
     assert.equal(logs.length, 2)
     for (const line of logs) assert.match(line, /^\[code-rule\] /)
+  } finally {
+    console.error = originalError
+  }
+})
+
+test('批量新增计划的 INSERT 占位符与参数数量一致', async () => {
+  const originalError = console.error
+  console.error = () => {}
+  let insertChecked = false
+  const client = {
+    query(sql, params = []) {
+      const text = String(sql).replace(/\s+/g, ' ')
+      if (text.includes('INSERT INTO project_plans')) {
+        const values = text.match(/VALUES \(([^)]+)\)/)?.[1] || ''
+        const placeholders = values.split(',').filter(Boolean).length
+        assert.equal(placeholders, params.length, 'INSERT 占位符数量必须与实际参数数量一致')
+        insertChecked = true
+      }
+      return rowsOf([])
+    },
+    release() {},
+  }
+  pool.connect = async () => client
+  pool.query = async () => rowsOf([])
+  try {
+    await batchSavePlans([{
+      id: 'tmp-1', project: 'ACTIVE1', parent_id: null, seq_no: '', title: '批量新增计划',
+      owner: '', owner_code: '', assistant1: '', assistant1_codes: [], assistant2: '', assistant2_codes: [],
+      start_date: null, end_date: null, actual_start_date: null, actual_end_date: null,
+      completion_rate: 0, adjusted_hours: 0, hours: 8, man_days: 1, day_rate: 0,
+      amount: 0, actual_amount: 0, sort: 0, note: '', category: '', predecessor: '',
+      track: [], custom_fields: {}, meeting_board: false,
+    }], { username: 'tester' }, null)
+    assert.equal(insertChecked, true)
   } finally {
     console.error = originalError
   }
