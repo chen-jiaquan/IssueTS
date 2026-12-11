@@ -1486,14 +1486,14 @@ export async function removeTodoPrio(code) {
 
 const ALERT_COLS = 'id, key, enabled, days, label, preset, projects'
 
-// 全局（ALL）已配置的类型不再出现在“追加常规预警”选项中。
+// 所有常规预警均可选；已有全局 ALL 规则的键标记 globalConfigured，引导按项目追加覆盖规则。
 export async function listAlertRuleOptions(module) {
   const source = ALERT_RULE_OPTIONS_BY_MODULE[module]
     || (module ? [] : ALERT_RULE_OPTIONS)
   if (!source.length) return []
   const { rows } = await pool.query("SELECT DISTINCT key FROM alert_rules WHERE projects && ARRAY['ALL']::text[]")
   const globalKeys = new Set(rows.map((r) => r.key))
-  return source.filter((o) => !globalKeys.has(o.key))
+  return source.map((o) => ({ ...o, globalConfigured: globalKeys.has(o.key) }))
 }
 
 export function listAlertRules(scope, project, module = null) {
@@ -1539,6 +1539,14 @@ export async function createAlertRule(b, req) {
   const option = ALERT_RULE_OPTIONS.find((o) => o.key === b.key)
   if (!option) throw new HttpError(400, ERR.VALIDATION, '预警规则类型非法', [{ field: 'key' }])
   const projects = await resolveAlertProjects(req, b.projects)
+  // 已有全局规则时不能再追加 ALL；应改用具体项目规则覆盖全局配置。
+  if (projects.includes('ALL')) {
+    const { rows: globalRows } = await pool.query(
+      "SELECT id FROM alert_rules WHERE key=$1 AND projects && ARRAY['ALL']::text[]", [b.key])
+    if (globalRows.length) {
+      throw new HttpError(409, ERR.CONFLICT, '已存在全局规则，请改选具体项目追加覆盖规则', [{ field: 'projects' }])
+    }
+  }
   await assertAlertRuleUnique(b.key, projects)
   const label = String(b.label || '').trim() || option.label
   const days = option.days ? (b.days ?? option.defaultDays) : null

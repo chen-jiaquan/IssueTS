@@ -365,7 +365,7 @@ function openAlertDialog() {
     label: '',
     enabled: true,
     days: first?.defaultDays ?? null,
-    projects: [...alertProjectFilter.value],
+    projects: [...alertProjectFilter.value].filter((p) => !(first?.globalConfigured && p === 'ALL')),
   })
   alertFormRef.value?.clearValidate()
   alertDialog.value = true
@@ -374,12 +374,16 @@ function openAlertDialog() {
 function onAlertKeyChange() {
   const option = alertOptionOf(alertForm.key)
   alertForm.days = option?.defaultDays ?? null
+  if (option?.globalConfigured) alertForm.projects = alertForm.projects.filter((p) => p !== 'ALL')
 }
 
 async function saveNewAlertRule() {
   if (!canAlertWrite) return
   if (alertFormRef.value) await alertFormRef.value.validate()
   const option = alertOptionOf(alertForm.key)
+  if (option?.globalConfigured && alertForm.projects.includes('ALL')) {
+    return ElMessage.warning('该规则已有全局配置，请选择具体项目追加覆盖规则')
+  }
   alertSaving.value = true
   try {
     await createAlertRule({
@@ -1700,7 +1704,7 @@ onBeforeUnmount(() => {
             <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
           </el-select>
           <el-button v-if="canAlertWrite" type="primary" @click="openAlertDialog">追加常规预警</el-button>
-          <span class="tip">全局已配置的规则不再出现在追加列表；项目级规则覆盖全部项目规则；系统预置规则只读</span>
+          <span class="tip">系统预置规则只读；已有全局配置的规则可选择具体项目追加覆盖规则，项目级规则覆盖全局规则</span>
         </div>
         <el-table :data="alertRules" size="small" border max-height="calc(100vh - 230px)">
           <el-table-column prop="key" label="规则键" width="130" />
@@ -1740,9 +1744,12 @@ onBeforeUnmount(() => {
               <el-select v-model="alertForm.key" placeholder="选择常规预警字段" style="width:100%"
                 @change="onAlertKeyChange">
                 <el-option v-for="o in alertRuleOptions" :key="o.key" :value="o.key"
-                  :label="`${o.label}（${o.field}）`" />
+                  :label="`${o.label}（${o.field}）${o.globalConfigured ? ' · 已有全局规则，可项目覆盖' : ''}`" />
               </el-select>
               <div class="tip">{{ alertOptionOf(alertForm.key)?.desc }}</div>
+              <div v-if="alertOptionOf(alertForm.key)?.globalConfigured" class="tip">
+                已存在全局规则，请选择具体项目追加覆盖；不能直接追加第二条全局规则。
+              </div>
             </el-form-item>
             <el-form-item label="说明">
               <el-input v-model="alertForm.label" maxlength="128" placeholder="选填，默认使用字段名称" />
@@ -1750,8 +1757,12 @@ onBeforeUnmount(() => {
             <el-form-item label="适用项目" prop="projects">
               <el-select v-model="alertForm.projects" multiple collapse-tags collapse-tags-tooltip filterable
                 placeholder="选择适用项目" style="width:100%">
-                <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label" />
+                <el-option v-for="p in projectOptions" :key="p.value" :value="p.value" :label="p.label"
+                  :disabled="p.value === 'ALL' && !!alertOptionOf(alertForm.key)?.globalConfigured" />
               </el-select>
+              <div v-if="alertOptionOf(alertForm.key)?.globalConfigured" class="tip">
+                项目级规则会覆盖同规则的全局配置。
+              </div>
             </el-form-item>
             <el-form-item label="启用">
               <el-switch v-model="alertForm.enabled" />
