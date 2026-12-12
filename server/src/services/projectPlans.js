@@ -229,6 +229,34 @@ async function enrichedRow(client, row, calendarMaps) {
   const maps = calendarMaps || await getCalendarMaps([row.project, ...kids.map((k) => k.project)])
   return enrichRows([row, ...kids], maps).find((r) => r.id === row.id)
 }
+const num = (v) => {
+  const n = Number(v)
+  return Number.isFinite(n) ? n : 0
+}
+const seqParts = (v) => String(v ?? '').split('.')
+  .map((s) => (/^\d+$/.test(s.trim()) ? Number(s) : 0))
+const planIdNum = (id) => {
+  const m = /^p(\d+)$/.exec(String(id || ''))
+  return m ? Number(m[1]) : 0
+}
+
+// 列表顺序：项目 → 显式排序 → WBS/序号自然序 → 数字 id，避免 p172 按字符串排在 p34 前。
+export function comparePlanOrder(a, b) {
+  const pa = String(a?.project || '')
+  const pb = String(b?.project || '')
+  if (pa !== pb) return pa.localeCompare(pb, 'zh-CN', { numeric: true })
+  const sa = num(a?.sort)
+  const sb = num(b?.sort)
+  if (sa !== sb) return sa - sb
+  const sea = seqParts(a?.seq_no)
+  const seb = seqParts(b?.seq_no)
+  for (let i = 0; i < Math.max(sea.length, seb.length); i += 1) {
+    const d = (sea[i] || 0) - (seb[i] || 0)
+    if (d) return d
+  }
+  return planIdNum(a?.id) - planIdNum(b?.id) || String(a?.id || '').localeCompare(String(b?.id || ''))
+}
+
 const predecessorStr = (v) => (Array.isArray(v) ? v.join(',') : (v ? String(v) : null))
 const mapPredecessor = (v, idMap) => {
   if (!v) return null
@@ -341,9 +369,9 @@ export async function listPlans(scope, project) {
     `SELECT p.*, EXISTS(SELECT 1 FROM project_plans c WHERE c.parent_id=p.id) AS has_children,
        (SELECT count(*) FROM project_plan_logs l WHERE l.plan_id=p.id) AS logs_count
      FROM project_plans p
-     ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''}
-     ORDER BY p.project, p.sort, p.created_at, p.id`, [...scoped.params, ...filtered.params])
-  return enrichRows(rows, await getCalendarMaps(rows.map((r) => r.project)))
+     ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''}`, [...scoped.params, ...filtered.params])
+  const ordered = [...rows].sort(comparePlanOrder)
+  return enrichRows(ordered, await getCalendarMaps(ordered.map((r) => r.project)))
 }
 
 export async function logsOfPlan(id, scope) {
@@ -753,12 +781,13 @@ export async function importPlans(buffer, user, scope, mapping) {
   if (missing.length) {
     throw await structuralFail(buffer, `未映射必填列：${missing.map((f) => PLAN_LABELS[f]).join('、')}`)
   }
+  const hasSortMapping = !!colMap.sort
 
   const errors = []
   const allRows = []
   const { rows: projectRows } = await pool.query('SELECT code FROM projects')
   const projectCodes = new Set(projectRows.map((row) => row.code))
-  const calendarMaps = await getCalendarMaps(projectCodes)
+  const calendarMaps = await getCalendarMaps([...projectCodes])
   for (let r = 2; r <= ws.rowCount; r += 1) {
     const vals = ws.getRow(r).values
     const obj = { row: r }
@@ -862,7 +891,8 @@ export async function importPlans(buffer, user, scope, mapping) {
         adjustedHours, actual_start_date, calendarMap),
       status: statusWithActual(obj.status ? String(obj.status).trim() : '', actual_start_date, actual_end_date),
       note: obj.note ? String(obj.note).trim() : null,
-      sort: Number(obj.sort) || 0,
+      // 未映射“排序”列时，用 Excel 行号保证导入顺序可复现；同一事务 created_at 相同，不能再靠 id 排序。
+      sort: hasSortMapping && obj.sort !== '' && Number.isInteger(Number(obj.sort)) ? Number(obj.sort) : r,
     })
   }
   if (!allRows.length) throw await structuralFail(buffer, '无有效数据行')

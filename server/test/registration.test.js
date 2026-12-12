@@ -9,6 +9,8 @@ import { rm } from 'node:fs/promises'
 process.env.NODE_ENV = 'test'
 process.env.LICENSE_FILE_SECRET ||= 'test-only-license-file-secret-32chars'
 process.env.LICENSE_FILE_PATH ||= path.join(os.tmpdir(), `issuests-license-test-${process.pid}`)
+const testPrivateDir = path.join(os.tmpdir(), `issuests-private-test-${process.pid}`)
+process.env.PRIVATE_DIR ||= testPrivateDir
 
 const { default: app } = await import('../src/app.js')
 const { pool } = await import('../src/db/pool.js')
@@ -27,7 +29,7 @@ const {
   nextPlanVersionNo, planCompareKey, mapPlanLinks, planVersionDeleteError, planLeafCount, snapshotStatus,
 } = await import('../src/services/projectPlanVersions.js')
 const {
-  isLockedPlanDateStatus, shouldClearPlanVersions, resolveUpdatedPlanStatus, batchSavePlans,
+  isLockedPlanDateStatus, shouldClearPlanVersions, resolveUpdatedPlanStatus, batchSavePlans, comparePlanOrder,
 } = await import('../src/services/projectPlans.js')
 const { assertProjectsVisible } = await import('../src/middleware/scope.js')
 const { denyReadonlyFields } = await import('../src/middleware/rbac.js')
@@ -278,7 +280,7 @@ function createDb() {
       const perms = ['R01', 'R02'].includes(params[0])
       ? ['SECURITY_TAB_USERS', 'SECURITY_TAB_SETTINGS', 'USER_MANAGE',
         'ARCHIVE_TAB_PERSONNEL', 'ARCHIVE_TAB_PROJECTS',
-        'ARCHIVE_CREATE', 'ARCHIVE_EDIT', 'ARCHIVE_DELETE',
+        'ARCHIVE_CREATE', 'ARCHIVE_EDIT', 'ARCHIVE_DELETE', 'PLAN_IMPORT',
         ...(state.monitorPermsEnabled ? ['SECURITY_TAB_USER_MONITOR'] : [])] : []
       return rowsOf(perms.map((code) => ({ code })))
     }
@@ -573,6 +575,9 @@ function createDb() {
         projects: [i.project], prio: i.priority,
       })))
     }
+    if (s === 'SELECT code FROM projects') return rowsOf(state.projects.map((p) => ({ code: p.code })))
+    if (s === 'SELECT * FROM work_calendars ORDER BY project, year') return rowsOf([])
+    if (s === 'SELECT id FROM project_plans') return rowsOf([])
 
     throw new Error(`测试中未预期的 SQL: ${s}`)
   }
@@ -608,6 +613,7 @@ afterEach(async () => {
 
 after(async () => {
   await rm(process.env.LICENSE_FILE_PATH, { force: true })
+  await rm(testPrivateDir, { recursive: true, force: true })
 })
 
 async function request(path, { method = 'GET', body, token } = {}) {
@@ -1941,4 +1947,73 @@ test('批量新增计划的 INSERT 占位符与参数数量一致', async () => 
   } finally {
     console.error = originalError
   }
+})
+
+test('项目计划导入兼容项目编码 Set，错误行返回失败清单而不是 500', async () => {
+  const { default: ExcelJS } = await import('exceljs')
+  const workbook = new ExcelJS.Workbook()
+  const sheet = workbook.addWorksheet('项目计划')
+  sheet.addRow(['项目', '序号', '计划名称'])
+  sheet.addRow(['NO_SUCH_PROJECT', '1', '导入回归测试'])
+  const buffer = Buffer.from(await workbook.xlsx.writeBuffer())
+
+  const form = new FormData()
+  form.append('file', new Blob([buffer]), 'plans.xlsx')
+  form.append('mapping', JSON.stringify({ project: '项目', seqNo: '序号', title: '计划名称' }))
+  const res = await fetch(`${baseUrl}/api/project-plans/import`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminToken()}` },
+    body: form,
+  })
+  const text = await res.text()
+  assert.equal(res.status, 200, text)
+  const body = JSON.parse(text)
+  assert.equal(body.data.imported, 0)
+  assert.equal(body.data.failed, 1)
+  assert.match(body.data.failUrl, /^\/api\/upload\/import-failure\//)
+})
+
+test('项目计划列表按 WBS 自然序而非 id 字符串序排列', () => {
+  const rows = [
+    { id: 'p172', project: 'P1', sort: 0, seq_no: '1.9' },
+    { id: 'p34', project: 'P1', sort: 0, seq_no: '1.5' },
+    { id: 'p35', project: 'P1', sort: 0, seq_no: '1.5.1' },
+    { id: 'p9', project: 'P1', sort: 1, seq_no: '2' },
+  ]
+  rows.sort(comparePlanOrder)
+  assert.deepEqual(rows.map((r) => r.seq_no), ['1.5', '1.5.1', '1.9', '2'])
+})
+
+test('未映射排序列时按 Excel 行号写入 sort，保证导入顺序可复现', async () => {
+  const { default: ExcelJS } = await import('exceljs')
+  const workbook = new ExcelJS.Workbook()
+  const sheet = workbook.addWorksheet('项目计划')
+  sheet.addRow(['项目', '序号', '计划名称'])
+  sheet.addRow(['ACTIVE1', '1', 'MSD 项目计划'])
+  sheet.addRow(['ACTIVE1', '1.5', '系统开发'])
+  sheet.addRow(['ACTIVE1', '1.5.1', '价格管理'])
+  sheet.addRow(['ACTIVE1', '1.9', '项目验收'])
+  const buffer = Buffer.from(await workbook.xlsx.writeBuffer())
+
+  const inserts = []
+  const client = {
+    query(sql, params = []) {
+      const text = String(sql).replace(/\s+/g, ' ')
+      if (text.includes('INSERT INTO project_plans')) inserts.push(params)
+      return rowsOf([])
+    },
+    release() {},
+  }
+  pool.connect = async () => client
+
+  const form = new FormData()
+  form.append('file', new Blob([buffer]), 'plans.xlsx')
+  form.append('mapping', JSON.stringify({ project: '项目', seqNo: '序号', title: '计划名称' }))
+  const res = await fetch(`${baseUrl}/api/project-plans/import`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminToken()}` },
+    body: form,
+  })
+  assert.equal(res.status, 200, await res.text())
+  assert.deepEqual(inserts.map((params) => params[22]), [2, 3, 4, 5])
 })

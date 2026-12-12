@@ -181,7 +181,7 @@ async function buildIssueWhere(query, scope) {
     if (query[key] !== undefined && query[key] !== '') addMultiFilter(whereClauses, params, key, query[key], true)
   }
   // 统计报表期间过滤：按所选时间字段映射列，起止闭区间（倒置时自动交换）
-  const rangeCol = { planEnd: 'plan_end', resolvedAt: 'resolved_at' }[query.timeField]
+  const rangeCol = { planEnd: 'plan_end', resolvedAt: 'resolved_at', reportedAt: 'reported_at' }[query.timeField]
   if (rangeCol && (query.dateFrom || query.dateTo)) {
     let from = query.dateFrom
     let to = query.dateTo

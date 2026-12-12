@@ -940,7 +940,8 @@ onMounted(async () => {
   if (qs.dateFrom) query.dateFrom = String(qs.dateFrom)
   if (qs.dateTo) query.dateTo = String(qs.dateTo)
   if (qs.timeField || qs.dateFrom || qs.dateTo) {
-    extra.drill = `${qs.timeField === 'resolvedAt' ? '实际完成' : '预计完成'} ${qs.dateFrom || ''} ~ ${qs.dateTo || ''}`
+    const label = { planEnd: '预计完成', resolvedAt: '实际完成', reportedAt: '提出日期' }[qs.timeField] || '预计完成'
+    extra.drill = `${label} ${qs.dateFrom || ''} ~ ${qs.dateTo || ''}`
   }
   if (qs.overdue) extra.overdue = '1'
   if (qs.person) extra.person = String(qs.person)

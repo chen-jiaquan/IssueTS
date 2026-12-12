@@ -62,7 +62,10 @@ export async function getCalendarMap(project) {
 // 多项目批量解析：返回 Map<project, Map<year, calendar>>，始终包含全局配置。
 export async function getCalendarMaps(projects = []) {
   const rows = await listRows()
-  const codes = [GLOBAL_CALENDAR_PROJECT, ...new Set(projects.filter(Boolean).map(normProject))]
+  const list = Array.isArray(projects) ? projects
+    : projects instanceof Set ? [...projects]
+      : projects ? [projects] : []
+  const codes = [GLOBAL_CALENDAR_PROJECT, ...new Set(list.filter(Boolean).map(normProject))]
   return new Map(codes.map((code) => [code, buildMap(rows, code)]))
 }
 

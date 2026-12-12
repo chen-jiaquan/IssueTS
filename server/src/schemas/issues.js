@@ -101,7 +101,7 @@ export const listQueryRules = [
   query('overdue').optional().isIn(['1', 'true']).withMessage('逾期筛选值非法'),
   query('sort').optional().isIn(SORTABLE).withMessage('排序字段非法'),
   query('order').optional().isIn(['asc', 'desc']),
-  query('timeField').optional().isIn(['planEnd', 'resolvedAt']),
+  query('timeField').optional().isIn(['planEnd', 'resolvedAt', 'reportedAt']),
   query('dateFrom').optional({ checkFalsy: true }).matches(DATE_RE),
   query('dateTo').optional({ checkFalsy: true }).matches(DATE_RE),
   query('person').optional().isString(),

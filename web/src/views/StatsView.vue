@@ -54,6 +54,8 @@ function setLockMode(val) { localStorage.setItem('stats_lock_mode', val ?? '') }
 
 const curDim = computed(() => DIMS.find((d) => d.key === q.dim))
 const personFieldLabel = { owner: '负责人', developer: '开发人员', reporter: '提交人' }
+const timeFieldLabelByKey = { planEnd: '预计完成', resolvedAt: '实际完成', reportedAt: '提出日期' }
+const timeFieldLabel = computed(() => timeFieldLabelByKey[q.timeField] || '预计完成')
 const dimLabel = computed(() => {
   if (q.dim === 'owner') return personFieldLabel[q.personField] ?? '负责人'
   return curDim.value?.label ?? ''
@@ -264,7 +266,7 @@ function drillCell(row, col) {
   const rowKey = q.dim === 'owner' ? q.personField : q.dim
   if (row && row !== '（空）') addVal(rowKey, row)
   else if (row === '（空）') addVal(rowKey, EMPTY_MARK)
-  const dateKey = q.timeField === 'resolvedAt' ? 'resolved_at' : 'plan_end'
+  const dateKey = { planEnd: 'plan_end', resolvedAt: 'resolved_at', reportedAt: 'reported_at' }[q.timeField] || 'plan_end'
   query.timeField = q.timeField
   if (col === '（空）') addVal(dateKey, EMPTY_MARK)
   else if (col) {
@@ -312,11 +314,12 @@ onMounted(async () => {
       <el-select v-model="q.timeField" style="width: 105px" @change="load">
         <el-option value="planEnd" label="预计完成" />
         <el-option value="resolvedAt" label="实际完成" />
+        <el-option value="reportedAt" label="提出日期" />
       </el-select>
       <el-date-picker v-model="q.dateFrom" type="date" value-format="YYYY-MM-DD" clearable
-        :placeholder="(q.timeField === 'planEnd' ? '预计完成' : '实际完成') + '起'" style="width: 130px" @change="load" />
+        :placeholder="timeFieldLabel + '起'" style="width: 130px" @change="load" />
       <el-date-picker v-model="q.dateTo" type="date" value-format="YYYY-MM-DD" clearable
-        :placeholder="(q.timeField === 'planEnd' ? '预计完成' : '实际完成') + '止'" style="width: 130px" @change="load" />
+        :placeholder="timeFieldLabel + '止'" style="width: 130px" @change="load" />
       <el-tooltip content="锁定表头：滚动时表头固定；锁定行列：表头与行维度列、合计列同时固定" placement="bottom">
         <el-select v-model="lockMode" style="width: 110px" @change="setLockMode">
           <el-option label="不锁定" value="" />
@@ -330,7 +333,7 @@ onMounted(async () => {
     <el-card v-loading="loading" shadow="never">
       <template #header>
         <div class="hd">
-          <span>{{ dimLabel }} × {{ q.timeField === 'planEnd' ? '预计完成' : '实际完成' }}（{{ GRANS.find(g => g.key === q.granularity).label }}）</span>
+          <span>{{ dimLabel }} × {{ timeFieldLabel }}（{{ GRANS.find(g => g.key === q.granularity).label }}）</span>
           <span class="tot">合计 <b>{{ data?.grandTotal ?? 0 }}</b> 条</span>
         </div>
       </template>

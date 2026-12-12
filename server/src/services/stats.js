@@ -13,7 +13,7 @@ import { namesByCodes, text } from './personnelRefs.js'
 
 // 行维度 → 实际字段（dim=owner 时按 personField 二选一）
 export { DIM_FIELD }
-const TIME_FIELD = { planEnd: 'plan_end', resolvedAt: 'resolved_at' }
+const TIME_FIELD = { planEnd: 'plan_end', resolvedAt: 'resolved_at', reportedAt: 'reported_at' }
 const BLANK = '（空）'
 
 // Date → 本地 YYYY-MM-DD（pg DATE 按本地零点返回，用 UTC 会偏移一天）
@@ -31,6 +31,7 @@ function bucketKey(value, gran) {
   if (!value) return BLANK
   const s = ymd(value)
   if (gran === 'month') return s.slice(0, 7)
+  if (gran === 'quarter') return `${s.slice(0, 4)}-Q${Math.floor((Number(s.slice(5, 7)) - 1) / 3) + 1}`
   if (gran === 'week') return weekStart(s)
   return s
 }
@@ -70,6 +71,14 @@ const personNames = (v) => {
   if (!v) return []
   return [...new Set(String(v).split(/[,，、/]/).map((s) => s.trim()).filter(Boolean))]
 }
+const personEntries = (namesValue, codesValue) => {
+  const names = personNames(namesValue)
+  const codes = Array.isArray(codesValue)
+    ? [...new Set(codesValue.map((v) => String(v ?? '').trim()).filter(Boolean))]
+    : personNames(codesValue)
+  if (!codes.length) return names.map((name) => ({ key: name, name }))
+  return codes.map((code, i) => ({ key: code, name: names[i] || '' }))
+}
 
 export async function loadMatrix(query, scope) {
   const from = String(query.from || '')
@@ -77,12 +86,14 @@ export async function loadMatrix(query, scope) {
   if (!DATE_RE.test(from) || !DATE_RE.test(to) || from > to) {
     throw new HttpError(400, ERR.VALIDATION, '统计周期非法')
   }
-  const gran = ['day', 'week', 'month'].includes(query.granularity) ? query.granularity : 'month'
+  const gran = ['day', 'week', 'month', 'quarter'].includes(query.granularity) ? query.granularity : 'month'
+  const dimension = query.dimension === 'owner_assistant' ? 'owner_assistant' : 'owner'
   const projects = parseProjectFilter(query.project)
   const calendarMaps = await getCalendarMaps(projects)
   const globalCalendar = calendarMaps.get(GLOBAL_CALENDAR_PROJECT) || new Map()
   const { rows: tasks } = await pool.query(
-    `SELECT p.project, p.owner, p.owner_code, p.start_date, p.end_date
+    `SELECT p.project, p.owner, p.owner_code, p.assistant1, p.assistant1_codes,
+            p.assistant2, p.assistant2_codes, p.start_date, p.end_date
        FROM project_plans p
       WHERE ($1::text[] IS NULL OR p.project = ANY($1::text[]))
         AND ($2::text[] IS NULL OR p.project = ANY($2::text[]))
@@ -94,6 +105,7 @@ export async function loadMatrix(query, scope) {
   const colsSet = new Set()
   const personsSet = new Set()
   const capacity = new Map()
+  const capacityDays = new Map()
   const cells = new Map()
   // 产能基准统一使用全局日历；任务工时按各自项目日历计算，避免多选后利用率口径漂移。
   for (let d = from; d <= to; d = nextDay(d)) {
@@ -102,17 +114,27 @@ export async function loadMatrix(query, scope) {
     const b = bucketKey(d, gran)
     colsSet.add(b)
     capacity.set(b, roundHours((capacity.get(b) || 0) + info.hours))
+    capacityDays.set(b, (capacityDays.get(b) || 0) + 1)
   }
   for (const task of tasks) {
     const start = ymd(task.start_date) < from ? from : ymd(task.start_date)
     const end = ymd(task.end_date) > to ? to : ymd(task.end_date)
     if (start > end) continue
     // 有编码时按编码聚合（同名不同人不串账），无编码历史行仍按姓名聚合。
-    const codes = personNames(task.owner_code)
-    const names = personNames(task.owner)
-    const owners = codes.length
-      ? codes.map((code, i) => ({ key: code, name: names[i] || '' }))
-      : names.map((name) => ({ key: name, name }))
+    // owner_assistant 维度把配合人1/2一并纳入，同一人员去重后平均分摊工时。
+    const entries = [
+      ...personEntries(task.owner, task.owner_code),
+      ...(dimension === 'owner_assistant'
+        ? [...personEntries(task.assistant1, task.assistant1_codes),
+          ...personEntries(task.assistant2, task.assistant2_codes)]
+        : []),
+    ]
+    const ownerMap = new Map()
+    for (const o of entries) {
+      if (!o.key) continue
+      if (!ownerMap.has(o.key) || (!ownerMap.get(o.key) && o.name)) ownerMap.set(o.key, o.name)
+    }
+    const owners = [...ownerMap].map(([key, name]) => ({ key, name }))
     if (!owners.length) owners.push({ key: BLANK, name: BLANK })
     owners.forEach((o) => personsSet.add(o.key))
     const share = 1 / owners.length
@@ -166,8 +188,11 @@ export async function loadMatrix(query, scope) {
     rowTotals[person] = roundHours(rowSum)
     grandTotal = roundHours(grandTotal + rowSum)
   }
+  const colCapacity = Object.fromEntries(cols.map((c) => [c, roundHours(capacity.get(c) || 0)]))
+  const colCapacityDays = Object.fromEntries(cols.map((c) => [c, capacityDays.get(c) || 0]))
   return {
-    from, to, granularity: gran, persons, personCodes, cols, matrix, rowTotals, colTotals, grandTotal,
+    from, to, granularity: gran, dimension, persons, personCodes, cols, matrix,
+    rowTotals, colTotals, grandTotal, colCapacity, colCapacityDays,
   }
 }
 

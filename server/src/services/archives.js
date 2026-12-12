@@ -639,6 +639,47 @@ export async function updatePersonnel(code, b, req) {
   return rows[0]
 }
 
+// 批量为人员追加所属项目：保留既有项目，重复追加幂等；事务提交后再同步下推用户账号。
+export async function batchAssignPersonnelProjects(b, req) {
+  const codes = normalizeProjects(b.codes)
+  if (!codes.length) throw new HttpError(400, ERR.VALIDATION, '请至少选择一名人员', [{ field: 'codes' }])
+  const projects = await resolveWritableProjects(req, b.projects)
+  if (!projects.length) throw new HttpError(400, ERR.VALIDATION, '请至少选择一个项目', [{ field: 'projects' }])
+
+  const client = await pool.connect()
+  const updated = []
+  try {
+    await client.query('BEGIN')
+    for (const code of codes) {
+      const { rows } = await client.query(
+        `SELECT code, name, role, company_name, status, projects, preset FROM personnel WHERE code=$1 FOR UPDATE`, [code])
+      if (!rows.length) throw new HttpError(404, ERR.NOT_FOUND, `人员「${code}」不存在`, [{ field: 'codes' }])
+      const person = rows[0]
+      assertPersonnelVisible(req, person)
+      if (person.status !== '已生效') {
+        throw new HttpError(409, ERR.CONFLICT, `人员「${person.name || code}」尚未生效，请先审核注册申请`, [{ field: 'codes' }])
+      }
+      const merged = normalizeProjects([...(Array.isArray(person.projects) ? person.projects : []), ...projects])
+      const result = await client.query(
+        `UPDATE personnel SET projects=$2 WHERE code=$1 RETURNING ${PERSONNEL_COLS}`,
+        [code, JSON.stringify(merged)])
+      updated.push(result.rows[0])
+    }
+    await client.query('COMMIT')
+  } catch (e) {
+    await client.query('ROLLBACK')
+    throw e.httpStatus ? e : wrap(e)
+  } finally {
+    client.release()
+  }
+
+  for (const row of updated) {
+    const full = (await pool.query(`SELECT ${PERSONNEL_AUTH_COLS} FROM personnel WHERE code=$1`, [row.code])).rows[0]
+    if (full?.status === '已生效') await syncPersonnelUser(full)
+  }
+  return { updated: updated.length, codes: updated.map((r) => r.code), projects, rows: updated }
+}
+
 // 注册审核通过后，按人员档案生成/更新登录账号。
 export async function activatePersonnel(code) {
   const person = (await pool.query(

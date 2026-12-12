@@ -355,6 +355,10 @@ const editing = ref(null) // 当前编辑行（null=新增）
 const cfg = ref(null) // 当前 tab 配置
 const form = reactive({})
 const saving = ref(false)
+const batchProjectDialog = ref(false)
+const batchPersonnelCodes = ref([])
+const batchAssignProjectCodes = ref([])
+const batchBusy = ref(false)
 
 const isProtectedRow = (key, row) => key === 'dict' && !!row?.preset
 
@@ -439,6 +443,31 @@ async function saveDialog() {
     ElMessage.error(e.message)
   } finally {
     saving.value = false
+  }
+}
+
+function openBatchAssignProjects() {
+  batchPersonnelCodes.value = []
+  batchAssignProjectCodes.value = []
+  batchProjectDialog.value = true
+}
+
+async function saveBatchAssignProjects() {
+  if (!batchPersonnelCodes.value.length) return ElMessage.warning('请至少选择一名人员')
+  if (!batchAssignProjectCodes.value.length) return ElMessage.warning('请至少选择一个项目')
+  batchBusy.value = true
+  try {
+    const result = await A.batchAssignPersonnelProjects({
+      codes: batchPersonnelCodes.value,
+      projects: batchAssignProjectCodes.value,
+    })
+    ElMessage.success(`已为 ${result.updated} 名人员追加 ${result.projects.length} 个项目`)
+    batchProjectDialog.value = false
+    personnel.value = await A.listPersonnel()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    batchBusy.value = false
   }
 }
 
@@ -553,6 +582,10 @@ const personnelFiltered = computed(() => {
   return personnel.value.filter((p) => Array.isArray(p.projects)
     && (p.projects.includes('ALL') || p.projects.some((c) => selected.includes(c))))
 })
+const batchPersonnelOptions = computed(() => personnelFiltered.value
+  .filter((p) => p.status === '已生效')
+  .map((p) => ({ key: p.code, label: `${p.code} ${p.name}`, code: p.code, name: p.name })))
+const batchProjectOptions = computed(() => visibleProjects().map((p) => ({ key: p.code, label: `${p.code} ${p.name}` })))
 const personnelCfg = computed(() => ({
   rowKey: 'code', nameKey: 'name',
   rows: personnelFiltered.value, reload: async () => { personnel.value = await A.listPersonnel() },
@@ -913,6 +946,8 @@ watch(reqModule, () => { reqDirty.value = false })
             <el-button v-if="canCreateArchive() || canEditArchive()" size="small"
               @click="key === 'projects' ? openProjectImport() : openPersonnelImport()">导入 Excel</el-button>
           </template>
+          <el-button v-if="key === 'personnel' && canWriteTab(key) && canEditArchive()" size="small"
+            @click="openBatchAssignProjects">批量分配项目</el-button>
         </div>
         <el-table :data="c.rows" size="small" border stripe max-height="calc(100vh - 230px)">
           <el-table-column v-for="col in c.cols" :key="col.key" :prop="col.key" :label="col.label" :width="col.width" :min-width="col.minWidth"
@@ -1024,6 +1059,30 @@ watch(reqModule, () => { reqDirty.value = false })
       <template #footer>
         <el-button @click="dialog = false">取消</el-button>
         <el-button v-if="editing ? canEditArchive() : canCreateArchive()" type="primary" :loading="saving" @click="saveDialog">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 人员批量分配项目 -->
+    <el-dialog v-model="batchProjectDialog" title="批量分配项目" width="560px" destroy-on-close>
+      <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
+        title="为所选人员追加项目，保留已有项目；重复项目自动跳过。待审核人员需先通过审核。" />
+      <el-form label-width="90px">
+        <el-form-item label="人员" required>
+          <el-select v-model="batchPersonnelCodes" multiple filterable collapse-tags collapse-tags-tooltip
+            placeholder="请选择人员" style="width:100%">
+            <el-option v-for="p in batchPersonnelOptions" :key="p.key" :value="p.key" :label="p.label" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="追加项目" required>
+          <el-select v-model="batchAssignProjectCodes" multiple filterable collapse-tags collapse-tags-tooltip
+            placeholder="请选择项目" style="width:100%">
+            <el-option v-for="p in batchProjectOptions" :key="p.key" :value="p.key" :label="p.label" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchProjectDialog = false">取消</el-button>
+        <el-button type="primary" :loading="batchBusy" @click="saveBatchAssignProjects">确认分配</el-button>
       </template>
     </el-dialog>
 

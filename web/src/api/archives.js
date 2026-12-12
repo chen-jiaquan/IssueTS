@@ -25,6 +25,7 @@ export const listPersonnel = () => http.get('/archives/personnel')
 export const createPersonnel = (d) => http.post('/archives/personnel', d)
 export const updatePersonnel = (code, d) => http.put(`/archives/personnel/${code}`, d)
 export const deletePersonnel = (code) => http.delete(`/archives/personnel/${code}`)
+export const batchAssignPersonnelProjects = (d) => http.put('/archives/personnel/batch-projects', d)
 
 // 项目档案导入/导出统一走 http 实例
 export const exportProjects = () => downloadBlob('/archives/projects/export')

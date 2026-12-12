@@ -130,6 +130,13 @@ export const personnelRules = (partial = false) => [
   enabledRule, presetRule,
 ]
 
+export const batchPersonnelProjectsRules = [
+  body('codes').isArray({ min: 1 }).withMessage('请至少选择一名人员'),
+  body('codes.*').isString().trim().notEmpty().withMessage('人员编码非法'),
+  body('projects').isArray({ min: 1 }).withMessage('请至少选择一个项目'),
+  body('projects.*').isString().trim().notEmpty().withMessage('所属项目编码非法'),
+]
+
 export const dictItemRules = (partial = false) => [
   body('dict_key').if(() => !partial).isIn(DICT_KEYS).withMessage('dict_key 非法'),
   body('dict_key').optional().isIn(DICT_KEYS).withMessage('dict_key 非法'),

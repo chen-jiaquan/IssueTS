@@ -5,7 +5,7 @@ import { PIVOT_DIMS } from '../constants/statDims.js'
 export const pivotRules = [
   query('dim').optional().isIn(PIVOT_DIMS).withMessage('维度非法'),
   query('personField').optional().isIn(['owner', 'developer', 'reporter']),
-  query('timeField').optional().isIn(['planEnd', 'resolvedAt']),
+  query('timeField').optional().isIn(['planEnd', 'resolvedAt', 'reportedAt']),
   query('granularity').optional().isIn(['day', 'week', 'month']),
   query('project').optional().isString(),
   query('stage').optional().isString(),
@@ -19,7 +19,8 @@ export const pivotRules = [
 export const loadMatrixRules = [
   query('from').matches(/^\d{4}-\d{2}-\d{2}$/).withMessage('开始日期格式非法'),
   query('to').matches(/^\d{4}-\d{2}-\d{2}$/).withMessage('结束日期格式非法'),
-  query('granularity').optional().isIn(['day', 'week', 'month']).withMessage('显示粒度非法'),
+  query('granularity').optional().isIn(['day', 'week', 'month', 'quarter']).withMessage('显示粒度非法'),
+  query('dimension').optional().isIn(['owner', 'owner_assistant']).withMessage('统计维度非法'),
   query('project').optional().isString(),
 ]
 

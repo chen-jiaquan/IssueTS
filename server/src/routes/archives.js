@@ -12,7 +12,7 @@ import { attachScope, assertProjectsEditable, isSystemAdminRole } from '../middl
 import * as S from '../services/archives.js'
 import * as X from '../services/excel.js'
 import {
-  userRules, roleRules, permRules, projectRules, productRules, personnelRules,
+  userRules, roleRules, permRules, projectRules, productRules, personnelRules, batchPersonnelProjectsRules,
   dictItemRules, customFieldRules, noticeTypeRules, todoPrioRules,
   alertRuleCreateRules, alertRulePutRules, rolePermPutRules, requiredFieldsPutRules,
   roleCodeQuery, roleButtonPermsPutRules, roleActionQueryRules, roleActionPutRules,
@@ -190,6 +190,9 @@ router.get('/personnel/export', guard(P.ARCHIVE_PERSONNEL),
     res.send(buf)
   }))
 
+router.put('/personnel/batch-projects', guard(P.ARCHIVE_PERSONNEL), hasPerm('ARCHIVE_EDIT'),
+  batchPersonnelProjectsRules, validate, checkBodyProjects,
+  asyncHandler(async (req, res) => ok(res, await S.batchAssignPersonnelProjects(req.body, req))))
 router.post('/personnel', guard(P.ARCHIVE_PERSONNEL), hasPerm('ARCHIVE_CREATE'), personnelRules(false), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.createPersonnel(req.body, req))))
 router.put('/personnel/:id', guard(P.ARCHIVE_PERSONNEL), hasPerm('ARCHIVE_EDIT'), personnelRules(true), validate, checkBodyProjects, asyncHandler(async (req, res) => ok(res, await S.updatePersonnel(req.params.id, req.body, req))))
 router.delete('/personnel/:id', guard(P.ARCHIVE_PERSONNEL), hasPerm('ARCHIVE_DELETE'), asyncHandler(async (req, res) => { await S.removePersonnel(req.params.id, req); ok(res) }))
