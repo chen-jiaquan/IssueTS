@@ -33,9 +33,6 @@ const colSubLabel = (key) => {
   if (!hours && !days) return ''
   return `${fmtHours(hours)}h/${days || 0}天`
 }
-const chartWidth = (rate) => `${Math.min(Math.max(Number(rate) || 0, 0), 200) / 2}%`
-const chartValue = (cell) => (!cell || !cell.hours ? '—' : `${cell.rate}%`)
-
 function cellClass(cell) {
   if (!cell || !cell.hours) return 'lv-none'
   if (cell.rate < 80) return 'lv-low'
@@ -170,29 +167,6 @@ watch(() => route.query.project, async (value) => {
       </div>
       <div v-else class="empty">暂无数据</div>
 
-      <div v-if="['month', 'quarter'].includes(q.granularity) && data" class="chart-card">
-        <div class="chart-title">{{ granLabel }}负载图 · 柱长按 0~200% 映射，竖线为 100% 产能</div>
-        <div class="chart-scroll">
-          <div class="chart-grid" :style="{ '--cols': data.cols.length }">
-            <div class="chart-row chart-head">
-              <span class="chart-person">人员</span>
-              <span v-for="c in data.cols" :key="c" class="chart-month">{{ colLabel(c) }}</span>
-            </div>
-            <div v-for="person in data.persons" :key="person" class="chart-row">
-              <span class="chart-person" :title="person">{{ person }}</span>
-              <span v-for="c in data.cols" :key="c" class="chart-cell">
-                <span class="chart-track" :title="`${person} ${c}：${cellText(data.matrix[person][c])}`">
-                  <i class="chart-mark"></i>
-                  <i class="chart-bar" :class="cellClass(data.matrix[person][c])"
-                    :style="{ width: chartWidth(data.matrix[person][c]?.rate) }"></i>
-                </span>
-                <em class="chart-value">{{ chartValue(data.matrix[person][c]) }}</em>
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
       <div class="legend">
         <span><i class="lv-low"></i>低于 80%</span>
         <span><i class="lv-mid"></i>80-100%</span>
@@ -233,25 +207,6 @@ watch(() => route.query.project, async (value) => {
 .matrix td.lv-high { background: #ffe0b2; color: #a34e00; }
 .matrix td.lv-over { background: #ffd6d6; color: #b42318; }
 .matrix td.lv-none { background: #edf7f4; color: #5a9b8f; }
-.chart-card { margin-top: 12px; padding: 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; }
-.chart-title { margin-bottom: 8px; font-size: 12px; font-weight: 600; color: var(--el-text-color-primary); }
-.chart-scroll { overflow-x: auto; }
-.chart-grid { min-width: calc(90px + var(--cols) * 92px); }
-.chart-row { display: grid; grid-template-columns: 90px repeat(var(--cols), minmax(86px, 1fr)); align-items: center; gap: 6px; margin-bottom: 6px; }
-.chart-head { font-size: 11px; color: var(--el-text-color-secondary); }
-.chart-month { text-align: center; white-space: nowrap; }
-.chart-person { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.chart-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; }
-.chart-track { position: relative; display: block; width: 100%; height: 12px; background: #f2f4f7; border-radius: 6px; overflow: hidden; }
-.chart-mark { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--el-text-color-secondary); opacity: .5; z-index: 2; }
-.chart-bar { display: block; height: 100%; border-radius: 6px; min-width: 0; }
-.chart-bar:not(.lv-none) { min-width: 3px; }
-.chart-bar.lv-low { background: #1f6feb; }
-.chart-bar.lv-mid { background: #e6a700; }
-.chart-bar.lv-high { background: #ef8a17; }
-.chart-bar.lv-over { background: #d92d20; }
-.chart-bar.lv-none { background: transparent; }
-.chart-value { font-size: 11px; font-style: normal; color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums; }
 .legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; font-size: 12px; color: var(--el-text-color-secondary); }
 .legend i { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -2px; border-radius: 2px; }
 .legend i.lv-low { background: #e8f4ff; }
