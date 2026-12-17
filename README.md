@@ -35,11 +35,27 @@ npm run dev:web      # 前端 http://localhost:5173（/api 代理到 3000）
 
 验证：浏览器打开 `http://localhost:5173`，首页卡片的 `/health` 返回 `db: up` 即服务连通。
 
+### 移动端 Demo（0.8 / 0.5a）
+
+无需后端、域名和平台资质即可运行移动端可点击原型：
+
+```powershell
+npm run dev:mobile-demo       # http://127.0.0.1:5174
+npm run build:mobile-demo     # 构建 H5 产物到 web/mobile-demo/dist
+npm run validate:mobile-demo  # 结构、Mock 接口、条件编译标记与产物校验
+```
+
+Demo 使用 Mock 数据，字段口径已与后端对齐（`profileOf`/`project_plans`/`ISSUE_FIELDS`/`statDims`/`loadMatrix`/注册与项目申请 schema）；`validate:mobile-demo` 会校验权威字段存在且旧字段未回退。字段映射与评审结果见 `docs/移动端_Demo与0.5a验证记录.md` 第 10 节。从原型到四端发版的后续执行步骤见 `docs/移动端分阶段执行计划.md`。
+
+VS Code 运行和调试中可选择 **“移动端 Demo：Chrome 调试（5174）”** 或 **“移动端 Demo：Edge 调试（5174）”**，会自动启动 Demo 并打开浏览器；不依赖后端、不占用 `3000`。
+
 ## 常用命令
 
 | 命令 | 说明 |
 |---|---|
 | `npm run dev:server` / `dev:web` | 分别启动后端/前端开发服务 |
+| `npm run dev:mobile-demo` | 启动移动端 0.8 Demo（5174，不依赖后端） |
+| `npm run build:mobile-demo` / `validate:mobile-demo` | 构建 / 校验移动端 Demo 与 0.5a 骨架 |
 | `npm run migrate` / `seed` | 执行数据库迁移 / 种子（生产受 `SEED_ON_BOOT` 控制） |
 | `./deploy/scripts/install.sh` | Docker 一键安装与首次初始化（详见 `docs/首次安装与初始化.md`） |
 | `npm run build` | 前端构建 → `public/`（后端同进程托管） |
