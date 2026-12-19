@@ -39,3 +39,7 @@ export const companyRules = [
 export const companyIdRules = [
   param('id').isInt({ min: 1 }).withMessage('公司许可记录 ID 非法'),
 ]
+
+export const autoEnableRules = [
+  body('enabled').isBoolean().withMessage('enabled 必须为布尔'),
+]
