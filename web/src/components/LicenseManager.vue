@@ -6,7 +6,7 @@ import { saveBlob } from '@/api/http'
 import { listProjects } from '@/api/archives'
 import {
   getLicenseOverview, saveRegistrationTexts, saveLicenseEdition, deleteLicenseEdition,
-  syncLicenseCompanies, saveLicenseCompany, deleteLicenseCompany, exportLicense,
+  syncLicenseCompanies, saveLicenseCompany, deleteLicenseCompany, exportLicense, saveLicenseAutoEnable,
 } from '@/api/license'
 
 const loading = ref(false)
@@ -23,6 +23,7 @@ const overview = reactive({
   texts: { project_registration: '', user_registration: '' },
   editions: [],
   companies: [],
+  autoEnable: true,
 })
 const projects = ref([])
 
@@ -80,11 +81,23 @@ async function loadAll() {
     overview.texts = data.texts || overview.texts
     overview.editions = data.editions || []
     overview.companies = data.companies || []
+    overview.autoEnable = data.auto_enable !== false
     projects.value = projectList || []
   } catch (error) {
     ElMessage.error(error.message || '许可管理数据加载失败')
   } finally {
     loading.value = false
+  }
+}
+
+async function saveAutoEnable() {
+  const next = overview.autoEnable
+  try {
+    overview.autoEnable = await saveLicenseAutoEnable(next)
+    ElMessage.success(next ? '已开启自动启动许可' : '已关闭自动启动许可，新增公司需手动启用')
+  } catch (error) {
+    overview.autoEnable = !next
+    ElMessage.error(error.message || '自动启动许可设置保存失败')
   }
 }
 
@@ -152,7 +165,7 @@ function openCompany(row = null) {
     : {
       id: null, company_name: '', edition_code: null, license_count: 0, project_count: 0,
       effective_date: todayString(), expiry_date: addOneYear(todayString()),
-      enabled: true, note: '',
+      enabled: overview.autoEnable, note: '',
     })
   companyDialog.value = true
 }
@@ -206,7 +219,9 @@ async function doExportLicense() {
 async function syncCompanies() {
   try {
     const result = await syncLicenseCompanies()
-    ElMessage.success(result.created ? `已从项目档案同步 ${result.created} 家公司，新增记录默认为停用` : '没有新增公司')
+    ElMessage.success(result.created
+      ? `已从项目档案同步 ${result.created} 家公司，新增记录${overview.autoEnable ? '已自动启用' : '默认为停用，需手动启用'}`
+      : '没有新增公司')
     await loadAll()
   } catch (error) {
     ElMessage.error(error.message || '同步公司失败')
@@ -281,7 +296,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
         <el-button type="primary" @click="openCompany()">新增公司许可</el-button>
         <el-button @click="syncCompanies">从项目档案同步公司</el-button>
         <el-button @click="doExportLicense">导出许可</el-button>
-        <span class="tip">许可数按公司维护；项目注册/新增不校验许可，未配置许可的公司会在登录时被拦截。关联项目数可在编辑弹窗调整并用于监控展示，点击“从项目档案同步公司”可按项目档案刷新，新增公司默认为停用，需确认后启用；“导出许可”下载的是加密许可文件，请妥善保管。</span>
+        <el-switch v-model="overview.autoEnable" active-text="自动启动许可" @change="saveAutoEnable" />
+        <span class="tip">许可数按公司维护；项目注册/新增不校验许可，未配置许可的公司会在登录时被拦截。关联项目数可在编辑弹窗调整并用于监控展示。开启“自动启动许可”后，新增或同步到表格中的公司会自动启用；关闭后新增公司默认停用，需手动启用。“导出许可”下载的是加密许可文件，请妥善保管。</span>
       </div>
       <el-table :data="overview.companies" size="small" border stripe max-height="420">
         <el-table-column prop="company_name" label="公司名称" min-width="180" show-overflow-tooltip />

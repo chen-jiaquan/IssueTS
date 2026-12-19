@@ -58,6 +58,7 @@ const asArray = (value) => (Array.isArray(value) ? value : typeof value === 'str
 const baseLicenseFile = (companies = []) => ({
   version: 1,
   updated_at: new Date().toISOString(),
+  auto_enable: true,
   companies,
 })
 const baselineLicenseCompanies = () => [
@@ -67,6 +68,10 @@ const baselineLicenseCompanies = () => [
 const setLicenseCompanies = async (companies) => {
   const current = await readLicenseFile()
   await writeLicenseFile({ ...current, companies, updated_at: new Date().toISOString() })
+}
+const setLicenseAutoEnable = async (enabled) => {
+  const current = await readLicenseFile()
+  await writeLicenseFile({ ...current, auto_enable: enabled, updated_at: new Date().toISOString() })
 }
 
 function personnelFixture(overrides = {}) {
@@ -278,7 +283,7 @@ function createDb() {
     }
     if (s.startsWith('SELECT p.code FROM role_permissions')) {
       const perms = ['R01', 'R02'].includes(params[0])
-      ? ['SECURITY_TAB_USERS', 'SECURITY_TAB_SETTINGS', 'USER_MANAGE',
+      ? ['SECURITY_TAB_USERS', 'SECURITY_TAB_SETTINGS', 'SECURITY_TAB_LICENSE', 'USER_MANAGE',
         'ARCHIVE_TAB_PERSONNEL', 'ARCHIVE_TAB_PROJECTS',
         'ARCHIVE_CREATE', 'ARCHIVE_EDIT', 'ARCHIVE_DELETE', 'PLAN_IMPORT',
         ...(state.monitorPermsEnabled ? ['SECURITY_TAB_USER_MONITOR'] : [])] : []
@@ -901,7 +906,7 @@ test('项目档案编辑未变更公司时正常保存', async () => {
   assert.equal(db.state.projects.find((p) => p.code === 'ACTIVE1').name, '改名')
 })
 
-test('公司未配置许可时项目申请仍成功并补建停用许可', async () => {
+test('公司未配置许可时项目申请仍成功并按自动启用开关补建许可', async () => {
   await setLicenseCompanies([])
   const before = db.state.projects.length
   const res = await request('/api/project-applications', { method: 'POST', body: applicationPayload() })
@@ -909,7 +914,7 @@ test('公司未配置许可时项目申请仍成功并补建停用许可', async
   assert.equal(db.state.projects.length, before + 1)
   const created = (await readLicenseFile()).companies.find((row) => row.company_name === '演示公司')
   assert.ok(created)
-  assert.equal(created.enabled, false)
+  assert.equal(created.enabled, true)
 })
 
 test('公司未配置许可时登录并发校验被拒绝', async () => {
@@ -949,7 +954,7 @@ test('未指定公司主体时不参与公司许可校验', async () => {
   await assertOnlineUserLimit('')
 })
 
-test('从项目档案同步新增公司许可时默认停用', async () => {
+test('从项目档案同步新增公司许可时默认启用', async () => {
   db.state.projects.push(projectFixture({
     code: 'SYNC1', name: '同步项目', company_name: '新同步公司', status: '已生效', enabled: true,
   }))
@@ -957,16 +962,63 @@ test('从项目档案同步新增公司许可时默认停用', async () => {
   assert.equal(result.created, 1)
   const created = (await readLicenseFile()).companies.find((row) => row.company_name === '新同步公司')
   assert.ok(created)
-  assert.equal(created.enabled, false)
+  assert.equal(created.enabled, true)
 })
 
-test('项目申请自动建立公司许可时默认停用', async () => {
+test('项目申请自动建立公司许可时默认启用', async () => {
   await setLicenseCompanies([])
   const saved = await upsertCompanyLicense('自动建立公司')
-  assert.equal(saved.enabled, false)
+  assert.equal(saved.enabled, true)
   const created = (await readLicenseFile()).companies.find((row) => row.company_name === '自动建立公司')
   assert.ok(created)
+  assert.equal(created.enabled, true)
+})
+
+test('关闭自动启动许可后新增公司默认停用且需手动启用', async () => {
+  const { saveCompany } = await import('../src/services/license.js')
+  await setLicenseAutoEnable(false)
+  assert.equal((await readLicenseFile()).auto_enable, false)
+  db.state.projects.push(projectFixture({
+    code: 'SYNC2', name: '同步项目2', company_name: '关闭同步公司', status: '已生效', enabled: true,
+  }))
+  const result = await syncCompaniesFromProjects()
+  assert.equal(result.created, 1)
+  const synced = (await readLicenseFile()).companies.find((row) => row.company_name === '关闭同步公司')
+  assert.equal(synced.enabled, false)
+  const applied = await upsertCompanyLicense('关闭申请公司')
+  assert.equal(applied.enabled, false)
+  const created = await saveCompany({ company_name: '手工新增公司', license_count: 0, project_count: 0 })
   assert.equal(created.enabled, false)
+  const enabled = await saveCompany({ id: created.id, company_name: '手工新增公司', enabled: true })
+  assert.equal(enabled.enabled, true)
+})
+
+test('自动启动许可默认开启且不覆盖已有公司的停用状态', async () => {
+  const { saveCompany } = await import('../src/services/license.js')
+  assert.equal((await readLicenseFile()).auto_enable, true)
+  const legacy = await readLicenseFile()
+  await writeLicenseFile({ version: 1, updated_at: legacy.updated_at, companies: legacy.companies })
+  assert.equal((await readLicenseFile()).auto_enable, true)
+  await setLicenseCompanies([{
+    id: 1, company_name: '停用公司', license_count: 1, project_count: 0, enabled: false,
+    effective_date: '2000-01-01', expiry_date: '2099-12-31',
+  }])
+  const saved = await saveCompany({ id: 1, company_name: '停用公司' })
+  assert.equal(saved.enabled, false)
+  const fresh = await saveCompany({ company_name: '自动启用公司', license_count: 0, project_count: 0 })
+  assert.equal(fresh.enabled, true)
+})
+
+test('管理员可切换自动启动许可开关并校验参数', async () => {
+  const res = await request('/api/license/auto-enable', {
+    method: 'PUT', token: adminToken(), body: { enabled: false },
+  })
+  assert.equal(res.status, 200, JSON.stringify(res.data))
+  assert.equal((await readLicenseFile()).auto_enable, false)
+  const invalid = await request('/api/license/auto-enable', {
+    method: 'PUT', token: adminToken(), body: { enabled: 'yes' },
+  })
+  assert.equal(invalid.status, 400, JSON.stringify(invalid.data))
 })
 
 test('公司许可按 license_count 拦截同时在线用户', async () => {

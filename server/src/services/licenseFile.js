@@ -23,6 +23,7 @@ function normalize(data = {}) {
   return {
     version: 1,
     updated_at: data.updated_at || new Date().toISOString(),
+    auto_enable: data.auto_enable !== false,
     companies: Array.isArray(data.companies) ? data.companies : [],
   }
 }

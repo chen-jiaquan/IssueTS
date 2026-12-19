@@ -12,6 +12,21 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 const pad = (value) => String(value).padStart(2, '0')
 const todayString = () => toDateStr(new Date(), '')
 const stamp = () => new Date().toISOString()
+
+export async function getLicenseAutoEnable() {
+  const { auto_enable: autoEnable } = await readLicenseFile()
+  return autoEnable !== false
+}
+
+export async function setLicenseAutoEnable(value) {
+  const enabled = value !== false
+  const data = await updateLicenseFile((current) => ({
+    ...current,
+    auto_enable: enabled,
+    updated_at: stamp(),
+  }))
+  return data.auto_enable !== false
+}
 function parseDate(value) {
   if (value instanceof Date) return toDateStr(value, null)
   const raw = typeof value === 'string' ? value.trim() : ''
@@ -134,6 +149,7 @@ export async function saveCompany(payload = {}) {
       throw new HttpError(409, ERR.CONFLICT, '公司名称已存在')
     }
     const existing = byId || byName
+    const isNew = !existing
     const licenseCount = has('license_count') && payload.license_count !== null
       ? Number(payload.license_count) : Number(existing?.license_count ?? 0)
     if (!Number.isInteger(licenseCount) || licenseCount < 0) {
@@ -144,8 +160,11 @@ export async function saveCompany(payload = {}) {
     if (!Number.isInteger(projectCount) || projectCount < 0) {
       throw new HttpError(400, ERR.VALIDATION, '关联项目数须为非负整数')
     }
-    const enabled = has('enabled') && payload.enabled !== null
-      ? payload.enabled !== false : existing?.enabled !== false
+    // 新增公司按“自动启动许可”开关决定初始状态；编辑已有记录仍按提交值或原值处理。
+    const enabled = isNew
+      ? current.auto_enable !== false
+      : (has('enabled') && payload.enabled !== null
+        ? payload.enabled !== false : existing?.enabled !== false)
     const note = has('note') && payload.note !== null
       ? String(payload.note).trim() : String(existing?.note || '')
     if (!effectiveDate && existing) effectiveDate = parseDate(existing.effective_date)
@@ -199,6 +218,7 @@ export async function syncCompaniesFromProjects() {
   const counts = new Map(rows.map((row) => [String(row.company_name).trim(), Number(row.project_count || 0)]))
   let created = 0
   await updateLicenseFile((current) => {
+    const autoEnable = current.auto_enable !== false
     const companies = current.companies.map((row) => ({
       ...row,
       project_count: counts.get(String(row.company_name).trim()) || 0,
@@ -216,8 +236,8 @@ export async function syncCompaniesFromProjects() {
         project_count: count,
         effective_date: todayString(),
         expiry_date: addOneYear(todayString()),
-        enabled: false,
-        note: '从项目档案同步生成，需管理员确认后启用',
+        enabled: autoEnable,
+        note: autoEnable ? '从项目档案同步生成，自动启用许可' : '从项目档案同步生成，需管理员确认后启用',
         created_at: now,
         updated_at: now,
       })
@@ -249,6 +269,7 @@ export async function upsertCompanyLicense(companyName) {
   const free = editions[0]
   let saved
   await updateLicenseFile((current) => {
+    const autoEnable = current.auto_enable !== false
     const existing = current.companies.find((row) => sameName(row.company_name, name))
     if (existing) {
       saved = existing
@@ -268,8 +289,8 @@ export async function upsertCompanyLicense(companyName) {
       project_count: 0,
       effective_date: todayString(),
       expiry_date: addOneYear(todayString()),
-      enabled: false,
-      note: '项目申请自动建立，需管理员确认后启用',
+      enabled: autoEnable,
+      note: autoEnable ? '项目申请自动建立，自动启用许可' : '项目申请自动建立，需管理员确认后启用',
       created_at: now,
       updated_at: now,
     }

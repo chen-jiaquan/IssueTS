@@ -9,10 +9,11 @@ import {
   getRegistrationTexts, saveRegistrationTexts,
   listEditions, listPublicEditions, saveEdition, deleteEdition,
   listCompanies, saveCompany, deleteCompany, syncCompaniesFromProjects,
+  getLicenseAutoEnable, setLicenseAutoEnable,
 } from '../services/license.js'
 import { readLicenseFileRaw } from '../services/licenseFile.js'
 import {
-  registrationTextRules, editionRules, editionCodeRules, companyRules, companyIdRules,
+  registrationTextRules, editionRules, editionCodeRules, companyRules, companyIdRules, autoEnableRules,
 } from '../schemas/license.js'
 
 const router = Router()
@@ -27,6 +28,7 @@ router.get('/overview', asyncHandler(async (_req, res) => ok(res, {
   texts: await getRegistrationTexts(),
   editions: await listEditions(),
   companies: await listCompanies(),
+  auto_enable: await getLicenseAutoEnable(),
 })))
 
 router.put('/registration-texts', registrationTextRules, validate,
@@ -39,6 +41,8 @@ router.delete('/editions/:code', editionCodeRules, validate,
   asyncHandler(async (req, res) => ok(res, await deleteEdition(req.params.code))))
 
 router.get('/companies', asyncHandler(async (_req, res) => ok(res, await listCompanies())))
+router.put('/auto-enable', autoEnableRules, validate,
+  asyncHandler(async (req, res) => ok(res, await setLicenseAutoEnable(req.body.enabled))))
 router.get('/export', asyncHandler(async (_req, res) => {
   const buf = await readLicenseFileRaw()
   res.setHeader('Content-Type', 'application/octet-stream')
