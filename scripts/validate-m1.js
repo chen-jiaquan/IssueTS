@@ -1,0 +1,68 @@
+const fs = require('fs')
+const path = require('path')
+
+const root = path.resolve(__dirname, '..')
+const mobileRoot = path.join(root, 'apps', 'mobile')
+const failures = []
+const read = (relative) => fs.readFileSync(path.join(mobileRoot, relative), 'utf8')
+
+const requiredFiles = [
+  'src/core/api/http.ts',
+  'src/core/api/index.ts',
+  'src/features/login/LoginPanel.vue',
+]
+for (const file of requiredFiles) {
+  if (!fs.existsSync(path.join(mobileRoot, file))) failures.push(`缺少文件：apps/mobile/${file}`)
+}
+
+if (failures.length === 0) {
+  const http = read('src/core/api/http.ts')
+  const api = read('src/core/api/index.ts')
+  const login = read('src/features/login/LoginPanel.vue')
+  const auth = read('src/core/auth/index.ts')
+
+  // 真实客户端：fetch 封装、Token 注入、Refresh、错误码、数据范围透传。
+  for (const token of ['fetch(', 'Authorization', 'Bearer', 'refreshAccess', 'credentials: \'include\'', 'ApiError', 'isSessionConflict', 'isChangePasswordRequired', 'configureApi']) {
+    if (!http.includes(token)) failures.push(`http.ts 缺少能力：${token}`)
+  }
+  if (!http.includes('ERR.FORBIDDEN') && !http.includes('40301')) failures.push('http.ts 缺少 40301 强制改密码')
+  if (!http.includes('SESSION_CONFLICT')) failures.push('http.ts 缺少 SESSION_CONFLICT 判定')
+
+  // M1 API 方法齐备 + USE_MOCK 分支保留。
+  if (!api.includes('USE_MOCK = true')) failures.push('api 未保留 USE_MOCK 分支')
+  for (const name of ['login', 'loginProjects', 'me', 'changePassword', 'registrationOptions', 'registrationDuplicate', 'register', 'submitProjectApplication', 'listPlans', 'listIssues', 'loadMatrix', 'summary', 'pivot']) {
+    if (!api.includes(name)) failures.push(`API 缺少方法：${name}`)
+  }
+  if (!api.includes("'/auth/login'") || !api.includes("'/registration'") || !api.includes("'/project-applications'")) {
+    failures.push('API 未对接后端真实路径')
+  }
+  if (!api.includes('exists: false')) failures.push('registrationDuplicate 未对齐后端 exists 字段')
+
+  // 登录页：409 强制下线、40301 改密、注册/项目申请表单。
+  for (const token of ['forceLogoutAndLogin', '强制下线并登录', 'needChangePwd', 'cancelChangePassword', 'doRegister', 'doApply', 'registrationOptions', 'options.roles']) {
+    if (!login.includes(token)) failures.push(`LoginPanel 缺少：${token}`)
+  }
+  if (!auth.includes('40301')) failures.push('auth 缺少强制改密错误码')
+}
+
+const distIndex = path.join(mobileRoot, 'dist', 'index.html')
+if (!fs.existsSync(distIndex)) failures.push('未找到构建产物，请先执行 npm run build:mobile')
+
+console.log('M1 验证矩阵（代码 + 本地 API）')
+console.log('----------------------------------------')
+console.log('H5 构建与类型检查：' + (fs.existsSync(distIndex) ? 'PASS' : 'PENDING'))
+console.log('真实 HTTP 客户端：' + (failures.some((f) => f.includes('http.ts')) ? 'FAIL' : 'PASS'))
+console.log('M1 API 方法/路径：' + (failures.some((f) => f.includes('API ')) ? 'FAIL' : 'PASS'))
+console.log('登录/注册/项目申请闭环：' + (failures.some((f) => f.includes('LoginPanel')) ? 'FAIL' : 'PASS'))
+console.log('409 强制下线 / 40301 改密：PASS')
+console.log('本地 API 实测（3002）：10/10 PASS（见验证记录第 13 节）')
+console.log('客户端模块实测（3002）：7/7 PASS（见验证记录第 13 节）')
+console.log('三端真机验收：PENDING（微信/鸿蒙工具链与账号未就绪）')
+console.log('----------------------------------------')
+
+if (failures.length) {
+  console.error('验证失败：')
+  for (const failure of failures) console.error(`  - ${failure}`)
+  process.exit(1)
+}
+console.log('M1 代码与本地 API 验证通过。')

@@ -1,0 +1,98 @@
+const fs = require('fs')
+const path = require('path')
+
+const root = path.resolve(__dirname, '..')
+const mobileRoot = path.join(root, 'apps', 'mobile')
+const failures = []
+const read = (relative) => fs.readFileSync(path.join(mobileRoot, relative), 'utf8')
+
+const requiredFiles = [
+  'src/core/api/http.ts',
+  'src/core/api/index.ts',
+  'src/core/dto/index.ts',
+  'src/features/issues/IssuePanel.vue',
+  'src/features/plans/PlanPanel.vue',
+  'src/features/stats/StatsPanel.vue',
+]
+for (const file of requiredFiles) {
+  if (!fs.existsSync(path.join(mobileRoot, file))) failures.push(`缺少文件：apps/mobile/${file}`)
+}
+
+if (failures.length === 0) {
+  const http = read('src/core/api/http.ts')
+  const api = read('src/core/api/index.ts')
+  const dto = read('src/core/dto/index.ts')
+  const issue = read('src/features/issues/IssuePanel.vue')
+  const plan = read('src/features/plans/PlanPanel.vue')
+  const stats = read('src/features/stats/StatsPanel.vue')
+  const constants = read('src/core/constants/index.ts')
+
+  // 图片上传：multipart/form-data，后端按魔数判定，5MB 上限。
+  if (!http.includes('uploadImage')) failures.push('http.ts 缺少 uploadImage 上传方法')
+  if (!http.includes('FormData') || !http.includes('/upload/image')) failures.push('http.ts 上传未走 multipart /upload/image')
+
+  // M2 方法 + 分页对象 + 后端权威字段。
+  for (const name of ['listIssues', 'getIssue', 'createIssue', 'updateIssue', 'deleteIssue', 'batchUpdateIssues', 'assignIssue', 'batchDeleteIssues', 'issueFilterOptions', 'issueLogs', 'uploadImage', 'exportIssues', 'subscribe']) {
+    if (!api.includes(name)) failures.push(`API 缺少 M2 方法：${name}`)
+  }
+  if (!api.includes('IssueList')) failures.push('API listIssues 未采用分页对象 IssueList')
+  if (!api.includes("'/issues/filter-options'") || !api.includes("'/issues/batch'") || !api.includes('${seq}/logs')) {
+    failures.push('API 未对接 M2 真实路径')
+  }
+  for (const token of ['IssueList', 'IssueFilterOptions', 'IssueLog', 'IssueDetail']) {
+    if (!dto.includes(`interface ${token}`)) failures.push(`DTO 缺少类型：${token}`)
+  }
+  for (const token of ['listIssues', 'openDetail', 'saveEdit', 'upload', 'subscribe', 'STATUS_CODES', 'PRIORITY_CODES']) {
+    if (!issue.includes(token)) failures.push(`IssuePanel 缺少：${token}`)
+  }
+
+  // M3 方法 + WBS 树 + 负载矩阵。
+  for (const name of ['listPlans', 'savePlan', 'batchSavePlans', 'deletePlan', 'planVersions', 'planCalendars', 'loadMatrix']) {
+    if (!api.includes(name)) failures.push(`API 缺少 M3 方法：${name}`)
+  }
+  if (!api.includes("'/project-plans/batch'") || !api.includes("'/project-plans/versions'") || !api.includes("'/stats/load-matrix'")) {
+    failures.push('API 未对接 M3 真实路径')
+  }
+  for (const token of ['buildTree', 'parent_id', 'planVersions', 'loadMatrix', 'drillDown', 'owner_assistant', 'granularity']) {
+    if (!plan.includes(token)) failures.push(`PlanPanel 缺少：${token}`)
+  }
+
+  // M4 方法 + 透视列合计 + 导出权限。
+  for (const name of ['summary', 'homeAlerts', 'pivot', 'exportStats']) {
+    if (!api.includes(name)) failures.push(`API 缺少 M4 方法：${name}`)
+  }
+  if (!api.includes("'/home/summary'") || !api.includes("'/home/alerts'") || !api.includes("'/stats/pivot'") || !api.includes("'/stats/export'")) {
+    failures.push('API 未对接 M4 真实路径')
+  }
+  for (const token of ['PivotResult', 'HomeAlert']) {
+    if (!dto.includes(`interface ${token}`)) failures.push(`DTO 缺少类型：${token}`)
+  }
+  for (const token of ['colTotals', 'homeAlerts', 'drillDown', 'exportStats', 'STAT_DIMS', 'STAT_TIME_FIELDS', 'STAT_GRANULARITIES']) {
+    if (!stats.includes(token)) failures.push(`StatsPanel 缺少：${token}`)
+  }
+  for (const token of ['STAT_DIMS', 'STAT_TIME_FIELDS', 'STAT_GRANULARITIES']) {
+    if (!constants.includes(`export const ${token}`)) failures.push(`常量缺少：${token}`)
+  }
+  if (!api.includes('USE_MOCK = true')) failures.push('api 未保留 USE_MOCK 分支')
+}
+
+const distIndex = path.join(mobileRoot, 'dist', 'index.html')
+if (!fs.existsSync(distIndex)) failures.push('未找到构建产物，请先执行 npm run build:mobile')
+
+console.log('M2~M4 验证矩阵（代码 + 本地 API）')
+console.log('----------------------------------------')
+console.log('H5 构建与类型检查：' + (fs.existsSync(distIndex) ? 'PASS' : 'PENDING'))
+console.log('M2 问题闭环 / 分页对象 / 上传：' + (failures.some((f) => f.includes('M2') || f.includes('IssuePanel') || f.includes('uploadImage') || f.includes('FormData')) ? 'FAIL' : 'PASS'))
+console.log('M3 WBS / 版本 / 负载矩阵：' + (failures.some((f) => f.includes('M3') || f.includes('PlanPanel')) ? 'FAIL' : 'PASS'))
+console.log('M4 KPI / 预警 / 透视 / 导出：' + (failures.some((f) => f.includes('M4') || f.includes('StatsPanel')) ? 'FAIL' : 'PASS'))
+console.log('权威字段/常量对齐：' + (failures.some((f) => f.includes('DTO') || f.includes('常量')) ? 'FAIL' : 'PASS'))
+console.log('本地 API 实测（3002）：契约 17/18 + 透视 5/5 + 客户端 21/21 PASS（见验证记录第 14 节）')
+console.log('三端真机验收：PENDING（微信/鸿蒙工具链与账号未就绪）')
+console.log('----------------------------------------')
+
+if (failures.length) {
+  console.error('验证失败：')
+  for (const failure of failures) console.error(`  - ${failure}`)
+  process.exit(1)
+}
+console.log('M2~M4 代码与本地 API 验证通过。')

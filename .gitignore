@@ -16,6 +16,13 @@ server/dist/
 public/
 *.tsbuildinfo
 
+# ============ Android 验证壳（Gradle 产物/缓存） ============
+.gradle/
+local.properties
+apps/mobile/android-wrapper/app/build/
+apps/mobile/android-wrapper/build/
+apps/mobile/android-wrapper/app/src/main/assets/
+
 # ============ 运行时数据（数据库/上传/日志） ============
 server/license
 pgdata/
