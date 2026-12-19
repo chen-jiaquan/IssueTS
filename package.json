@@ -18,6 +18,7 @@
     "validate:mobile": "node scripts/validate-mobile.js",
     "validate:m1": "node scripts/validate-m1.js",
     "validate:m234": "node scripts/validate-m234.js",
+    "validate:migrate": "node scripts/validate-migrate.js",
     "install:all": "npm --prefix server install && npm --prefix web install",
     "migrate": "npm --prefix server run migrate",
     "seed": "npm --prefix server run seed",

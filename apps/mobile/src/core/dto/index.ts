@@ -152,3 +152,47 @@ export interface HomeAlert {
   issueSeq?: number
   planId?: string
 }
+
+// ---- 全量迁移：待办 / 通知 / 档案 / 系统管理 ----
+// 通用记录类型：后端字段为权威，前端不裁剪、不自造；具体表单按页签选取字段。
+export type DictRecord = Record<string, unknown> & { id?: string | number; code?: string; key?: string; name?: string }
+
+export interface AggregatedTodo {
+  id?: string | number
+  type: '问题' | '计划' | '手工'
+  ref_no?: string
+  text?: string
+  desc?: string
+  project?: string
+  owner?: string
+  owner_code?: string
+  start_date?: string
+  due?: string
+  prio?: 'C' | 'H' | 'M' | 'L'
+  done?: boolean
+  completed_at?: string
+  meeting_board?: boolean
+  seq?: number
+  plan_id?: string
+  [key: string]: unknown
+}
+export interface Notice {
+  id?: string | number
+  title?: string
+  content?: string
+  type?: string
+  pinned?: boolean
+  issue_seq?: number
+  plan_id?: string
+  created_at?: string
+  [key: string]: unknown
+}
+export interface ArchiveEntry {
+  code: string
+  [key: string]: unknown
+}
+export interface ReviewableApplication {
+  code: string
+  status?: string
+  [key: string]: unknown
+}

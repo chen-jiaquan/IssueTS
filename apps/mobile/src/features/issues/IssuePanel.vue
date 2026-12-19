@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { api, USE_MOCK, tokens } from '../../core/api'
+import { api, extendedApi, USE_MOCK, tokens } from '../../core/api'
 import { ISSUE_WRITABLE_FIELDS, PRIORITY_CODES, STATUS_CODES } from '../../core/constants'
 import { hasPermission, PERMISSIONS } from '../../core/auth'
 import { platform } from '../../platform'
-import type { Issue, IssueDetail, IssueList } from '../../core/dto'
+import type { Issue, IssueDetail, IssueList, DictRecord } from '../../core/dto'
 
 // M2 问题跟踪闭环：列表筛选 → 详情 → 编辑 → 图片 → 日志 → 订阅。
 // 字段沿用 ISSUE_WRITABLE_FIELDS（含 version 乐观锁、image_url、custom_fields）；权限由服务端裁决。
@@ -15,9 +15,65 @@ const loading = ref(false)
 const message = ref('')
 const filters = reactive({ q: '', status: '', priority: '', project: '' })
 const editing = reactive<Partial<Issue>>({})
+const selected = ref<number[]>([])
+const batchPatch = reactive<Partial<Issue>>({ status: '', priority: '' })
+const track = ref<DictRecord[]>([])
 const canCreate = () => hasPermission(tokens as unknown as { perms?: string[] }, PERMISSIONS.ISSUE_CREATE)
 
 function note(text: string) { message.value = text }
+
+function toggleSelected(seq: number) {
+  const i = selected.value.indexOf(seq)
+  if (i >= 0) selected.value.splice(i, 1)
+  else selected.value.push(seq)
+}
+
+// 批量修改 / 批量删除（权限由服务端裁决）。
+async function batchUpdate() {
+  if (!selected.value.length) { note('请先勾选问题'); return }
+  const patch: Partial<Issue> = {}
+  if (batchPatch.status) patch.status = batchPatch.status
+  if (batchPatch.priority) patch.priority = batchPatch.priority
+  if (!Object.keys(patch).length) { note('请填写要批量修改的字段'); return }
+  try {
+    await api.batchUpdateIssues(selected.value, patch)
+    note(`批量修改 ${selected.value.length} 条成功`)
+    selected.value = []
+    await loadIssues()
+  } catch (e) { note(`批量修改失败：${(e as Error).message}`) }
+}
+async function batchDelete() {
+  if (!selected.value.length) { note('请先勾选问题'); return }
+  try {
+    await api.batchDeleteIssues(selected.value)
+    note(`批量删除 ${selected.value.length} 条成功`)
+    selected.value = []
+    await loadIssues()
+  } catch (e) { note(`批量删除失败：${(e as Error).message}`) }
+}
+
+// Excel 导入导出入口：手机端以提示为主，导出调用真实接口。
+async function exportIssues() {
+  try { await extendedApi.exportIssues({ ...filters }); note('导出请求已提交（导出文件请在电脑端下载）') }
+  catch (e) { note(`导出失败：${(e as Error).message}`) }
+}
+function importHint() { note('Excel 导入涉及文件选择与字段映射，请在电脑端操作') }
+
+async function copyIssue() {
+  if (!detail.value) return
+  try {
+    await extendedApi.copyIssue(detail.value.seq)
+    note(`已复制问题 #${detail.value.seq}（服务端返回后可继续编辑新记录）`)
+  } catch (e) { note(`复制失败：${(e as Error).message}`) }
+}
+
+async function loadTrack() {
+  if (!detail.value) return
+  try {
+    track.value = await extendedApi.issueTrack(detail.value.seq)
+    note(`跟踪记录 ${track.value.length} 条`)
+  } catch (e) { note(`跟踪记录失败：${(e as Error).message}`) }
+}
 
 async function loadIssues() {
   loading.value = true
@@ -112,8 +168,18 @@ void USE_MOCK
       <button :disabled="loading" @click="loadIssues">筛选</button>
     </div>
     <p class="panel-note">共 {{ list.total }} 条 · 可写字段 {{ ISSUE_WRITABLE_FIELDS.length }} 项</p>
+    <div class="m2-batch">
+      <span>批量（已选 {{ selected.length }}）：</span>
+      <select v-model="batchPatch.status"><option value="">状态不变</option><option v-for="s in STATUS_CODES" :key="s" :value="s">{{ s }}</option></select>
+      <select v-model="batchPatch.priority"><option value="">优先级不变</option><option v-for="p in PRIORITY_CODES" :key="p" :value="p">{{ p }}</option></select>
+      <button @click="batchUpdate">批量改</button>
+      <button @click="batchDelete">批量删</button>
+      <button @click="exportIssues">导出</button>
+      <button @click="importHint">导入</button>
+    </div>
     <ul class="m2-list">
-      <li v-for="issue in list.list" :key="issue.seq">
+      <li v-for="issue in list.list" :key="issue.seq" class="m2-row">
+        <input type="checkbox" :checked="selected.includes(issue.seq)" @change="toggleSelected(issue.seq)" />
         <button class="m2-item" @click="openDetail(issue.seq)">
           <span>#{{ issue.seq }} [{{ issue.priority }}] {{ issue.desc }}</span>
           <small>{{ issue.status }} · {{ issue.owner || '未分配' }} · 日志 {{ (issue as unknown as { logs_count?: number }).logs_count ?? 0 }}</small>
@@ -136,6 +202,8 @@ void USE_MOCK
         <button @click="saveEdit">保存编辑</button>
         <button @click="upload">上传图片</button>
         <button @click="subscribe">订阅进展</button>
+        <button @click="copyIssue">复制</button>
+        <button @click="loadTrack">跟踪记录</button>
       </div>
       <p v-if="editing.image_url" class="panel-note">图片：{{ editing.image_url }}</p>
       <div class="m2-logs">
@@ -147,6 +215,10 @@ void USE_MOCK
             {{ String((log as { after_value?: unknown }).after_value ?? '') }}
           </li>
         </ul>
+      </div>
+      <div v-if="track.length" class="m2-logs">
+        <div class="panel-title">跟踪记录（{{ track.length }}）</div>
+        <ul><li v-for="(t, i) in track" :key="i">{{ JSON.stringify(t) }}</li></ul>
       </div>
     </div>
     <p class="panel-note m2-msg">{{ message }}</p>

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { api, USE_MOCK, tokens } from '../../core/api'
+import { api, extendedApi, USE_MOCK, tokens } from '../../core/api'
 import { hasPermission, PERMISSIONS } from '../../core/auth'
-import type { Plan, LoadMatrix, PlanVersion } from '../../core/dto'
+import type { Plan, LoadMatrix, PlanVersion, DictRecord } from '../../core/dto'
 
 // M3 项目计划 + 负载矩阵：WBS 树（parent_id）、计划编辑、版本、负载矩阵与下钻。
 const plans = ref<Plan[]>([])
@@ -11,6 +11,9 @@ const matrix = ref<LoadMatrix>({ project: null, persons: [], cols: [], matrix: {
 const versions = ref<PlanVersion[]>([])
 const message = ref('')
 const editing = reactive<Partial<Plan>>({})
+const planLogs = ref<DictRecord[]>([])
+const versionCompare = ref<unknown>(null)
+const selectedVersion = ref<string>('')
 const params = reactive({
   from: '2026-11-01',
   to: '2027-02-28',
@@ -93,6 +96,40 @@ async function drillDown(person: string, col: string) {
   }
 }
 
+// 计划增强：日志 / 版本对比 / 版本变更 / 导入导出入口。
+async function loadPlanLogs() {
+  if (!editing.id) { note('请先点选一条计划'); return }
+  try {
+    planLogs.value = await extendedApi.planLogs(editing.id)
+    note(`计划 ${editing.id} 日志 ${planLogs.value.length} 条`)
+  } catch (e) { note(`日志失败：${(e as Error).message}`) }
+}
+async function compareVersions() {
+  try {
+    const project = tokens.loginProject || ''
+    versionCompare.value = await extendedApi.comparePlanVersions({ project, from: selectedVersion.value, to: '' })
+    note('版本对比已加载')
+  } catch (e) { note(`版本对比失败：${(e as Error).message}`) }
+}
+async function versionAction(action: 'change' | 'save' | 'refresh' | 'cancel' | 'delete') {
+  if (!selectedVersion.value) { note('请先选择版本'); return }
+  try {
+    const id = selectedVersion.value
+    if (action === 'change') await extendedApi.changePlanVersion({ id, project: tokens.loginProject })
+    else if (action === 'save') await extendedApi.savePlanVersion(id)
+    else if (action === 'refresh') await extendedApi.refreshPlanVersion(id)
+    else if (action === 'cancel') await extendedApi.cancelPlanVersion(id)
+    else await extendedApi.deletePlanVersions({ id, project: tokens.loginProject })
+    note(`版本${action}成功`)
+    await loadVersions()
+  } catch (e) { note(`版本${action}失败：${(e as Error).message}`) }
+}
+function importHint() { note('Excel 导入涉及文件选择与字段映射，请在电脑端操作') }
+async function exportPlans() {
+  try { await extendedApi.exportPlans({ project: tokens.loginProject }); note('导出请求已提交（请在电脑端下载文件）') }
+  catch (e) { note(`导出失败：${(e as Error).message}`) }
+}
+
 onMounted(() => { void loadPlans(); void loadMatrix() })
 void canSave
 void USE_MOCK
@@ -125,7 +162,32 @@ void USE_MOCK
         <label>完成率 <input v-model.number="editing.completion_rate" type="number" min="0" max="100" /></label>
         <label>会议看板 <input v-model="editing.meeting_board" type="checkbox" /></label>
         <button @click="savePlan">保存计划</button>
+        <button @click="loadPlanLogs">查看日志</button>
       </div>
+      <div v-if="planLogs.length" class="m2-logs">
+        <div class="panel-title">计划日志（{{ planLogs.length }}）</div>
+        <ul><li v-for="(log, i) in planLogs" :key="i">{{ JSON.stringify(log) }}</li></ul>
+      </div>
+    </div>
+
+    <div class="m3-section">
+      <div class="panel-title">版本管理 / 导入导出</div>
+      <div class="m2-filters">
+        <select v-model="selectedVersion">
+          <option value="">选择版本</option>
+          <option v-for="v in versions" :key="String(v.id)" :value="String(v.id)">#{{ v.id }} {{ v.name || '' }}</option>
+        </select>
+        <button @click="loadVersions">刷新版本</button>
+        <button @click="compareVersions">对比</button>
+        <button @click="versionAction('change')">切换</button>
+        <button @click="versionAction('save')">另存</button>
+        <button @click="versionAction('refresh')">刷新快照</button>
+        <button @click="versionAction('cancel')">取消变更</button>
+        <button @click="versionAction('delete')">删除</button>
+        <button @click="exportPlans">导出</button>
+        <button @click="importHint">导入</button>
+      </div>
+      <pre v-if="versionCompare" class="m3-json">{{ JSON.stringify(versionCompare, null, 2) }}</pre>
     </div>
 
     <div class="m3-section">

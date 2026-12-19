@@ -2,12 +2,16 @@
 // USE_MOCK=true 时走无后端演示分支；false 时使用真实 HTTP 客户端（字段/响应形状不变）。
 import { request, uploadImage as httpUploadImage, tokens, logout, configureApi, getBaseURL, onAuthEvent, ApiError } from './http'
 import { platform } from '../../platform'
+import { extendedApi, setExtendedMock } from './extended'
+export { extendedApi } from './extended'
+export type { ExtendedApi } from './extended'
 import type {
   CurrentUser, Project, Plan, Issue, IssueList, IssueFilterOptions, IssueLog, IssueDetail,
   LoadMatrix, HomeSummary, PlanVersion, PlanCalendar, PivotResult, HomeAlert,
 } from '../dto'
 
 export const USE_MOCK = true
+setExtendedMock(USE_MOCK)
 export { configureApi, getBaseURL, tokens, logout, onAuthEvent, ApiError }
 export type {
   CurrentUser, Project, Plan, Issue, IssueList, IssueFilterOptions, IssueLog, IssueDetail,
