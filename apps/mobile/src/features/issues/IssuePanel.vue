@@ -5,7 +5,7 @@ import { mobileNavigationKey, type MobileNavigationTarget } from '../../core/nav
 import { ISSUE_WRITABLE_FIELDS, PRIORITY_CODES, STATUS_CODES } from '../../core/constants'
 import { hasPermission, PERMISSIONS } from '../../core/auth'
 import { platform } from '../../platform'
-import type { Issue, IssueDetail, IssueList, DictRecord } from '../../core/dto'
+import type { Issue, IssueDetail, IssueList, DictRecord, Project } from '../../core/dto'
 
 // M2 问题跟踪闭环：列表筛选 → 详情 → 编辑 → 图片 → 日志 → 订阅。
 // 字段沿用 ISSUE_WRITABLE_FIELDS（含 version 乐观锁、image_url、custom_fields）；权限由服务端裁决。
@@ -20,8 +20,48 @@ const selected = ref<number[]>([])
 const batchPatch = reactive<Partial<Issue>>({ status: '', priority: '' })
 const track = ref<DictRecord[]>([])
 const canCreate = () => hasPermission(tokens as unknown as { perms?: string[] }, PERMISSIONS.ISSUE_CREATE)
+const canEdit = () => hasPermission(tokens as unknown as { perms?: string[] }, PERMISSIONS.ISSUE_EDIT)
+const projects = ref<Project[]>([])
+const createOpen = ref(false)
+const newIssue = reactive({ project: '', desc: '', priority: 'M', status: '未开始', owner: '', solution: '' })
+const editMode = ref(false)
 
 function note(text: string) { message.value = text }
+
+async function loadProjects(): Promise<void> {
+  try {
+    projects.value = await api.listProjects()
+  } catch (e) { note(`项目列表加载失败：${(e as Error).message}`) }
+}
+
+function openCreate(): void {
+  newIssue.project = filters.project || tokens.loginProject || ''
+  newIssue.desc = ''
+  newIssue.priority = 'M'
+  newIssue.status = '未开始'
+  newIssue.owner = ''
+  newIssue.solution = ''
+  createOpen.value = true
+}
+
+async function submitCreate(): Promise<void> {
+  if (!newIssue.project) { note('请选择项目'); return }
+  if (!newIssue.desc.trim()) { note('请填写需求描述'); return }
+  const body: Partial<Issue> = {
+    project: newIssue.project,
+    desc: newIssue.desc.trim(),
+    priority: newIssue.priority,
+    status: newIssue.status,
+  }
+  if (newIssue.owner.trim()) body.owner = newIssue.owner.trim()
+  if (newIssue.solution.trim()) body.solution = newIssue.solution.trim()
+  try {
+    const created = await api.createIssue(body)
+    note(`问题 ${created.code || `#${created.seq}`} 已登记`)
+    createOpen.value = false
+    await loadIssues()
+  } catch (e) { note(`登记失败：${(e as Error).message}`) }
+}
 
 function toggleSelected(seq: number) {
   const i = selected.value.indexOf(seq)
@@ -103,10 +143,16 @@ async function openDetail(seq: number) {
     // 详情内已含 logs 聚合；issueLogs 单独接口作为按需刷新入口。
     logs.value = detail.value.logs || []
     Object.assign(editing, detail.value)
+    editMode.value = false
     note(`问题 #${seq} 详情已加载，日志 ${logs.value.length} 条`)
   } catch (e) {
     note(`详情失败：${(e as Error).message}`)
   }
+}
+
+async function openEdit(seq: number) {
+  await openDetail(seq)
+  if (detail.value) editMode.value = true
 }
 
 // 接收 App 广播的定位目标：待办/首页点“查看”后自动打开对应问题详情。
@@ -160,8 +206,10 @@ async function subscribe() {
   }
 }
 
-onMounted(() => { void loadIssues() })
-void canCreate
+onMounted(() => {
+  void loadProjects()
+  void loadIssues()
+})
 void ISSUE_WRITABLE_FIELDS
 void PRIORITY_CODES
 void STATUS_CODES
@@ -180,6 +228,10 @@ void USE_MOCK
     </p>
     <div class="m2-filters">
       <input v-model="filters.q" placeholder="关键字（desc）" @keyup.enter="loadIssues" />
+      <select v-model="filters.project">
+        <option value="">全部项目</option>
+        <option v-for="p in projects" :key="p.code" :value="p.code">{{ p.name || p.code }}</option>
+      </select>
       <select v-model="filters.status">
         <option value="">全部状态</option>
         <option v-for="s in STATUS_CODES" :key="s" :value="s">{{ s }}</option>
@@ -189,6 +241,7 @@ void USE_MOCK
         <option v-for="p in PRIORITY_CODES" :key="p" :value="p">{{ p }}</option>
       </select>
       <button :disabled="loading" @click="loadIssues">筛选</button>
+      <button v-if="canCreate()" @click="openCreate">登记问题</button>
     </div>
     <p class="panel-note">共 {{ list.total }} 条 · 可写字段 {{ ISSUE_WRITABLE_FIELDS.length }} 项</p>
     <div class="m2-batch">
@@ -205,22 +258,25 @@ void USE_MOCK
           <span>#{{ issue.seq }} [{{ issue.priority }}] {{ issue.desc }}</span>
           <small>{{ issue.status }} · {{ issue.owner || '未分配' }} · 日志 {{ (issue as unknown as { logs_count?: number }).logs_count ?? 0 }}</small>
         </button>
+        <button class="m2-act" @click="openDetail(issue.seq)">查看</button>
+        <button v-if="canEdit()" class="m2-act" @click="openEdit(issue.seq)">编辑</button>
       </li>
       <li v-if="!list.list.length" class="m2-empty">暂无问题（USE_MOCK={{ USE_MOCK }}，真实数据需登录并配置后端）</li>
     </ul>
     <div v-if="detail" class="m2-detail">
-      <div class="panel-title">#{{ detail.seq }} 详情 / 编辑</div>
-      <label>描述 <input v-model="editing.desc" /></label>
+      <div class="panel-title">#{{ detail.seq }} {{ editMode ? '编辑' : '详情' }}</div>
+      <label>描述 <input v-model="editing.desc" :disabled="!editMode" /></label>
       <label>状态
-        <select v-model="editing.status"><option v-for="s in STATUS_CODES" :key="s" :value="s">{{ s }}</option></select>
+        <select v-model="editing.status" :disabled="!editMode"><option v-for="s in STATUS_CODES" :key="s" :value="s">{{ s }}</option></select>
       </label>
       <label>优先级
-        <select v-model="editing.priority"><option v-for="p in PRIORITY_CODES" :key="p" :value="p">{{ p }}</option></select>
+        <select v-model="editing.priority" :disabled="!editMode"><option v-for="p in PRIORITY_CODES" :key="p" :value="p">{{ p }}</option></select>
       </label>
-      <label>负责人 <input v-model="editing.owner" /></label>
-      <label>乐观锁 version <input v-model.number="editing.version" type="number" /></label>
+      <label>负责人 <input v-model="editing.owner" :disabled="!editMode" /></label>
+      <label>乐观锁 version <input v-model.number="editing.version" type="number" :disabled="!editMode" /></label>
       <div class="m2-actions">
-        <button @click="saveEdit">保存编辑</button>
+        <button v-if="!editMode && canEdit()" @click="editMode = true">编辑</button>
+        <button v-if="editMode" @click="saveEdit">保存编辑</button>
         <button @click="upload">上传图片</button>
         <button @click="subscribe">订阅进展</button>
         <button @click="copyIssue">复制</button>
@@ -242,6 +298,32 @@ void USE_MOCK
         <ul><li v-for="(t, i) in track" :key="i">{{ JSON.stringify(t) }}</li></ul>
       </div>
     </div>
+    <div v-if="createOpen" class="m2-detail">
+      <div class="panel-title">登记问题</div>
+      <label>项目
+        <select v-model="newIssue.project">
+          <option value="">请选择项目</option>
+          <option v-for="p in projects" :key="p.code" :value="p.code">{{ p.name || p.code }}</option>
+        </select>
+      </label>
+      <label>需求描述 <input v-model="newIssue.desc" placeholder="必填" /></label>
+      <label>优先级
+        <select v-model="newIssue.priority"><option v-for="p in PRIORITY_CODES" :key="p" :value="p">{{ p }}</option></select>
+      </label>
+      <label>状态
+        <select v-model="newIssue.status"><option v-for="s in STATUS_CODES" :key="s" :value="s">{{ s }}</option></select>
+      </label>
+      <label>负责人 <input v-model="newIssue.owner" placeholder="可选" /></label>
+      <label>解决方案 <input v-model="newIssue.solution" placeholder="可选" /></label>
+      <div class="m2-actions">
+        <button @click="submitCreate">提交登记</button>
+        <button @click="createOpen = false">取消</button>
+      </div>
+    </div>
     <p class="panel-note m2-msg">{{ message }}</p>
   </div>
 </template>
+
+<style scoped>
+.m2-act { margin-left: 6px; padding: 4px 8px; font-size: 12px; }
+</style>

@@ -1,1 +1,5 @@
-/* 问题列表样式沿用 app.wxss 通用类 */
+.picker { border: 1rpx solid #d1d5db; border-radius: 8rpx; padding: 16rpx; background: #fff; font-size: 28rpx; }
+.btn-mini { padding: 8rpx 24rpx; font-size: 24rpx; }
+.form-field { margin-bottom: 12rpx; }
+.form-label { font-size: 24rpx; color: #374151; margin-bottom: 8rpx; }
+textarea.input { min-height: 120rpx; }
