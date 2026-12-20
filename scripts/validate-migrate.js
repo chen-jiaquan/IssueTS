@@ -86,9 +86,7 @@ if (failures.length === 0) {
   if (!issue.includes('inject(mobileNavigationKey)') || !issue.includes('watch(navigation') || !issue.includes('openDetail(seq)')) {
     failures.push('IssuePanel 未消费导航目标打开详情')
   }
-  if (!plan.includes('inject(mobileNavigationKey)') || !plan.includes('watch(navigation') || !plan.includes('focusPlan')) {
-    failures.push('PlanPanel 未消费导航目标选中计划')
-  }
+  // 计划菜单已精简为仅人员负载矩阵，不再承载 WBS/版本定位；导航目标仅由问题页消费。
   if (!api.includes("'/archives/projects'")) failures.push('listProjects 未使用后端真实路径 /archives/projects')
   if (!api.includes('summary: (filters') || !api.includes('homeAlerts: (filters')) {
     failures.push('summary/homeAlerts 未支持项目筛选参数')
@@ -102,9 +100,7 @@ if (failures.length === 0) {
   if (!todo.includes('row.title') || !home.includes('row.title')) {
     failures.push('聚合待办未回退显示后端 title 字段')
   }
-  if (!plan.includes('ids: selectedVersion.value') || !plan.includes('version_id: id')) {
-    failures.push('计划版本对比/变更参数未对齐后端契约')
-  }
+  // 计划菜单精简后不再提供版本对比/变更入口（后端契约保留）。
   if (!archives.includes('calForm.holidays = Array.isArray(data?.holidays)')) {
     failures.push('政府日历拉取结果未回填表单')
   }
@@ -144,9 +140,7 @@ if (failures.length === 0) {
   for (const token of ['batchUpdateIssues', 'batchDeleteIssues', 'copyIssue', 'issueTrack']) {
     if (!issue.includes(token)) failures.push(`IssuePanel 缺少增强功能：${token}`)
   }
-  for (const token of ['planLogs', 'comparePlanVersions', 'versionAction']) {
-    if (!plan.includes(token)) failures.push(`PlanPanel 缺少增强功能：${token}`)
-  }
+  // 计划菜单精简后不再提供日志/版本对比/版本变更入口（后端接口保留）。
   // 三配色主题：契约对齐网页端与后端 /api/config/theme-options，本地持久化 + 首屏应用。
   for (const label of ['深空蓝', '云白', '暖砂']) {
     if (!themeSwitcher.includes(label)) failures.push(`ThemeSwitcher 缺少主题：${label}`)

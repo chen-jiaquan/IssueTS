@@ -2,7 +2,7 @@
 // 待办聚合清单（手机端）：全部 / 问题 / 计划 / 手工 页签，负责人与项目筛选，逾期高亮。
 // 窄屏适配：卡片布局 + 横向滚动页签；已完成的手工待办不展示。
 import { computed, onMounted, reactive, ref } from 'vue'
-import { extendedApi } from '../../core/api'
+import { api, extendedApi } from '../../core/api'
 import type { MobileNavigationRequest } from '../../core/navigation'
 import { manualTodoId, todoTargetId } from '../../core/navigation'
 import { platform } from '../../platform'
@@ -14,6 +14,7 @@ const emit = defineEmits<{ (e: 'navigate', payload: MobileNavigationRequest): vo
 
 const TABS: Tab[] = ['全部', '问题', '计划', '手工']
 const PRIOS: NonNullable<AggregatedTodo['prio']>[] = ['C', 'H', 'M', 'L']
+const PAGE_SIZE = 10
 
 const message = ref('')
 function note(text: string): void {
@@ -26,6 +27,10 @@ function fail(prefix: string, e: unknown): void {
 
 const loading = ref(false)
 const filters = reactive({ owner: '', project: '' })
+const ownerOptions = ref<{ value: string; label: string }[]>([])
+const projectOptions = ref<{ value: string; label: string }[]>([])
+const expanded = ref(false)
+const manualDetail = ref<AggregatedTodo | null>(null)
 const rows = ref<AggregatedTodo[]>([])
 const manualTodos = ref<AggregatedTodo[]>([])
 const activeTab = ref<Tab>('全部')
@@ -78,9 +83,36 @@ const counts = computed(() => {
   for (const row of allRows.value) c[normalizeType(row)] += 1
   return c
 })
-const visibleRows = computed(() => activeTab.value === '全部'
+const unpagedRows = computed(() => activeTab.value === '全部'
   ? allRows.value
   : allRows.value.filter((r) => normalizeType(r) === activeTab.value))
+const visibleRows = computed(() => expanded.value ? unpagedRows.value : unpagedRows.value.slice(0, PAGE_SIZE))
+const moreLabel = computed(() => unpagedRows.value.length > PAGE_SIZE
+  ? `详细（还有 ${unpagedRows.value.length - PAGE_SIZE} 条）`
+  : '')
+function toggleExpand(): void { expanded.value = !expanded.value }
+
+async function loadOptions(): Promise<void> {
+  try {
+    const [persons, projects] = await Promise.all([
+      extendedApi.listArchive('personnel').catch(() => []),
+      api.listProjects().catch(() => []),
+    ])
+    ownerOptions.value = [{ value: '', label: '全部' }].concat(
+      (Array.isArray(persons) ? persons : [])
+        .filter((p) => (p as unknown as { enabled?: boolean }).enabled !== false)
+        .map((p) => {
+          const row = p as unknown as { code?: string; name?: string }
+          return { value: String(row.code || ''), label: String(row.name || row.code || '') }
+        }),
+    )
+    projectOptions.value = [{ value: '', label: '全部' }].concat(
+      (Array.isArray(projects) ? projects : []).map((p) => ({ value: p.code, label: p.name || p.code })),
+    )
+  } catch (e) {
+    fail('筛选项加载', e)
+  }
+}
 
 async function load(): Promise<void> {
   loading.value = true
@@ -106,7 +138,8 @@ async function load(): Promise<void> {
 function viewRow(row: AggregatedTodo): void {
   const type = normalizeType(row)
   if (type === '手工') {
-    note('手工待办请使用编辑操作')
+    manualDetail.value = row
+    note('已展开手工待办详情')
     return
   }
   const kind: MobileNavigationRequest['kind'] = type === '问题' ? 'issue' : 'plan'
@@ -203,7 +236,7 @@ async function removeRow(row: AggregatedTodo): Promise<void> {
   }
 }
 
-onMounted(() => { void load() })
+onMounted(() => { void load(); void loadOptions() })
 </script>
 
 <template>
@@ -211,10 +244,20 @@ onMounted(() => { void load() })
     <div class="panel-title">待办聚合清单</div>
     <p class="panel-note m2-msg">{{ message }}</p>
 
-    <!-- 负责人 / 项目 输入框筛选 -->
+    <!-- 负责人 / 项目 下拉筛选 -->
     <div class="m7-filters m2-filters">
-      <label>负责人<input v-model="filters.owner" placeholder="按负责人筛选" @keyup.enter="load" /></label>
-      <label>项目<input v-model="filters.project" placeholder="按项目筛选" @keyup.enter="load" /></label>
+      <label>负责人
+        <select v-model="filters.owner" @change="load">
+          <option value="">全部</option>
+          <option v-for="o in ownerOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+        </select>
+      </label>
+      <label>项目
+        <select v-model="filters.project" @change="load">
+          <option value="">全部</option>
+          <option v-for="p in projectOptions" :key="p.value" :value="p.value">{{ p.label }}</option>
+        </select>
+      </label>
       <button @click="load">筛选</button>
       <button @click="load">刷新</button>
       <button @click="openCreate">新增手工待办</button>
@@ -231,9 +274,9 @@ onMounted(() => { void load() })
       >{{ t }}（{{ counts[t] }}）</button>
     </div>
 
-    <p class="panel-note">逾期高亮：截止日期早于今天且未完成。已完成的手工待办不展示。</p>
+    <p class="panel-note">逾期高亮：截止日期早于今天且未完成。已完成的手工待办不展示。默认显示前 {{ PAGE_SIZE }} 条，点「详细」展开全部。</p>
     <p v-if="loading" class="m2-empty">加载中…</p>
-    <p v-else-if="!visibleRows.length" class="m2-empty">暂无符合条件的待办事项（演示数据为空）。</p>
+    <p v-else-if="!visibleRows.length" class="m2-empty">暂无符合条件的待办事项。</p>
 
     <div
       v-for="(row, i) in visibleRows"
@@ -258,6 +301,15 @@ onMounted(() => { void load() })
         <button v-if="normalizeType(row) === '手工'" @click="openEdit(row)">编辑</button>
         <button v-if="normalizeType(row) === '手工'" @click="removeRow(row)">删除</button>
       </div>
+    </div>
+
+    <button v-if="moreLabel" class="m7-more" @click="toggleExpand">{{ expanded ? '收起' : moreLabel }}</button>
+
+    <div v-if="manualDetail" class="m2-detail">
+      <div class="panel-title">手工待办详情</div>
+      <div class="m7-card-main">{{ manualDetail.text || '未命名待办' }}</div>
+      <div class="m7-card-meta">负责人：{{ manualDetail.owner || '—' }} · 项目：{{ projectsOf(manualDetail).join('、') || '全员' }} · 截止：{{ dueOf(manualDetail) || '—' }}</div>
+      <div class="m2-actions"><button @click="manualDetail = null">关闭</button></div>
     </div>
 
     <!-- 手工待办编辑弹窗（手机端内联卡片） -->
@@ -287,6 +339,8 @@ onMounted(() => { void load() })
 .m7-filters { align-items: flex-end; }
 .m7-filters label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; flex: 1 1 120px; min-width: 0; }
 .m7-filters input { width: 100%; }
+.m7-filters select { width: 100%; }
+.m7-more { width: 100%; margin: 4px 0 8px; padding: 8px; font-size: 13px; }
 
 .m7-scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .m7-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border, #eef0f3); margin: 8px 0; }

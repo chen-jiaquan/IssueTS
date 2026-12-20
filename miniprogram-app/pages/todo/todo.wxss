@@ -1,1 +1,2 @@
 .picker { border: 1rpx solid #d1d5db; border-radius: 8rpx; padding: 16rpx; background: #fff; font-size: 26rpx; flex: 1; min-width: 200rpx; }
+.btn-mini { padding: 8rpx 24rpx; font-size: 24rpx; margin-top: 12rpx; }

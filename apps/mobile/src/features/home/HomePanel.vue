@@ -2,11 +2,11 @@
 // 首页工作台（手机端）：KPI / 统计页签 / 预警 / 通知公告 / 聚合待办 / 会议看板标记。
 // 窄屏适配：卡片 + 折叠面板 + 横向滚动页签，不使用宽表格。
 import { computed, onMounted, reactive, ref } from 'vue'
-import { api, extendedApi } from '../../core/api'
+import { api, extendedApi, tokens } from '../../core/api'
 import type { MobileNavigationRequest } from '../../core/navigation'
 import { manualTodoId, todoTargetId } from '../../core/navigation'
 import { platform } from '../../platform'
-import type { AggregatedTodo, DictRecord, HomeAlert, HomeSummary, Notice, Project } from '../../core/dto'
+import type { AggregatedTodo, DictRecord, HomeAlert, HomeSummary, Issue, Notice, Plan, Project } from '../../core/dto'
 
 const emit = defineEmits<{ (e: 'navigate', payload: MobileNavigationRequest): void }>()
 
@@ -15,10 +15,12 @@ type TodoType = '问题' | '计划' | '手工'
 type MeetingKind = 'issue' | 'plan' | 'todo'
 
 const STAT_TABS: { key: StatTab; label: string }[] = [
+  { key: 'meeting', label: '会议看板' },
   { key: 'issue', label: '问题跟踪' },
   { key: 'plan', label: '项目计划' },
-  { key: 'meeting', label: '会议看板' },
 ]
+const PLAN_STATUS_ORDER = ['未开始', '进行中', '已解决', '暂停', '关闭']
+const PLAN_DONE_STATUSES = ['已解决', '关闭']
 const TODO_TYPES: TodoType[] = ['问题', '计划', '手工']
 const LEVELS: { key: HomeAlert['level']; label: string }[] = [
   { key: 'high', label: '高' },
@@ -41,9 +43,32 @@ const projects = ref<Project[]>([])
 const filter = reactive({ project: '' })
 
 // KPI / 预警
-const summary = ref<HomeSummary>({ issueTotal: 0, byStatus: {}, byPriority: {}, overdueCount: 0 })
+const summary = ref<HomeSummary>({ issueTotal: 0, projectCount: 0, byStatus: {}, byPriority: {}, overdueCount: 0 })
 const alerts = ref<HomeAlert[]>([])
 const statTab = ref<StatTab>('meeting')
+const plans = ref<Plan[]>([])
+const resolvedRate = computed(() => {
+  const total = summary.value.issueTotal || 0
+  if (!total) return 0
+  const resolved = (summary.value.byStatus['已解决'] || 0) + (summary.value.byStatus['关闭'] || 0)
+  return Math.round(resolved / total * 100)
+})
+const planSummary = computed(() => {
+  const leaf = plans.value.filter((row) => !row.has_children)
+  const byStatus = Object.fromEntries(PLAN_STATUS_ORDER.map((key) => [key, 0])) as Record<string, number>
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  let overdue = 0
+  let rateSum = 0
+  for (const row of leaf) {
+    const status = PLAN_STATUS_ORDER.includes(row.status) ? row.status : '未开始'
+    byStatus[status] += 1
+    if (row.end_date && row.end_date < today && !PLAN_DONE_STATUSES.includes(status)) overdue += 1
+    rateSum += Number(row.completion_rate || 0)
+  }
+  return { total: leaf.length, byStatus, overdue, rate: leaf.length ? Math.round(rateSum / leaf.length) : 0 }
+})
 
 // 通知公告
 const notices = ref<Notice[]>([])
@@ -120,12 +145,25 @@ function meetingTarget(row: AggregatedTodo): { kind: MeetingKind; id: string | n
   return id === undefined || id === null ? null : { kind, id }
 }
 
+const meetingIssues = ref<Issue[]>([])
+const meetingManualTodos = ref<AggregatedTodo[]>([])
 const meetingItems = computed(() => {
   const list: { row: AggregatedTodo; kind: MeetingKind; type: TodoType }[] = []
-  for (const row of todos.value) {
-    const target = meetingTarget(row)
-    if (target && row.meeting_board && inScope(row)) {
-      list.push({ row, kind: target.kind, type: row.type === '问题' || row.type === '计划' ? row.type : '手工' })
+  const inProject = (project: string) => !filter.project || !project || project === filter.project
+  for (const row of plans.value) {
+    if (row.meeting_board && inProject(row.project)) {
+      list.push({ row: row as unknown as AggregatedTodo, kind: 'plan', type: '计划' })
+    }
+  }
+  for (const row of meetingIssues.value) {
+    if (row.meeting_board && inProject(row.project)) {
+      list.push({ row: row as unknown as AggregatedTodo, kind: 'issue', type: '问题' })
+    }
+  }
+  for (const row of meetingManualTodos.value) {
+    const projects = Array.isArray(row.projects) ? row.projects.map(String) : []
+    if (row.meeting_board && (!filter.project || projects.length === 0 || projects.includes(filter.project))) {
+      list.push({ row, kind: 'todo', type: '手工' })
     }
   }
   return list
@@ -175,9 +213,28 @@ async function loadTodos(): Promise<void> {
     fail('待办加载', e)
   }
 }
+async function loadPlans(): Promise<void> {
+  try {
+    const query = filter.project ? { project: filter.project } : {}
+    const [p, i, t] = await Promise.all([
+      api.listPlans(filter.project || undefined).catch(() => []),
+      api.listIssues({ ...query, meeting_board: 'true', pageSize: 2000 }).catch(() => ({ list: [] })),
+      extendedApi.listTodos({ ...query, meeting_board: 'true' }).catch(() => []),
+    ])
+    plans.value = Array.isArray(p) ? p : []
+    meetingIssues.value = (i && i.list) || []
+    meetingManualTodos.value = Array.isArray(t) ? t : []
+  } catch (e) {
+    fail('计划与会议看板来源加载', e)
+  }
+}
 async function reloadAll(): Promise<void> {
-  await Promise.all([loadStats(), loadNotices(), loadTodos()])
+  await Promise.all([loadStats(), loadNotices(), loadTodos(), loadPlans()])
   note('数据已刷新')
+}
+function resetProject(): void {
+  filter.project = tokens.loginProject || ''
+  void reloadAll()
 }
 
 // ---------- 统计下钻 / 预警跳转 ----------
@@ -358,13 +415,16 @@ onMounted(() => {
         </select>
       </label>
       <button @click="reloadAll">刷新</button>
+      <button @click="resetProject">重置</button>
     </div>
+    <p class="panel-note">按本人负责 / 开发 / 提交的问题统计，随项目筛选自动刷新。</p>
 
     <!-- KPI 卡片 -->
     <div class="m6-kpis">
+      <div class="m6-kpi"><b>{{ summary.projectCount || 0 }}</b><small>可见项目</small></div>
       <div class="m6-kpi"><b>{{ summary.issueTotal }}</b><small>问题总数</small></div>
-      <div class="m6-kpi m6-kpi--danger"><b>{{ summary.overdueCount }}</b><small>逾期</small></div>
-      <div class="m6-kpi"><b>{{ alerts.length }}</b><small>预警数</small></div>
+      <div class="m6-kpi m6-kpi--danger"><b>{{ summary.overdueCount }}</b><small>逾期未关闭</small></div>
+      <div class="m6-kpi"><b>{{ resolvedRate }}%</b><small>已解决占比</small></div>
     </div>
 
     <!-- 三大统计页签 -->
@@ -375,22 +435,33 @@ onMounted(() => {
         class="m6-tab"
         :class="{ 'm6-tab--active': statTab === t.key }"
         @click="statTab = t.key"
-      >{{ t.label }}</button>
+      >{{ t.key === 'meeting' ? `${t.label} (${meetingItems.length})` : t.label }}</button>
     </div>
 
-    <div v-show="statTab === 'issue' || statTab === 'plan'" class="m6-stat">
-      <p class="panel-note">
-        {{ statTab === 'issue' ? '问题跟踪' : '项目计划' }}：按状态 / 优先级统计，点击标签查看下钻条件。
-      </p>
+    <div v-show="statTab === 'issue'" class="m6-stat">
+      <p class="panel-note">问题跟踪：按状态 / 优先级统计，点击标签查看下钻条件。</p>
       <div class="m6-dist">
         <span class="m6-dist-label">状态</span>
         <button v-for="(n, k) in summary.byStatus" :key="k" class="chip m6-chip" @click="drill('status', k)">{{ k }} {{ n }}</button>
-        <span v-if="!Object.keys(summary.byStatus).length" class="m2-empty">暂无状态分布（演示数据为空）</span>
+        <span v-if="!Object.keys(summary.byStatus).length" class="m2-empty">暂无状态分布。</span>
       </div>
       <div class="m6-dist">
         <span class="m6-dist-label">优先级</span>
         <button v-for="(n, k) in summary.byPriority" :key="k" class="chip m6-chip" @click="drill('priority', k)">{{ k }} {{ n }}</button>
-        <span v-if="!Object.keys(summary.byPriority).length" class="m2-empty">暂无优先级分布（演示数据为空）</span>
+        <span v-if="!Object.keys(summary.byPriority).length" class="m2-empty">暂无优先级分布。</span>
+      </div>
+    </div>
+
+    <div v-show="statTab === 'plan'" class="m6-stat">
+      <div class="m6-kpis">
+        <div class="m6-kpi"><b>{{ planSummary.total }}</b><small>计划总数（末级）</small></div>
+        <div class="m6-kpi"><b>{{ planSummary.byStatus['进行中'] }}</b><small>进行中</small></div>
+        <div class="m6-kpi m6-kpi--danger"><b>{{ planSummary.overdue }}</b><small>逾期未完成</small></div>
+        <div class="m6-kpi"><b>{{ planSummary.rate }}%</b><small>平均完成率</small></div>
+      </div>
+      <div class="m6-dist">
+        <span class="m6-dist-label">状态</span>
+        <button v-for="(n, k) in planSummary.byStatus" :key="k" class="chip m6-chip" @click="drill('status', k)">{{ k }} {{ n }}</button>
       </div>
     </div>
 
@@ -405,20 +476,6 @@ onMounted(() => {
         <button class="m6-link" @click="openMeeting(item.kind, item.row)">查看</button>
       </div>
     </div>
-
-    <!-- 预警事项：按 level 分组 -->
-    <details class="m6-fold" open>
-      <summary>预警事项（{{ alerts.length }}）</summary>
-      <p v-if="!alertGroups.length" class="m2-empty">暂无预警事项（演示数据为空）。</p>
-      <div v-for="g in alertGroups" :key="g.key" class="m6-alert-group">
-        <div class="m6-group-title">{{ g.label }}风险（{{ g.items.length }}）</div>
-        <div v-for="(a, i) in g.items" :key="i" class="m6-card">
-          <div class="m6-card-main">{{ a.text }}</div>
-          <div class="m6-card-meta">{{ a.type }} · {{ a.module === 'plan' ? '计划' : '问题' }} · {{ a.project || '未指定项目' }}</div>
-          <button class="m6-link" @click="openAlert(a)">查看</button>
-        </div>
-      </div>
-    </details>
 
     <!-- 通知公告 -->
     <details class="m6-fold" open>

@@ -42,7 +42,7 @@ if (failures.length === 0) {
   for (const token of ['IssueList', 'IssueFilterOptions', 'IssueLog', 'IssueDetail']) {
     if (!dto.includes(`interface ${token}`)) failures.push(`DTO 缺少类型：${token}`)
   }
-  for (const token of ['listIssues', 'openDetail', 'saveEdit', 'upload', 'subscribe', 'STATUS_CODES', 'PRIORITY_CODES']) {
+  for (const token of ['listIssues', 'openDetail', 'detailOpen', '详情加载中', '请先登录后再查看问题', '详情加载失败', 'saveEdit', 'upload', 'subscribe', 'STATUS_CODES', 'PRIORITY_CODES']) {
     if (!issue.includes(token)) failures.push(`IssuePanel 缺少：${token}`)
   }
 
@@ -53,7 +53,8 @@ if (failures.length === 0) {
   if (!api.includes("'/project-plans/batch'") || !api.includes("'/project-plans/versions'") || !api.includes("'/stats/load-matrix'")) {
     failures.push('API 未对接 M3 真实路径')
   }
-  for (const token of ['buildTree', 'parent_id', 'planVersions', 'loadMatrix', 'drillDown', 'owner_assistant', 'granularity']) {
+  // 2026-12-20 计划菜单按用户要求精简为仅人员负载矩阵，移除 WBS 树/版本管理断言。
+  for (const token of ['loadMatrix', 'owner_assistant', 'granularity']) {
     if (!plan.includes(token)) failures.push(`PlanPanel 缺少：${token}`)
   }
 

@@ -30,6 +30,7 @@ export interface Plan {
   parent_id: string | null
   seq_no: string
   title: string
+  has_children?: boolean
   owner: string
   owner_code: string
   start_date: string
@@ -90,6 +91,7 @@ export interface LoadMatrix {
 
 export interface HomeSummary {
   issueTotal: number
+  projectCount?: number
   byStatus: Record<string, number>
   byPriority: Record<string, number>
   overdueCount: number
