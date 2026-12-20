@@ -3,10 +3,15 @@
   <view class="card">
     <view class="title">待办聚合</view>
     <view class="row">
-      <input class="input" placeholder="负责人（可选）" value="{{owner}}" bindinput="onOwner" style="flex:1" />
-      <input class="input" placeholder="项目编码（可选）" value="{{project}}" bindinput="onProject" style="flex:1" />
+      <picker mode="selector" range="{{owners}}" range-key="label" value="{{ownerIndex}}" bindchange="onOwner">
+        <view class="picker">负责人：{{owners[ownerIndex].label}}</view>
+      </picker>
+      <picker mode="selector" range="{{projects}}" range-key="label" value="{{projectIndex}}" bindchange="onProject">
+        <view class="picker">项目：{{projects[projectIndex].label}}</view>
+      </picker>
       <button class="btn" bindtap="loadTodos">筛选</button>
     </view>
+    <view class="sub" style="margin-top:12rpx">{{optionMessage}}</view>
     <view class="sub" style="margin-top:12rpx">共 {{todos.length}} 条 · {{message}}</view>
   </view>
   <view class="card">

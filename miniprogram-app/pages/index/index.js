@@ -1,14 +1,77 @@
 const { request, getToken } = require('../../utils/api')
 const app = getApp()
 
+const PRIORITIES = [
+  { code: 'C', label: '关键' },
+  { code: 'H', label: '高' },
+  { code: 'M', label: '中' },
+  { code: 'L', label: '低' },
+]
+const TABS = [
+  { key: 'meeting', label: '会议看板' },
+  { key: 'issue', label: '问题跟踪' },
+  { key: 'plan', label: '项目计划' },
+]
+const PLAN_STATUS_ORDER = ['未开始', '进行中', '已解决', '暂停', '关闭']
+const PLAN_DONE_STATUSES = ['已解决', '关闭']
+
+function planSummaryOf(rows) {
+  // 与网页端 HomeView 口径一致：父级由下级汇总，计数与状态只取末级计划。
+  const leaf = (Array.isArray(rows) ? rows : []).filter((row) => !row.has_children)
+  const byStatus = {}
+  PLAN_STATUS_ORDER.forEach((key) => { byStatus[key] = 0 })
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  let overdue = 0
+  let rateSum = 0
+  leaf.forEach((row) => {
+    const status = PLAN_STATUS_ORDER.indexOf(row.status) >= 0 ? row.status : '未开始'
+    byStatus[status] += 1
+    if (row.end_date && row.end_date < today && PLAN_DONE_STATUSES.indexOf(status) < 0) overdue += 1
+    rateSum += Number(row.completion_rate || 0)
+  })
+  return {
+    total: leaf.length,
+    byStatus,
+    overdue,
+    rate: leaf.length ? Math.round(rateSum / leaf.length) : 0,
+    statusTags: PLAN_STATUS_ORDER.map((key) => ({ label: key, value: byStatus[key] })),
+  }
+}
+
+function meetingRow(row, kind) {
+  const project = row.project || (Array.isArray(row.projects) ? row.projects.join('、') : '') || '全员'
+  return {
+    kind,
+    title: row.title || row.text || row.desc || '未命名事项',
+    meta: `${kind} · ${row.owner || '未分配'} · ${project}`,
+  }
+}
+
 Page({
   data: {
-    summary: { issueTotal: 0, overdueCount: 0 },
-    alerts: [],
+    summary: { projectCount: 0, issueTotal: 0, overdueCount: 0 },
+    statusTags: [],
+    priorityTags: [],
+    resolvedRate: 0,
+    meetingItems: [],
+    planSummary: {
+      total: 0,
+      byStatus: { '未开始': 0, '进行中': 0, '已解决': 0, '暂停': 0, '关闭': 0 },
+      overdue: 0,
+      rate: 0,
+      statusTags: [],
+    },
+    projects: [{ code: '', label: '全部项目' }],
+    projectIndex: 0,
+    tabs: TABS,
+    activeTab: 'meeting',
     hasToken: false,
     loginProject: '',
     apiBase: '',
     message: '',
+    projectMessage: '',
   },
   onShow() {
     this.setData({
@@ -16,25 +79,92 @@ Page({
       loginProject: app.globalData.loginProject || '',
       apiBase: app.globalData.apiBase,
     })
+    this.loadProjects()
     this.loadAll()
   },
-  goLogin() {
-    wx.navigateTo({ url: '/pages/login/login' })
-  },
-  loadAll() {
+  goLogin() { wx.navigateTo({ url: '/pages/login/login' }) },
+  goPlans() { wx.switchTab({ url: '/pages/plan/plan' }) },
+  loadProjects() {
     if (!getToken()) {
-      this.setData({ message: '请先登录' })
+      this.setData({ projects: [{ code: '', label: '全部项目' }], projectIndex: 0, projectMessage: '请先登录后再加载项目' })
       return
     }
+    this.setData({ projectMessage: '项目列表加载中…' })
+    request('/archives/projects', { query: { project: app.globalData.loginProject } }).then((data) => {
+      const list = Array.isArray(data) ? data : []
+      const projects = [{ code: '', label: '全部项目' }].concat(
+        list.map((item) => ({ code: item.code, label: item.name || item.code })),
+      )
+      const index = projects.findIndex((item) => item.code === (app.globalData.loginProject || ''))
+      this.setData({
+        projects,
+        projectIndex: index >= 0 ? index : 0,
+        projectMessage: list.length ? `已加载 ${list.length} 个项目` : '当前账号无可见项目，请检查登录账号或联系管理员',
+      })
+    }).catch((err) => {
+      this.setData({
+        projects: [{ code: '', label: '全部项目' }],
+        projectIndex: 0,
+        projectMessage: `项目列表加载失败：${err.message}（检查 API 基址、登录状态与「不校验合法域名」）`,
+      })
+    })
+  },
+  onProject(e) {
+    this.setData({ projectIndex: Number(e.detail.value) })
+    this.loadAll()
+  },
+  resetProject() {
+    const index = this.data.projects.findIndex((item) => item.code === (app.globalData.loginProject || ''))
+    this.setData({ projectIndex: index >= 0 ? index : 0 })
+    this.loadAll()
+  },
+  selectedProject() {
+    const item = this.data.projects[this.data.projectIndex]
+    return item && item.code ? item.code : ''
+  },
+  switchTab(e) {
+    this.setData({ activeTab: e.currentTarget.dataset.key })
+  },
+  loadAll() {
+    if (!getToken()) { this.setData({ message: '请先登录' }); return }
     this.setData({ message: '加载中…' })
-    const query = { project: app.globalData.loginProject }
+    const query = { project: this.selectedProject() }
     Promise.all([
       request('/home/summary', { query }),
-      request('/home/alerts', { query }),
-    ]).then(([summary, alerts]) => {
+      request('/issues', { query: Object.assign({}, query, { meeting_board: 'true', pageSize: 2000 }) }).catch(() => ({ list: [] })),
+      request('/todos', { query: Object.assign({}, query, { meeting_board: 'true' }) }).catch(() => []),
+      request('/project-plans', { query }).catch(() => []),
+    ]).then(([summary, issues, todos, plans]) => {
+      const data = summary || {}
+      const byStatus = data.byStatus || {}
+      const byPriority = data.byPriority || {}
+      const resolved = (byStatus['已解决'] || 0) + (byStatus['关闭'] || 0)
+      const total = data.issueTotal || 0
+      const meetingItems = []
+      const planMeetings = (Array.isArray(plans) ? plans : []).filter((row) => !!row.meeting_board)
+      const issueMeetings = ((issues && issues.list) || []).filter((row) => !!row.meeting_board)
+      const todoMeetings = (Array.isArray(todos) ? todos : []).filter((row) => !!row.meeting_board)
+      planMeetings.forEach((row) => meetingItems.push(meetingRow(row, '计划')))
+      issueMeetings.forEach((row) => meetingItems.push(meetingRow(row, '问题')))
+      todoMeetings.forEach((row) => meetingItems.push(meetingRow(row, '手工')))
+      const planSummary = planSummaryOf(plans)
+      const tabs = TABS.map((tab) => (
+        tab.key === 'meeting'
+          ? Object.assign({}, tab, { label: `会议看板 (${meetingItems.length})` })
+          : tab
+      ))
       this.setData({
-        summary: summary || { issueTotal: 0, overdueCount: 0 },
-        alerts: Array.isArray(alerts) ? alerts : [],
+        summary: {
+          projectCount: data.projectCount || 0,
+          issueTotal: total,
+          overdueCount: data.overdueCount || 0,
+        },
+        statusTags: Object.keys(byStatus).map((key) => ({ label: key, value: byStatus[key] })),
+        priorityTags: PRIORITIES.map((item) => Object.assign({}, item, { value: byPriority[item.code] || 0 })),
+        resolvedRate: total ? Math.round(resolved / total * 100) : 0,
+        meetingItems,
+        planSummary,
+        tabs,
         message: '数据已刷新',
       })
     }).catch((err) => {

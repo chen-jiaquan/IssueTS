@@ -1,1 +1,1 @@
-/* 待办页样式沿用 app.wxss 通用类 */
+.picker { border: 1rpx solid #d1d5db; border-radius: 8rpx; padding: 16rpx; background: #fff; font-size: 26rpx; flex: 1; min-width: 200rpx; }

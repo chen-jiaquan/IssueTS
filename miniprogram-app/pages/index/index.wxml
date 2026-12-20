@@ -5,22 +5,63 @@
   </view>
 
   <view class="card">
-    <view class="title">工作台 KPI</view>
+    <view class="title">首页工作台</view>
     <view class="row">
-      <view class="kpi"><text class="kpi-num">{{summary.issueTotal}}</text><text class="kpi-label">问题总数</text></view>
-      <view class="kpi"><text class="kpi-num">{{summary.overdueCount}}</text><text class="kpi-label">逾期</text></view>
-      <view class="kpi"><text class="kpi-num">{{alerts.length}}</text><text class="kpi-label">预警</text></view>
+      <picker mode="selector" range="{{projects}}" range-key="label" value="{{projectIndex}}" bindchange="onProject">
+        <view class="picker">统计口径：{{projects[projectIndex].label}}</view>
+      </picker>
+      <button class="btn" bindtap="resetProject">重置</button>
+      <button class="btn btn-secondary" bindtap="loadProjects">刷新项目</button>
     </view>
-    <button class="btn" bindtap="loadAll">刷新数据</button>
+    <view class="sub" style="margin-top:12rpx">按本人负责/开发/提交的问题统计，随项目筛选自动刷新。</view>
+    <view class="sub">{{projectMessage}}</view>
   </view>
 
   <view class="card">
-    <view class="title">预警事项</view>
-    <view wx:if="{{!alerts.length}}" class="empty">暂无预警</view>
-    <view wx:for="{{alerts}}" wx:key="index" class="list-item">
-      <view class="list-title">[{{item.level}}] {{item.text}}</view>
-      <view class="list-meta">{{item.module}} · {{item.project}}</view>
+    <scroll-view scroll-x class="tabs">
+      <view wx:for="{{tabs}}" wx:key="key" class="tab {{activeTab === item.key ? 'tab-on' : ''}}" data-key="{{item.key}}" bindtap="switchTab">{{item.label}}</view>
+    </scroll-view>
+  </view>
+
+  <view wx:if="{{activeTab === 'issue'}}" class="card">
+    <view class="row kpi-row">
+      <view class="kpi"><text class="kpi-num">{{summary.projectCount}}</text><text class="kpi-label">可见项目</text></view>
+      <view class="kpi"><text class="kpi-num">{{summary.issueTotal}}</text><text class="kpi-label">问题总数</text></view>
+      <view class="kpi"><text class="kpi-num kpi-danger">{{summary.overdueCount}}</text><text class="kpi-label">逾期未关闭</text></view>
+      <view class="kpi"><text class="kpi-num">{{resolvedRate}}%</text><text class="kpi-label">已解决占比</text></view>
     </view>
+    <view class="dist">
+      <text class="dist-label">状态</text>
+      <text wx:for="{{statusTags}}" wx:key="label" class="tag">{{item.label}} {{item.value}}</text>
+    </view>
+    <view class="dist">
+      <text class="dist-label">优先级</text>
+      <text wx:for="{{priorityTags}}" wx:key="code" class="tag">{{item.label}} {{item.value}}</text>
+    </view>
+  </view>
+
+  <view wx:if="{{activeTab === 'meeting'}}" class="card">
+    <view class="title">会议看板</view>
+    <view class="sub">计划 / 问题 / 手工待办中标记为会议看板的事项，随统计口径刷新。</view>
+    <view wx:if="{{!meetingItems.length}}" class="empty">暂无标记为会议看板的事项</view>
+    <view wx:for="{{meetingItems}}" wx:key="index" class="list-item">
+      <view class="list-title">{{item.title}}</view>
+      <view class="list-meta">{{item.meta}}</view>
+    </view>
+  </view>
+
+  <view wx:if="{{activeTab === 'plan'}}" class="card">
+    <view class="row kpi-row">
+      <view class="kpi"><text class="kpi-num">{{planSummary.total}}</text><text class="kpi-label">计划总数（末级）</text></view>
+      <view class="kpi"><text class="kpi-num">{{planSummary.byStatus['进行中']}}</text><text class="kpi-label">进行中</text></view>
+      <view class="kpi"><text class="kpi-num kpi-danger">{{planSummary.overdue}}</text><text class="kpi-label">逾期未完成</text></view>
+      <view class="kpi"><text class="kpi-num">{{planSummary.rate}}%</text><text class="kpi-label">平均完成率</text></view>
+    </view>
+    <view class="dist">
+      <text class="dist-label">状态</text>
+      <text wx:for="{{planSummary.statusTags}}" wx:key="label" class="tag">{{item.label}} {{item.value}}</text>
+    </view>
+    <button class="btn btn-secondary btn-block" bindtap="goPlans" style="margin-top:12rpx">打开项目计划</button>
   </view>
 
   <view class="card">

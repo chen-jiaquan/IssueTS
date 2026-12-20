@@ -43,7 +43,7 @@ const filter = reactive({ project: '' })
 // KPI / 预警
 const summary = ref<HomeSummary>({ issueTotal: 0, byStatus: {}, byPriority: {}, overdueCount: 0 })
 const alerts = ref<HomeAlert[]>([])
-const statTab = ref<StatTab>('issue')
+const statTab = ref<StatTab>('meeting')
 
 // 通知公告
 const notices = ref<Notice[]>([])
