@@ -1,32 +1,113 @@
 <script setup lang="ts">
 import { inject, onMounted, reactive, ref, watch } from 'vue'
 import { api, extendedApi, USE_MOCK, tokens } from '../../core/api'
+import type { IssueFieldConfig } from '../../core/api'
 import { mobileNavigationKey, type MobileNavigationTarget } from '../../core/navigation'
 import { ISSUE_WRITABLE_FIELDS, PRIORITY_CODES, STATUS_CODES } from '../../core/constants'
-import { hasPermission, PERMISSIONS } from '../../core/auth'
 import { platform } from '../../platform'
-import type { Issue, IssueDetail, IssueList, DictRecord, Project } from '../../core/dto'
+import type { Issue, IssueDetail, IssueList, DictRecord, Project, CurrentUser } from '../../core/dto'
 
 // M2 问题跟踪闭环：列表筛选 → 详情 → 编辑 → 图片 → 日志 → 订阅。
 // 字段沿用 ISSUE_WRITABLE_FIELDS（含 version 乐观锁、image_url、custom_fields）；权限由服务端裁决。
 const list = ref<IssueList>({ list: [], total: 0, page: 1, pageSize: 50 })
 const detail = ref<IssueDetail | null>(null)
+const detailOpen = ref(false)
+const detailSeq = ref<number | null>(null)
+const detailLoading = ref(false)
+const detailNotice = ref('')
 const logs = ref<unknown[]>([])
 const loading = ref(false)
 const message = ref('')
-const filters = reactive({ q: '', status: '', priority: '', project: '' })
+const filters = reactive({ q: '', code: '', status: '', priority: '', project: '' })
 const editing = reactive<Partial<Issue>>({})
+const editValues = editing as unknown as Record<string, unknown>
 const selected = ref<number[]>([])
 const batchPatch = reactive<Partial<Issue>>({ status: '', priority: '' })
 const track = ref<DictRecord[]>([])
-const canCreate = () => hasPermission(tokens as unknown as { perms?: string[] }, PERMISSIONS.ISSUE_CREATE)
-const canEdit = () => hasPermission(tokens as unknown as { perms?: string[] }, PERMISSIONS.ISSUE_EDIT)
 const projects = ref<Project[]>([])
+const profile = ref<CurrentUser | null>(null)
+const fieldConfig = ref<IssueFieldConfig>({ fields: [], dicts: {}, personnel: [], projects: [], customFields: [] })
+type FieldView = {
+  key: string
+  label: string
+  type: string
+  required: boolean
+  custom: boolean
+  value: unknown
+  options: Array<{ value: string; label: string }>
+}
+const formFields = ref<FieldView[]>([])
+const createFields = ref<FieldView[]>([])
+const newValues = reactive<Record<string, unknown>>({})
 const createOpen = ref(false)
-const newIssue = reactive({ project: '', desc: '', priority: 'M', status: '未开始', owner: '', solution: '' })
 const editMode = ref(false)
 
 function note(text: string) { message.value = text }
+
+function hasPerm(code: string): boolean {
+  const user = profile.value
+  if (user?.role_code === 'R01' || user?.role === '管理员') return true
+  const perms = user?.perms || []
+  const rawButtons = user?.button_permissions as unknown
+  const buttons = Array.isArray(rawButtons)
+    ? rawButtons.map(String)
+    : Object.keys(rawButtons || {}).filter((k) => !!(rawButtons as Record<string, boolean>)[k])
+  return perms.includes(code) || buttons.includes(code)
+}
+const canCreate = () => hasPerm('ISSUE_CREATE')
+const canEdit = () => hasPerm('ISSUE_EDIT')
+
+function toOptions(list: unknown): Array<{ value: string; label: string }> {
+  return (Array.isArray(list) ? list : []).map((item) => {
+    if (typeof item === 'string') return { value: item, label: item }
+    const row = item as Record<string, unknown>
+    const value = String(row.value ?? row.code ?? row.name ?? '')
+    return { value, label: String(row.label ?? row.name ?? value) }
+  })
+}
+
+function buildFields(source: Record<string, unknown>): FieldView[] {
+  const cfg = fieldConfig.value
+  const customFields = (source.custom_fields || {}) as Record<string, unknown>
+  return cfg.fields.map((f) => {
+    const raw = f.custom ? customFields[f.key] : source[f.key]
+    let value: unknown = raw === undefined || raw === null ? '' : raw
+    if (f.type === 'boolean') value = !!value
+    let options: Array<{ value: string; label: string }> = []
+    if (f.key === 'project') options = toOptions(projects.value)
+    else if (f.key === 'priority') options = toOptions(cfg.dicts.priority || PRIORITY_CODES.map((v) => ({ value: v, label: v })))
+    else if (f.key === 'status') options = toOptions(cfg.dicts.status || STATUS_CODES.map((v) => ({ value: v, label: v })))
+    else if (['reporter', 'owner', 'developer'].includes(f.key)) options = toOptions(cfg.personnel.filter((p) => p.enabled !== false))
+    else if (cfg.dicts[f.key]) options = toOptions(cfg.dicts[f.key])
+    return { key: f.key, label: f.label || f.key, type: f.type || 'text', required: !!f.required, custom: !!f.custom, value, options }
+  })
+}
+
+function payloadFrom(fields: FieldView[], source: Record<string, unknown>): Record<string, unknown> {
+  const payload: Record<string, unknown> = {}
+  const custom: Record<string, unknown> = {}
+  for (const f of fields) {
+    const value = source[f.key]
+    if (f.type === 'boolean') payload[f.key] = !!value
+    else if (value !== undefined && value !== null && String(value).trim() !== '') payload[f.key] = value
+    if (f.custom && value !== undefined && value !== null && String(value).trim() !== '') custom[f.key] = value
+  }
+  if (Object.keys(custom).length) payload.custom_fields = custom
+  for (const key of ['reporter', 'owner', 'developer']) {
+    const codeKey = `${key}_code`
+    if (source[codeKey]) payload[codeKey] = source[codeKey]
+  }
+  return payload
+}
+
+async function loadMeta(): Promise<void> {
+  try {
+    const [cfg, me] = await Promise.all([api.issueFieldConfig(), api.me()])
+    fieldConfig.value = cfg
+    profile.value = me
+    projects.value = cfg.projects || []
+  } catch (e) { note(`字段元数据加载失败：${(e as Error).message}`) }
+}
 
 async function loadProjects(): Promise<void> {
   try {
@@ -35,28 +116,22 @@ async function loadProjects(): Promise<void> {
 }
 
 function openCreate(): void {
-  newIssue.project = filters.project || tokens.loginProject || ''
-  newIssue.desc = ''
-  newIssue.priority = 'M'
-  newIssue.status = '未开始'
-  newIssue.owner = ''
-  newIssue.solution = ''
+  Object.keys(newValues).forEach((k) => delete newValues[k])
+  newValues.project = filters.project || tokens.loginProject || ''
+  newValues.priority = 'M'
+  newValues.status = '未开始'
+  createFields.value = buildFields(newValues as Record<string, unknown>)
   createOpen.value = true
 }
 
 async function submitCreate(): Promise<void> {
-  if (!newIssue.project) { note('请选择项目'); return }
-  if (!newIssue.desc.trim()) { note('请填写需求描述'); return }
-  const body: Partial<Issue> = {
-    project: newIssue.project,
-    desc: newIssue.desc.trim(),
-    priority: newIssue.priority,
-    status: newIssue.status,
+  const body = payloadFrom(createFields.value, newValues)
+  if (!body.project || !body.desc || !body.priority || !body.status) {
+    note('项目 / 需求描述 / 优先级 / 状态为必填项')
+    return
   }
-  if (newIssue.owner.trim()) body.owner = newIssue.owner.trim()
-  if (newIssue.solution.trim()) body.solution = newIssue.solution.trim()
   try {
-    const created = await api.createIssue(body)
+    const created = await api.createIssue(body as Partial<Issue>)
     note(`问题 ${created.code || `#${created.seq}`} 已登记`)
     createOpen.value = false
     await loadIssues()
@@ -125,6 +200,7 @@ async function loadIssues() {
   try {
     const query: Record<string, unknown> = { page: list.value.page, pageSize: list.value.pageSize }
     if (filters.q) query.q = filters.q
+    if (filters.code) query.code = filters.code
     if (filters.status) query.status = filters.status
     if (filters.priority) query.priority = filters.priority
     if (filters.project) query.project = filters.project
@@ -137,22 +213,51 @@ async function loadIssues() {
   }
 }
 
-async function openDetail(seq: number) {
+async function openDetail(seq: number, mode: 'view' | 'edit' = 'view') {
+  detail.value = null
+  detailOpen.value = true
+  detailSeq.value = seq
+  detailLoading.value = true
+  detailNotice.value = '详情加载中…'
+  editMode.value = mode === 'edit'
+  logs.value = []
+  track.value = []
+  formFields.value = []
+  Object.assign(editing, { desc: '', status: '', priority: '', owner: '', version: 0, image_url: '' })
+  note(detailNotice.value)
+  if (!USE_MOCK && !tokens.access) {
+    detailLoading.value = false
+    detailNotice.value = '请先登录后再查看问题'
+    note(detailNotice.value)
+    return
+  }
   try {
-    detail.value = await api.getIssue(seq)
+    const data = await api.getIssue(seq)
+    detail.value = data
     // 详情内已含 logs 聚合；issueLogs 单独接口作为按需刷新入口。
-    logs.value = detail.value.logs || []
-    Object.assign(editing, detail.value)
-    editMode.value = false
-    note(`问题 #${seq} 详情已加载，日志 ${logs.value.length} 条`)
+    logs.value = data.logs || []
+    Object.assign(editing, data)
+    formFields.value = buildFields(data as unknown as Record<string, unknown>)
+    detailNotice.value = `问题 #${seq} 详情已加载，日志 ${logs.value.length} 条`
   } catch (e) {
-    note(`详情失败：${(e as Error).message}`)
+    detailNotice.value = `详情加载失败：${(e as Error).message}`
+  } finally {
+    detailLoading.value = false
+    note(detailNotice.value)
   }
 }
 
 async function openEdit(seq: number) {
-  await openDetail(seq)
-  if (detail.value) editMode.value = true
+  await openDetail(seq, 'edit')
+}
+
+function closeDetail(): void {
+  detailOpen.value = false
+  detail.value = null
+  detailSeq.value = null
+  detailLoading.value = false
+  detailNotice.value = ''
+  editMode.value = false
 }
 
 // 接收 App 广播的定位目标：待办/首页点“查看”后自动打开对应问题详情。
@@ -174,10 +279,12 @@ watch(navigation, (target) => {
 }, { immediate: true })
 
 async function saveEdit() {
-  if (!detail.value) return
+  if (!detail.value || detailLoading.value) return
   try {
     const seq = detail.value.seq
-    const result = await api.updateIssue(seq, editing)
+    const payload = payloadFrom(formFields.value, editValues)
+    payload.version = Number(editing.version || 0)
+    const result = await api.updateIssue(seq, payload as Partial<Issue>)
     note(`保存成功，变更字段：${result.changed.join('、') || '无'}`)
     await loadIssues()
   } catch (e) {
@@ -207,8 +314,10 @@ async function subscribe() {
 }
 
 onMounted(() => {
-  void loadProjects()
-  void loadIssues()
+  void loadMeta().then(() => {
+    void loadProjects()
+    void loadIssues()
+  })
 })
 void ISSUE_WRITABLE_FIELDS
 void PRIORITY_CODES
@@ -227,7 +336,8 @@ void USE_MOCK
       <span class="chip">GET :seq/logs</span>
     </p>
     <div class="m2-filters">
-      <input v-model="filters.q" placeholder="关键字（desc）" @keyup.enter="loadIssues" />
+      <input v-model="filters.q" placeholder="描述 / 方案" @keyup.enter="loadIssues" />
+      <input v-model="filters.code" placeholder="单据编码" @keyup.enter="loadIssues" />
       <select v-model="filters.project">
         <option value="">全部项目</option>
         <option v-for="p in projects" :key="p.code" :value="p.code">{{ p.name || p.code }}</option>
@@ -263,24 +373,26 @@ void USE_MOCK
       </li>
       <li v-if="!list.list.length" class="m2-empty">暂无问题（USE_MOCK={{ USE_MOCK }}，真实数据需登录并配置后端）</li>
     </ul>
-    <div v-if="detail" class="m2-detail">
-      <div class="panel-title">#{{ detail.seq }} {{ editMode ? '编辑' : '详情' }}</div>
-      <label>描述 <input v-model="editing.desc" :disabled="!editMode" /></label>
-      <label>状态
-        <select v-model="editing.status" :disabled="!editMode"><option v-for="s in STATUS_CODES" :key="s" :value="s">{{ s }}</option></select>
+    <div v-if="detailOpen" class="m2-detail" :class="{ 'm2-detail-busy': detailLoading }">
+      <div class="panel-title">#{{ detailSeq }} {{ editMode ? '编辑' : '详情' }}</div>
+      <p v-if="detailNotice" class="panel-note m2-form-status">{{ detailNotice }}</p>
+      <label v-for="f in formFields" :key="f.key">{{ f.label }}<span v-if="f.required"> *</span>
+        <select v-if="f.options.length" v-model="editValues[f.key]" :disabled="!editMode || detailLoading || !detail">
+          <option value="">请选择</option>
+          <option v-for="o in f.options" :key="o.value" :value="o.value">{{ o.label }}</option>
+        </select>
+        <input v-else-if="f.type === 'boolean'" v-model="editValues[f.key]" type="checkbox" :disabled="!editMode || detailLoading || !detail" />
+        <textarea v-else-if="f.key === 'desc' || f.key === 'solution' || f.type === 'textarea'" v-model="editValues[f.key]" :disabled="!editMode || detailLoading || !detail" />
+        <input v-else v-model="editValues[f.key]" :disabled="!editMode || detailLoading || !detail" />
       </label>
-      <label>优先级
-        <select v-model="editing.priority" :disabled="!editMode"><option v-for="p in PRIORITY_CODES" :key="p" :value="p">{{ p }}</option></select>
-      </label>
-      <label>负责人 <input v-model="editing.owner" :disabled="!editMode" /></label>
-      <label>乐观锁 version <input v-model.number="editing.version" type="number" :disabled="!editMode" /></label>
       <div class="m2-actions">
-        <button v-if="!editMode && canEdit()" @click="editMode = true">编辑</button>
-        <button v-if="editMode" @click="saveEdit">保存编辑</button>
-        <button @click="upload">上传图片</button>
-        <button @click="subscribe">订阅进展</button>
-        <button @click="copyIssue">复制</button>
-        <button @click="loadTrack">跟踪记录</button>
+        <button v-if="!editMode && canEdit() && detail" @click="editMode = true">编辑</button>
+        <button v-if="editMode && detail" :disabled="detailLoading" @click="saveEdit">保存编辑</button>
+        <button :disabled="detailLoading || !detail" @click="upload">上传图片</button>
+        <button :disabled="detailLoading || !detail" @click="subscribe">订阅进展</button>
+        <button :disabled="!detail" @click="copyIssue">复制</button>
+        <button :disabled="detailLoading || !detail" @click="loadTrack">跟踪记录</button>
+        <button @click="closeDetail">关闭</button>
       </div>
       <p v-if="editing.image_url" class="panel-note">图片：{{ editing.image_url }}</p>
       <div class="m2-logs">
@@ -300,21 +412,15 @@ void USE_MOCK
     </div>
     <div v-if="createOpen" class="m2-detail">
       <div class="panel-title">登记问题</div>
-      <label>项目
-        <select v-model="newIssue.project">
-          <option value="">请选择项目</option>
-          <option v-for="p in projects" :key="p.code" :value="p.code">{{ p.name || p.code }}</option>
+      <label v-for="f in createFields" :key="f.key">{{ f.label }}<span v-if="f.required"> *</span>
+        <select v-if="f.options.length" v-model="newValues[f.key]">
+          <option value="">请选择</option>
+          <option v-for="o in f.options" :key="o.value" :value="o.value">{{ o.label }}</option>
         </select>
+        <input v-else-if="f.type === 'boolean'" v-model="newValues[f.key]" type="checkbox" />
+        <textarea v-else-if="f.key === 'desc' || f.key === 'solution' || f.type === 'textarea'" v-model="newValues[f.key]" />
+        <input v-else v-model="newValues[f.key]" />
       </label>
-      <label>需求描述 <input v-model="newIssue.desc" placeholder="必填" /></label>
-      <label>优先级
-        <select v-model="newIssue.priority"><option v-for="p in PRIORITY_CODES" :key="p" :value="p">{{ p }}</option></select>
-      </label>
-      <label>状态
-        <select v-model="newIssue.status"><option v-for="s in STATUS_CODES" :key="s" :value="s">{{ s }}</option></select>
-      </label>
-      <label>负责人 <input v-model="newIssue.owner" placeholder="可选" /></label>
-      <label>解决方案 <input v-model="newIssue.solution" placeholder="可选" /></label>
       <div class="m2-actions">
         <button @click="submitCreate">提交登记</button>
         <button @click="createOpen = false">取消</button>
@@ -326,4 +432,6 @@ void USE_MOCK
 
 <style scoped>
 .m2-act { margin-left: 6px; padding: 4px 8px; font-size: 12px; }
+.m2-form-status { margin: 4px 0; color: var(--text-muted, #6b7280); }
+.m2-detail-busy { opacity: 0.85; }
 </style>

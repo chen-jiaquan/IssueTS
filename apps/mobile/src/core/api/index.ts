@@ -14,6 +14,15 @@ import type {
 export const USE_MOCK = import.meta.env.VITE_MOBILE_USE_MOCK !== 'false'
 setExtendedMock(USE_MOCK)
 export { configureApi, getBaseURL, tokens, logout, onAuthEvent, ApiError }
+
+export interface IssueFieldConfig {
+  fields: Array<{ key: string; label: string; type?: string; required?: boolean; custom?: boolean }>
+  dicts: Record<string, Array<{ value: string; label: string }>>
+  personnel: Array<{ code: string; name: string; projects?: string[]; enabled?: boolean }>
+  projects: Project[]
+  customFields: Array<{ key: string; label: string; type?: string; module?: string }>
+}
+
 export type {
   CurrentUser, Project, Plan, Issue, IssueList, IssueFilterOptions, IssueLog, IssueDetail,
   LoadMatrix, HomeSummary, PlanVersion, PlanCalendar, PivotResult, HomeAlert,
@@ -95,6 +104,9 @@ const mock = {
   async assignIssue(_seq: number, _field: string, _value: string): Promise<unknown> { return {} },
   async batchDeleteIssues(_seqs: number[]): Promise<unknown> { return {} },
   async issueFilterOptions(): Promise<IssueFilterOptions> { return {} },
+  async issueFieldConfig(): Promise<IssueFieldConfig> {
+    return { fields: [], dicts: {}, personnel: [], projects: [], customFields: [] }
+  },
   async issueLogs(_seq: number): Promise<IssueLog[]> { return [] },
   async uploadImage(_file: Blob, _name?: string): Promise<{ url: string; size: number }> { return { url: '', size: 0 } },
   async exportIssues(_query?: Record<string, unknown>): Promise<unknown> { return {} },
@@ -202,6 +214,10 @@ export const api = {
   issueFilterOptions: (): Promise<IssueFilterOptions> => USE_MOCK
     ? mock.issueFilterOptions()
     : request<IssueFilterOptions>('/issues/filter-options', { query: scopeQuery() }),
+
+  issueFieldConfig: (): Promise<IssueFieldConfig> => USE_MOCK
+    ? mock.issueFieldConfig()
+    : request<IssueFieldConfig>('/config/fields', { query: { scope: 1 } }),
 
   issueLogs: (seq: number): Promise<IssueLog[]> => USE_MOCK
     ? mock.issueLogs(seq)

@@ -6,8 +6,9 @@
       <picker mode="selector" range="{{projects}}" range-key="label" value="{{projectIndex}}" bindchange="onProject">
         <view class="picker">{{projects[projectIndex].label}}</view>
       </picker>
-      <input class="input" placeholder="关键字（可选）" value="{{q}}" bindinput="onQ" style="flex:1" />
-      <button class="btn" bindtap="loadIssues">筛选</button>
+      <input class="input" placeholder="单据编码" value="{{code}}" bindinput="onCode" style="flex:1" />
+      <input class="input" placeholder="描述 / 方案" value="{{q}}" bindinput="onQ" style="flex:1" />
+      <button class="btn" bindtap="loadIssues">查询</button>
       <button wx:if="{{canCreate}}" class="btn" bindtap="openCreate">登记问题</button>
     </view>
     <view class="sub" style="margin-top:12rpx">{{projectMessage}}</view>
@@ -17,7 +18,7 @@
   <view class="card">
     <view wx:if="{{!list.length}}" class="empty">暂无问题</view>
     <view wx:for="{{list}}" wx:key="seq" class="list-item">
-      <view class="list-title">#{{item.seq}} [{{item.priority}}] {{item.desc}}</view>
+      <view class="list-title">#{{item.seq}} {{item.code || ''}} [{{item.priority}}] {{item.desc}}</view>
       <view class="list-meta"><text class="tag">{{item.status}}</text>{{item.owner || '未分配'}} · 日志 {{item.logs_count || 0}}</view>
       <view class="row" style="margin-top:12rpx">
         <button class="btn btn-mini" data-seq="{{item.seq}}" bindtap="openView">查看</button>
@@ -28,45 +29,22 @@
 
   <view wx:if="{{formOpen}}" class="form-mask">
     <view class="card form-dialog">
-    <view class="title">{{formMode === 'create' ? '登记问题' : formMode === 'edit' ? '编辑问题' : '查看问题'}} #{{editingSeq || ''}}</view>
-    <view class="form-field">
-      <view class="form-label">项目</view>
-      <picker mode="selector" range="{{projects}}" range-key="label" value="{{formProjectIndex}}" bindchange="onFormProject" disabled="{{formMode === 'view'}}">
-        <view class="picker">{{form.project || '请选择项目'}}</view>
-      </picker>
-    </view>
-    <view class="form-field">
-      <view class="form-label">需求描述</view>
-      <textarea class="input" value="{{form.desc}}" bindinput="onFormDesc" disabled="{{formMode === 'view'}}" placeholder="必填" />
-    </view>
-    <view class="row">
-      <view class="form-field" style="flex:1">
-        <view class="form-label">优先级</view>
-        <picker mode="selector" range="{{priorities}}" range-key="label" value="{{priorityIndex}}" bindchange="onFormPriority" disabled="{{formMode === 'view'}}">
-          <view class="picker">{{priorities[priorityIndex].label}}</view>
+      <view class="title">{{formMode === 'create' ? '登记问题' : formMode === 'edit' ? '编辑问题' : '查看问题'}} #{{editingSeq || ''}}</view>
+      <view wx:for="{{formFields}}" wx:key="key" class="form-field">
+        <view class="form-label">{{item.label}}{{item.required ? ' *' : ''}}</view>
+        <picker wx:if="{{item.options.length}}" mode="selector" range="{{item.options}}" range-key="label" value="{{item.optionIndex}}" data-key="{{item.key}}" data-index="{{index}}" bindchange="onFormPicker" disabled="{{formMode === 'view'}}">
+          <view class="picker">{{item.value || '请选择'}}</view>
         </picker>
+        <switch wx:elif="{{item.type === 'boolean'}}" checked="{{item.value}}" data-key="{{item.key}}" data-index="{{index}}" bindchange="onFormSwitch" disabled="{{formMode === 'view'}}" />
+        <textarea wx:elif="{{item.key === 'desc' || item.key === 'solution' || item.type === 'textarea'}}" class="input" value="{{item.value}}" data-key="{{item.key}}" data-index="{{index}}" bindinput="onFormInput" disabled="{{formMode === 'view'}}" placeholder=" " />
+        <input wx:else class="input" value="{{item.value}}" data-key="{{item.key}}" data-index="{{index}}" bindinput="onFormInput" disabled="{{formMode === 'view'}}" placeholder=" " />
       </view>
-      <view class="form-field" style="flex:1">
-        <view class="form-label">状态</view>
-        <picker mode="selector" range="{{statuses}}" value="{{statusIndex}}" bindchange="onFormStatus" disabled="{{formMode === 'view'}}">
-          <view class="picker">{{statuses[statusIndex]}}</view>
-        </picker>
+      <view class="row" style="margin-top:16rpx">
+        <button wx:if="{{formMode !== 'view'}}" class="btn" bindtap="saveForm">保存</button>
+        <button wx:if="{{formMode === 'view' && canEdit}}" class="btn" bindtap="switchToEdit">编辑</button>
+        <button class="btn btn-secondary" bindtap="closeForm">关闭</button>
       </view>
-    </view>
-    <view class="form-field">
-      <view class="form-label">负责人</view>
-      <input class="input" value="{{form.owner}}" bindinput="onFormOwner" disabled="{{formMode === 'view'}}" placeholder="可选" />
-    </view>
-    <view class="form-field">
-      <view class="form-label">解决方案</view>
-      <textarea class="input" value="{{form.solution}}" bindinput="onFormSolution" disabled="{{formMode === 'view'}}" placeholder="可选" />
-    </view>
-    <view class="row" style="margin-top:16rpx">
-      <button wx:if="{{formMode !== 'view'}}" class="btn" bindtap="saveForm">保存</button>
-      <button wx:if="{{formMode === 'view' && canEdit}}" class="btn" bindtap="switchToEdit">编辑</button>
-      <button class="btn btn-secondary" bindtap="closeForm">关闭</button>
-    </view>
-    <view class="sub" style="margin-top:12rpx">{{formMessage}}</view>
+      <view class="sub" style="margin-top:12rpx">{{formMessage}}</view>
     </view>
   </view>
 </view>

@@ -1,30 +1,32 @@
 const { request, getToken } = require('../../utils/api')
 const app = getApp()
 
-const PRIORITIES = [
-  { code: 'C', label: '关键' },
-  { code: 'H', label: '高' },
-  { code: 'M', label: '中' },
-  { code: 'L', label: '低' },
-]
-const STATUSES = ['未开始', '进行中', '已解决', '暂停', '关闭']
 const ALL_PROJECT = { code: '', label: '全部项目' }
+const PRIORITY_OPTIONS = [
+  { value: 'C', label: '关键' },
+  { value: 'H', label: '高' },
+  { value: 'M', label: '中' },
+  { value: 'L', label: '低' },
+]
+const STATUS_OPTIONS = ['未开始', '进行中', '已解决', '暂停', '关闭'].map((v) => ({ value: v, label: v }))
+const PERSON_KEYS = ['reporter', 'owner', 'developer']
+const PERSON_CODE_KEYS = ['reporter_code', 'owner_code', 'developer_code']
 
-function userPerms() {
+function hasPerm(code) {
   const user = app.globalData.user || {}
-  return Array.isArray(user.perms) ? user.perms : []
+  if (user.role_code === 'R01' || user.role === '管理员') return true
+  const perms = Array.isArray(user.perms) ? user.perms : []
+  const raw = user.button_permissions
+  const buttons = Array.isArray(raw) ? raw : Object.keys(raw || {}).filter((key) => !!raw[key])
+  return perms.includes(code) || buttons.includes(code)
 }
 
-function blankForm() {
-  return {
-    project: app.globalData.loginProject || '',
-    desc: '',
-    priority: 'M',
-    status: '未开始',
-    owner: '',
-    solution: '',
-    version: 0,
-  }
+function toOptions(list) {
+  return (Array.isArray(list) ? list : []).map((item) => {
+    if (typeof item === 'string') return { value: item, label: item }
+    const value = item.value ?? item.code ?? item.name ?? ''
+    return { value, label: item.label || item.name || value }
+  })
 }
 
 Page({
@@ -32,6 +34,7 @@ Page({
     list: [],
     total: 0,
     q: '',
+    code: '',
     focusSeq: '',
     message: '',
     hasToken: false,
@@ -40,32 +43,48 @@ Page({
     projectMessage: '',
     canCreate: false,
     canEdit: false,
-    priorities: PRIORITIES,
-    priorityIndex: 2,
-    statuses: STATUSES,
-    statusIndex: 0,
+    metaFields: [],
+    dicts: {},
+    personnel: [],
     formOpen: false,
     formMode: '',
     editingSeq: null,
-    formProjectIndex: 0,
-    form: blankForm(),
+    formFields: [],
+    form: {},
     formMessage: '',
   },
   onShow() {
     this.setData({
       hasToken: !!getToken(),
-      canCreate: userPerms().includes('ISSUE_CREATE'),
-      canEdit: userPerms().includes('ISSUE_EDIT'),
+      canCreate: hasPerm('ISSUE_CREATE'),
+      canEdit: hasPerm('ISSUE_EDIT'),
     })
+    this.loadMeta()
     this.loadProjects()
     const focus = app.globalData.focus
     if (focus && focus.kind === 'issue') {
       app.globalData.focus = null
-      this.setData({ focusSeq: focus.id, q: '', projectIndex: 0, formOpen: false })
+      this.setData({ focusSeq: focus.id, q: '', code: '', projectIndex: 0, formOpen: false })
       this.loadIssues(focus.id)
     } else {
       this.loadIssues()
     }
+  },
+  loadMeta() {
+    if (!getToken()) return
+    request('/config/fields', { query: { scope: 1 } }).then((data) => {
+      const fields = Array.isArray(data && data.fields) ? data.fields : []
+      const custom = Array.isArray(data && data.customFields) ? data.customFields : []
+      this.setData({
+        metaFields: fields.filter((f) => f.key !== 'track').concat(
+          custom.map((f) => Object.assign({}, f, { custom: true })),
+        ),
+        dicts: (data && data.dicts) || {},
+        personnel: (data && data.personnel) || [],
+      })
+    }).catch(() => {
+      this.setData({ metaFields: [], dicts: {}, personnel: [] })
+    })
   },
   loadProjects() {
     if (!getToken()) {
@@ -99,6 +118,10 @@ Page({
     this.setData({ q: e.detail.value, focusSeq: '' })
     this.loadIssues()
   },
+  onCode(e) {
+    this.setData({ code: e.detail.value, focusSeq: '' })
+    this.loadIssues()
+  },
   selectedProject() {
     const item = this.data.projects[this.data.projectIndex]
     return item && item.code ? item.code : ''
@@ -106,7 +129,7 @@ Page({
   loadIssues(focusSeq) {
     if (!getToken()) { this.setData({ message: '请先登录' }); return }
     this.setData({ message: '加载中…' })
-    const query = { q: this.data.q, page: 1, pageSize: 20 }
+    const query = { q: this.data.q, code: this.data.code, page: 1, pageSize: 20 }
     const project = this.selectedProject()
     if (project) query.project = project
     if (focusSeq) query.seq = focusSeq
@@ -117,30 +140,65 @@ Page({
         total: (data && data.total) || 0,
         message: '已加载',
       })
-      if (focusSeq && list.length) {
-        const row = list[0]
-        wx.showModal({
-          title: `问题 #${row.seq || focusSeq}`,
-          content: `${row.desc || '无描述'}\n状态：${row.status || '—'}\n负责人：${row.owner || '—'}\n项目：${row.project || '—'}`,
-          showCancel: false,
-        })
-      }
+      if (focusSeq && list.length) this.openView({ currentTarget: { dataset: { seq: list[0].seq } } })
     }).catch((err) => {
       this.setData({ message: `加载失败：${err.message}` })
     })
   },
+  fieldOptions(field) {
+    const dicts = this.data.dicts || {}
+    if (field.key === 'project') return toOptions(this.data.projects.filter((p) => p.code))
+    if (field.key === 'priority') return toOptions(dicts.priority || PRIORITY_OPTIONS)
+    if (field.key === 'status') return toOptions(dicts.status || STATUS_OPTIONS)
+    if (PERSON_KEYS.includes(field.key)) {
+      return toOptions((this.data.personnel || []).filter((p) => p.enabled !== false))
+    }
+    if (dicts[field.key]) return toOptions(dicts[field.key])
+    return []
+  },
+  buildFields(row) {
+    const project = this.selectedProject() || app.globalData.loginProject || ''
+    const form = {}
+    const fields = this.data.metaFields.map((field) => {
+      const raw = field.custom && row && row.custom_fields
+        ? row.custom_fields[field.key]
+        : (row ? row[field.key] : undefined)
+      let value = raw === undefined || raw === null ? '' : raw
+      if (field.type === 'boolean') value = !!value
+      if (!row) {
+        if (field.key === 'project') value = project
+        if (field.key === 'priority') value = 'M'
+        if (field.key === 'status') value = '未开始'
+      }
+      form[field.key] = value
+      const options = this.fieldOptions(field)
+      const optionIndex = options.findIndex((item) => String(item.value) === String(value))
+      return {
+        key: field.key,
+        label: field.label || field.key,
+        type: field.type || 'text',
+        required: !!field.required,
+        custom: !!field.custom,
+        value,
+        options,
+        optionIndex: optionIndex >= 0 ? optionIndex : 0,
+      }
+    })
+    PERSON_CODE_KEYS.forEach((key) => {
+      form[key] = row && row[key] ? row[key] : ''
+    })
+    form.version = row ? Number(row.version || 0) : 0
+    form.custom_fields = row && row.custom_fields ? Object.assign({}, row.custom_fields) : {}
+    return { fields, form }
+  },
   openCreate() {
-    const form = blankForm()
-    form.project = this.selectedProject() || app.globalData.loginProject || ''
-    const projectIndex = this.data.projects.findIndex((item) => item.code === form.project)
+    const built = this.buildFields(null)
     this.setData({
       formOpen: true,
       formMode: 'create',
       editingSeq: null,
-      form,
-      formProjectIndex: projectIndex >= 0 ? projectIndex : 0,
-      priorityIndex: Math.max(0, PRIORITIES.findIndex((item) => item.code === form.priority)),
-      statusIndex: Math.max(0, STATUSES.indexOf(form.status)),
+      formFields: built.fields,
+      form: built.form,
       formMessage: '',
     })
   },
@@ -152,7 +210,8 @@ Page({
       formOpen: true,
       formMode: mode,
       editingSeq: seq,
-      form: blankForm(),
+      formFields: [],
+      form: {},
       formMessage: '详情加载中…',
     })
     if (!getToken()) {
@@ -160,22 +219,10 @@ Page({
       return
     }
     request(`/issues/${seq}`).then((data) => {
-      const row = data || {}
-      const form = {
-        project: row.project || '',
-        desc: row.desc || '',
-        priority: row.priority || 'M',
-        status: row.status || '未开始',
-        owner: row.owner || '',
-        solution: row.solution || '',
-        version: Number(row.version || 0),
-      }
-      const projectIndex = this.data.projects.findIndex((item) => item.code === form.project)
+      const built = this.buildFields(data || {})
       this.setData({
-        form,
-        formProjectIndex: projectIndex >= 0 ? projectIndex : 0,
-        priorityIndex: Math.max(0, PRIORITIES.findIndex((item) => item.code === form.priority)),
-        statusIndex: Math.max(0, STATUSES.indexOf(form.status)),
+        formFields: built.fields,
+        form: built.form,
         formMessage: mode === 'view' ? '只读查看详情' : '可编辑字段后保存',
       })
     }).catch((err) => {
@@ -188,34 +235,66 @@ Page({
   closeForm() {
     this.setData({ formOpen: false, formMode: '', editingSeq: null, formMessage: '' })
   },
-  onFormProject(e) {
-    const index = Number(e.detail.value)
-    const item = this.data.projects[index]
-    this.setData({ formProjectIndex: index, 'form.project': item && item.code ? item.code : '' })
+  onFormInput(e) {
+    const { key, index } = e.currentTarget.dataset
+    const value = e.detail.value
+    this.setData({
+      [`form.${key}`]: value,
+      [`formFields[${index}].value`]: value,
+    })
   },
-  onFormDesc(e) { this.setData({ 'form.desc': e.detail.value }) },
-  onFormPriority(e) {
-    const index = Number(e.detail.value)
-    this.setData({ priorityIndex: index, 'form.priority': PRIORITIES[index].code })
+  onFormPicker(e) {
+    const { key, index } = e.currentTarget.dataset
+    const optionIndex = Number(e.detail.value)
+    const field = this.data.formFields[index]
+    const option = field && field.options[optionIndex]
+    if (!option) return
+    this.setData({
+      [`form.${key}`]: option.value,
+      [`formFields[${index}].value`]: option.value,
+      [`formFields[${index}].optionIndex`]: optionIndex,
+    })
   },
-  onFormStatus(e) {
-    const index = Number(e.detail.value)
-    this.setData({ statusIndex: index, 'form.status': STATUSES[index] })
+  onFormSwitch(e) {
+    const { key, index } = e.currentTarget.dataset
+    const value = !!e.detail.value
+    this.setData({
+      [`form.${key}`]: value,
+      [`formFields[${index}].value`]: value,
+    })
   },
-  onFormOwner(e) { this.setData({ 'form.owner': e.detail.value }) },
-  onFormSolution(e) { this.setData({ 'form.solution': e.detail.value }) },
+  personCodeOf(name, key) {
+    const field = (this.data.formFields || []).find((f) => f.key === key)
+    const option = field && field.options.find((o) => o.label === name || o.value === name)
+    return option ? option.value : ''
+  },
   saveForm() {
     const form = this.data.form
-    if (!form.project) { this.setData({ formMessage: '请选择项目' }); return }
-    if (!form.desc || !form.desc.trim()) { this.setData({ formMessage: '请填写需求描述' }); return }
-    const payload = {
-      project: form.project,
-      desc: form.desc.trim(),
-      priority: form.priority,
-      status: form.status,
+    const missing = this.data.formFields.find((f) => f.required && (form[f.key] === '' || form[f.key] === undefined || form[f.key] === null))
+    if (missing) {
+      this.setData({ formMessage: `请填写「${missing.label}」` })
+      return
     }
-    if (form.owner && form.owner.trim()) payload.owner = form.owner.trim()
-    if (form.solution && form.solution.trim()) payload.solution = form.solution
+    const payload = {}
+    const custom = {}
+    this.data.metaFields.forEach((field) => {
+      if (field.key === 'track' || field.key === 'custom_fields') return
+      const value = form[field.key]
+      if (field.type === 'boolean') {
+        payload[field.key] = !!value
+      } else if (value !== undefined && value !== null && String(value).trim() !== '') {
+        payload[field.key] = value
+      }
+      if (field.custom && value !== undefined && value !== null && String(value).trim() !== '') {
+        custom[field.key] = value
+      }
+    })
+    if (Object.keys(custom).length) payload.custom_fields = custom
+    PERSON_KEYS.forEach((key) => {
+      const codeKey = `${key}_code`
+      const code = form[codeKey] || this.personCodeOf(form[key], key)
+      if (code) payload[codeKey] = code
+    })
     const editingSeq = this.data.editingSeq
     if (editingSeq) payload.version = Number(form.version || 0)
     this.setData({ formMessage: '保存中…' })
