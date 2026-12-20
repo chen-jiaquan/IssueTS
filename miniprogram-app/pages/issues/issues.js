@@ -148,7 +148,17 @@ Page({
   openEdit(e) { this.loadForm(e.currentTarget.dataset.seq, 'edit') },
   loadForm(seq, mode) {
     if (!seq) return
-    this.setData({ formMessage: '详情加载中…' })
+    this.setData({
+      formOpen: true,
+      formMode: mode,
+      editingSeq: seq,
+      form: blankForm(),
+      formMessage: '详情加载中…',
+    })
+    if (!getToken()) {
+      this.setData({ formMessage: '请先登录后再查看问题' })
+      return
+    }
     request(`/issues/${seq}`).then((data) => {
       const row = data || {}
       const form = {
@@ -162,9 +172,6 @@ Page({
       }
       const projectIndex = this.data.projects.findIndex((item) => item.code === form.project)
       this.setData({
-        formOpen: true,
-        formMode: mode,
-        editingSeq: seq,
         form,
         formProjectIndex: projectIndex >= 0 ? projectIndex : 0,
         priorityIndex: Math.max(0, PRIORITIES.findIndex((item) => item.code === form.priority)),

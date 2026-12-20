@@ -26,7 +26,8 @@
     </view>
   </view>
 
-  <view wx:if="{{formOpen}}" class="card">
+  <view wx:if="{{formOpen}}" class="form-mask">
+    <view class="card form-dialog">
     <view class="title">{{formMode === 'create' ? '登记问题' : formMode === 'edit' ? '编辑问题' : '查看问题'}} #{{editingSeq || ''}}</view>
     <view class="form-field">
       <view class="form-label">项目</view>
@@ -66,5 +67,6 @@
       <button class="btn btn-secondary" bindtap="closeForm">关闭</button>
     </view>
     <view class="sub" style="margin-top:12rpx">{{formMessage}}</view>
+    </view>
   </view>
 </view>
