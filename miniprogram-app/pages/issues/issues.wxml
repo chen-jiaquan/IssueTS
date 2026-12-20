@@ -18,12 +18,10 @@
     <view wx:if="{{!list.length}}" class="empty">暂无问题</view>
     <view wx:for="{{list}}" wx:key="seq" class="list-item">
       <view class="list-title">#{{item.seq}} [{{item.priority}}] {{item.desc}}</view>
-      <view class="list-line">
-        <view class="list-meta"><text class="tag">{{item.status}}</text>{{item.owner || '未分配'}} · 日志 {{item.logs_count || 0}}</view>
-        <view class="list-actions">
-          <button class="btn btn-mini" data-seq="{{item.seq}}" bindtap="openView">查看</button>
-          <button wx:if="{{canEdit}}" class="btn btn-secondary btn-mini" data-seq="{{item.seq}}" bindtap="openEdit">编辑</button>
-        </view>
+      <view class="list-meta"><text class="tag">{{item.status}}</text>{{item.owner || '未分配'}} · 日志 {{item.logs_count || 0}}</view>
+      <view class="row" style="margin-top:12rpx">
+        <button class="btn btn-mini" data-seq="{{item.seq}}" bindtap="openView">查看</button>
+        <button wx:if="{{canEdit}}" class="btn btn-secondary btn-mini" data-seq="{{item.seq}}" bindtap="openEdit">编辑</button>
       </view>
     </view>
   </view>
