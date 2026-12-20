@@ -1,0 +1,17 @@
+<view class="container">
+  <view class="card">
+    <view class="title">账号登录</view>
+    <view class="msg">个人主体小程序不支持 web-view 内嵌 H5；本页通过 wx.request 直接调用现有后端 /api/auth/login。</view>
+    <input class="input" placeholder="用户名" value="{{username}}" bindinput="onUsername" />
+    <input class="input" placeholder="密码" password value="{{password}}" bindinput="onPassword" style="margin-top:16rpx" />
+    <input class="input" placeholder="项目编码（可选）" value="{{project}}" bindinput="onProject" style="margin-top:16rpx" />
+    <button class="btn btn-block" loading="{{loading}}" bindtap="doLogin" style="margin-top:24rpx">登录</button>
+    <view wx:if="{{message}}" class="sub" style="margin-top:16rpx">{{message}}</view>
+  </view>
+  <view class="card">
+    <view class="title">API 基址</view>
+    <input class="input" placeholder="http://127.0.0.1:3000/api" value="{{apiBase}}" bindinput="onApiBase" />
+    <view class="sub" style="margin-top:12rpx">模拟器可勾选“不校验合法域名”连本机后端；真机需填已备案 HTTPS 域名。</view>
+    <button class="btn btn-secondary btn-block" bindtap="saveApiBase" style="margin-top:16rpx">保存基址</button>
+  </view>
+</view>

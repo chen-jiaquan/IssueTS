@@ -160,7 +160,10 @@ export type DictRecord = Record<string, unknown> & { id?: string | number; code?
 export interface AggregatedTodo {
   id?: string | number
   type: '问题' | '计划' | '手工'
+  ref?: string
   ref_no?: string
+  ref_code?: string
+  title?: string
   text?: string
   desc?: string
   project?: string

@@ -4,6 +4,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+// 本机联调目标：VS Code 任务通过 MOBILE_API_TARGET 注入；默认走用户 dev 后端 3000。
+const apiTarget = process.env.MOBILE_API_TARGET || 'http://127.0.0.1:3000'
 
 export default defineConfig({
   root: __dirname,
@@ -14,7 +16,16 @@ export default defineConfig({
   plugins: [vue()],
   server: {
     port: 5175,
+    // 端口被占用时直接失败，禁止静默漂移到 5176 导致浏览器仍连旧 Mock 服务。
+    strictPort: true,
     host: '127.0.0.1',
+    // /api 同源代理：浏览器仍访问 5175，无跨域；真实后端地址由任务环境变量决定。
+    proxy: {
+      '/api': {
+        target: apiTarget,
+        changeOrigin: true,
+      },
+    },
   },
   build: {
     outDir: 'dist',

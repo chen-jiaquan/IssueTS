@@ -248,9 +248,6 @@ async function removeRow(row: DictRecord): Promise<void> {
   }
 }
 
-// 移动端只给导入/导出入口提示，不实现文件上传。
-function excelTip(): void { note('导入导出请在电脑端操作') }
-
 // 人员批量分配项目入口
 const batchOpen = ref(false)
 const batchForm = reactive({ codes: '', projects: '' })
@@ -345,6 +342,7 @@ async function loadCalendar(): Promise<void> {
 }
 function openCalendar(row?: DictRecord): void {
   calEditingId.value = row ? (row.id ?? row.key ?? null) : null
+  if (row?.year !== undefined && row?.year !== null) calendarYear.value = String(row.year)
   calForm.project = row ? text(row.project) : ''
   calForm.holidays = row ? (Array.isArray(row.holidays) ? row.holidays.join('，') : text(row.holidays)) : ''
   calForm.workdays = row ? (Array.isArray(row.workdays) ? row.workdays.join('，') : text(row.workdays)) : ''
@@ -370,11 +368,14 @@ async function saveCalendar(): Promise<void> {
   }
 }
 async function removeCalendar(row: DictRecord): Promise<void> {
-  const project = text(row.project) || 'ALL'
+  const project = text(row.project)
   const year = row.year ?? calendarYear.value
+  if (!project || project === 'ALL') {
+    note('该记录缺少项目编码，请用“按年删除”处理全局日历')
+    return
+  }
   try {
-    if (project === 'ALL') await extendedApi.deletePlanCalendarYear(year)
-    else await extendedApi.deletePlanCalendar(project, year)
+    await extendedApi.deletePlanCalendar(project, year)
     note('计划日历已删除')
     await loadCalendar()
   } catch (e) {
@@ -396,8 +397,14 @@ async function fetchGov(): Promise<void> {
   const year = Number(calendarYear.value)
   if (!Number.isInteger(year)) { note('请输入有效年份'); return }
   try {
-    await extendedApi.fetchGovCalendar(year)
-    note(`${year} 年政府日历已拉取`)
+    const data = (await extendedApi.fetchGovCalendar(year)) as DictRecord | undefined
+    calEditingId.value = null
+    calForm.project = 'ALL'
+    calForm.holidays = Array.isArray(data?.holidays) ? data.holidays.join('，') : text(data?.holidays)
+    calForm.workdays = Array.isArray(data?.workdays) ? data.workdays.join('，') : text(data?.workdays)
+    calForm.hours_per_day = data?.hours_per_day === undefined || data?.hours_per_day === null ? '' : text(data.hours_per_day)
+    calendarFormOpen.value = true
+    note(`${year} 年政府日历已拉取，请确认后保存`)
     await loadCalendar()
   } catch (e) {
     fail('拉取失败', e)
@@ -480,9 +487,6 @@ onMounted(() => {
     <template v-if="isSimpleTab(activeTab)">
       <div class="m8-toolbar">
         <button class="m8-primary" @click="openForm()">新增</button>
-        <button v-if="isArchiveTab && (activeTab === 'projects' || activeTab === 'personnel')" @click="excelTip">
-          导入/导出 Excel
-        </button>
         <button v-if="activeTab === 'personnel'" @click="batchOpen = !batchOpen">批量分配项目</button>
       </div>
 
@@ -593,25 +597,25 @@ onMounted(() => {
 .m8-filters label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .m8-year { max-width: 120px; }
 .m8-scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.m8-tabs { display: flex; gap: 4px; min-width: max-content; border-bottom: 1px solid #eef0f3; margin: 8px 0; }
-.m8-tab { border: 0; background: transparent; padding: 8px 10px; font-size: 13px; color: #6b7280; white-space: nowrap; border-bottom: 2px solid transparent; }
-.m8-tab--active { color: #2563eb; border-bottom-color: #2563eb; font-weight: 600; }
+.m8-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border, #eef0f3); margin: 8px 0; }
+.m8-tab { flex: 0 0 auto; border: 0; background: transparent; padding: 8px 10px; font-size: 13px; color: var(--muted, #6b7280); white-space: nowrap; border-bottom: 2px solid transparent; }
+.m8-tab--active { color: var(--accent, #2563eb); border-bottom-color: var(--accent, #2563eb); font-weight: 600; }
 
-.m8-fold { border: 1px solid var(--border, #e5e7eb); border-radius: 6px; margin: 8px 0; background: #fff; }
-.m8-fold-title { padding: 8px 10px; font-size: 13px; font-weight: 600; color: #374151; cursor: pointer; }
+.m8-fold { border: 1px solid var(--border, #e5e7eb); border-radius: 6px; margin: 8px 0; background: var(--surface, #fff); }
+.m8-fold-title { padding: 8px 10px; font-size: 13px; font-weight: 600; color: var(--text, #374151); cursor: pointer; }
 .m8-fold-body { padding: 0 10px 10px; border-top: 1px dashed var(--border, #e5e7eb); }
 .m8-sub-title { font-size: 13px; font-weight: 600; margin: 8px 0 6px; }
 .m8-inline { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
 .m8-inline label { font-size: 12px; }
 .m8-check { display: inline-flex; align-items: center; gap: 6px; }
 
-.m8-card { border: 1px solid var(--border, #e5e7eb); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: #fff; }
+.m8-card { border: 1px solid var(--border, #e5e7eb); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: var(--surface, #fff); }
 .m8-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px; margin-bottom: 4px; }
 .m8-kvs { display: flex; flex-wrap: wrap; gap: 4px 12px; }
-.m8-kv { font-size: 12px; color: #6b7280; line-height: 1.6; }
-.m8-tag-off { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: #f3f4f6; color: #6b7280; }
-.m8-app { background: #fbfcff; }
+.m8-kv { font-size: 12px; color: var(--muted, #6b7280); line-height: 1.6; }
+.m8-tag-off { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: var(--surface2, #f3f4f6); color: var(--muted, #6b7280); }
+.m8-app { background: var(--surface2, #fbfcff); }
 .m8-json { width: 100%; font-size: 12px; font-family: monospace; line-height: 1.5; }
-.m8-primary { background: #2563eb; border-color: #2563eb; color: #fff; }
-.m8-danger { color: #dc2626; }
+.m8-primary { background: var(--accent, #2563eb); border-color: var(--accent, #2563eb); color: #fff; }
+.m8-danger { color: var(--red, #dc2626); }
 </style>

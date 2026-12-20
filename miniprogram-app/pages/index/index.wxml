@@ -1,0 +1,32 @@
+<view class="container">
+  <view wx:if="{{!hasToken}}" class="msg">
+    尚未登录，请先登录后再刷新数据。
+    <button class="btn" style="margin-top:12rpx" bindtap="goLogin">去登录</button>
+  </view>
+
+  <view class="card">
+    <view class="title">工作台 KPI</view>
+    <view class="row">
+      <view class="kpi"><text class="kpi-num">{{summary.issueTotal}}</text><text class="kpi-label">问题总数</text></view>
+      <view class="kpi"><text class="kpi-num">{{summary.overdueCount}}</text><text class="kpi-label">逾期</text></view>
+      <view class="kpi"><text class="kpi-num">{{alerts.length}}</text><text class="kpi-label">预警</text></view>
+    </view>
+    <button class="btn" bindtap="loadAll">刷新数据</button>
+  </view>
+
+  <view class="card">
+    <view class="title">预警事项</view>
+    <view wx:if="{{!alerts.length}}" class="empty">暂无预警</view>
+    <view wx:for="{{alerts}}" wx:key="index" class="list-item">
+      <view class="list-title">[{{item.level}}] {{item.text}}</view>
+      <view class="list-meta">{{item.module}} · {{item.project}}</view>
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="title">调试信息</view>
+    <view class="sub">API：{{apiBase}}</view>
+    <view class="sub">登录项目：{{loginProject || '全部项目'}}</view>
+    <view class="sub">{{message}}</view>
+  </view>
+</view>

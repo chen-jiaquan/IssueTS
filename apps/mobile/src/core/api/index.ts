@@ -10,7 +10,8 @@ import type {
   LoadMatrix, HomeSummary, PlanVersion, PlanCalendar, PivotResult, HomeAlert,
 } from '../dto'
 
-export const USE_MOCK = true
+// USE_MOCK 默认 true；VS Code 调试任务通过 VITE_MOBILE_USE_MOCK=false 切换到真实后端。
+export const USE_MOCK = import.meta.env.VITE_MOBILE_USE_MOCK !== 'false'
 setExtendedMock(USE_MOCK)
 export { configureApi, getBaseURL, tokens, logout, onAuthEvent, ApiError }
 export type {
@@ -162,7 +163,7 @@ export const api = {
 
   listProjects: (): Promise<Project[]> => USE_MOCK
     ? mock.listProjects()
-    : request<Project[]>('/projects', { query: scopeQuery() }),
+    : request<Project[]>('/archives/projects', { query: scopeQuery() }),
 
   // ---------- M2 问题跟踪 ----------
   // GET /api/issues —— 响应为分页对象 {list,total,page,pageSize}。
@@ -235,9 +236,11 @@ export const api = {
     ? mock.deletePlan(id)
     : request<void>(`/project-plans/${id}`, { method: 'DELETE' }),
 
-  planVersions: (project: string): Promise<PlanVersion[]> => USE_MOCK
-    ? mock.planVersions(project)
-    : request<PlanVersion[]>('/project-plans/versions', { query: { project } }),
+  planVersions: async (project: string): Promise<PlanVersion[]> => {
+    if (USE_MOCK) return mock.planVersions(project)
+    const data = await request<PlanVersion[] | { versions?: PlanVersion[] }>('/project-plans/versions', { query: { project } })
+    return Array.isArray(data) ? data : (data?.versions ?? [])
+  },
 
   planCalendars: (project?: string): Promise<PlanCalendar[]> => USE_MOCK
     ? mock.planCalendars(project)
@@ -248,13 +251,13 @@ export const api = {
     : request<LoadMatrix>('/stats/load-matrix', { query: params as Record<string, string | number | boolean | null | undefined> }),
 
   // ---------- M4 报表统计 ----------
-  summary: (): Promise<HomeSummary> => USE_MOCK
+  summary: (filters: Record<string, unknown> = {}): Promise<HomeSummary> => USE_MOCK
     ? mock.summary()
-    : request<HomeSummary>('/home/summary', { query: scopeQuery() }),
+    : request<HomeSummary>('/home/summary', { query: { ...scopeQuery(), ...filters } as Record<string, string | number | boolean | null | undefined> }),
 
-  homeAlerts: (): Promise<HomeAlert[]> => USE_MOCK
+  homeAlerts: (filters: Record<string, unknown> = {}): Promise<HomeAlert[]> => USE_MOCK
     ? mock.homeAlerts()
-    : request<HomeAlert[]>('/home/alerts', { query: scopeQuery() }),
+    : request<HomeAlert[]>('/home/alerts', { query: { ...scopeQuery(), ...filters } as Record<string, string | number | boolean | null | undefined> }),
 
   pivot: (params: Record<string, unknown> = {}): Promise<PivotResult> => USE_MOCK
     ? mock.pivot(params)

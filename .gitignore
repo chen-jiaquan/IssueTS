@@ -46,6 +46,10 @@ issue-tracker-linux*/
 issue-tracker-macos*/
 *.zip
 
+# ============ 微信小程序本地配置（真实 AppID 绝不入库） ============
+miniprogram-app/project.config.json
+miniprogram-app/project.private.config.json
+
 # ============ IDE / 系统 ============
 .idea/
 .vscode/

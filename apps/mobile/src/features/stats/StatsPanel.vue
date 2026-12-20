@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { api, USE_MOCK, tokens } from '../../core/api'
+import type { MobileNavigationRequest } from '../../core/navigation'
 import { STAT_DIMS, STAT_TIME_FIELDS, STAT_GRANULARITIES } from '../../core/constants'
-import { hasPermission, PERMISSIONS } from '../../core/auth'
 import type { HomeSummary, PivotResult, HomeAlert } from '../../core/dto'
 
-// M4 报表统计：KPI、预警、透视/趋势（colTotals）、下钻、导出。
+// M4 报表统计：KPI、预警、透视/趋势（colTotals）、下钻。
 const summary = ref<HomeSummary>({ issueTotal: 0, byStatus: {}, byPriority: {}, overdueCount: 0 })
 const alerts = ref<HomeAlert[]>([])
 const pivot = ref<PivotResult>({ rows: [], cols: [], matrix: {}, rowTotals: {}, colTotals: {}, grandTotal: 0 })
 const message = ref('')
+const emit = defineEmits<{ (e: 'navigate', payload: MobileNavigationRequest): void }>()
 const params = reactive({ dim: 'owner', timeField: 'planEnd', granularity: 'month', personField: 'owner' })
-const canExport = () => hasPermission(tokens as unknown as { perms?: string[] }, PERMISSIONS.DATA_EXPORT)
 
 function note(text: string) { message.value = text }
 
@@ -48,22 +48,13 @@ async function drillDown(row: string, col: string) {
 }
 
 function alertJump(alert: HomeAlert) {
-  note(alert.module === 'issue'
-    ? `跳转问题 #${alert.issueSeq ?? '-'}（${alert.project}）`
-    : `跳转计划 ${alert.planId ?? '-'}（${alert.project}）`)
-}
-
-async function exportStats() {
-  try {
-    await api.exportStats({ project: tokens.loginProject, ...params })
-    note('导出请求已提交（受 DATA_EXPORT 权限控制；移动端内存受限时可跳转 Web 下载）')
-  } catch (e) {
-    note(`导出失败：${(e as Error).message}`)
-  }
+  const kind: MobileNavigationRequest['kind'] = alert.module === 'plan' ? 'plan' : 'issue'
+  const id = alert.module === 'plan' ? alert.planId : alert.issueSeq
+  emit('navigate', { kind, id, text: alert.text })
+  note(`已跳转到${kind === 'plan' ? '计划' : '问题'} ${id ?? '-'}（${alert.project}）`)
 }
 
 onMounted(() => { void loadSummary(); void loadPivot() })
-void canExport
 void USE_MOCK
 </script>
 
@@ -74,7 +65,6 @@ void USE_MOCK
       <span class="chip">GET /api/home/summary</span>
       <span class="chip">GET /api/home/alerts</span>
       <span class="chip">GET /api/stats/pivot</span>
-      <span class="chip">POST /api/stats/export</span>
     </p>
 
     <div class="m4-kpis">
@@ -116,7 +106,6 @@ void USE_MOCK
           <option v-for="g in STAT_GRANULARITIES" :key="g.key" :value="g.key">{{ g.label }}</option>
         </select>
         <button @click="loadPivot">刷新</button>
-        <button @click="exportStats">导出</button>
       </div>
       <p class="panel-note">趋势（colTotals）：<span v-for="(n, c) in pivot.colTotals" :key="c" class="chip">{{ c }} {{ n }}</span></p>
       <div class="m3-matrix-wrap">

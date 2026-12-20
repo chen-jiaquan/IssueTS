@@ -113,6 +113,7 @@ export interface ExtendedApi {
   saveLicenseCompany(body: DictRecord): Promise<DictRecord>
   deleteLicenseCompany(id: string | number): Promise<void>
   exportLicense(): Promise<unknown>
+  themeOptions(): Promise<DictRecord[]>
 }
 
 const q = (query?: Record<string, unknown>) => query as Record<string, string | number | boolean | null | undefined> | undefined
@@ -153,6 +154,7 @@ const mockEmpty: ExtendedApi = {
   async licenseEditions() { return [] }, async saveLicenseEdition(b) { return b }, async deleteLicenseEdition() {},
   async licenseCompanies() { return [] }, async saveLicenseAutoEnable(b) { return b }, async syncLicenseCompanies() { return {} },
   async saveLicenseCompany(b) { return b }, async deleteLicenseCompany() {}, async exportLicense() { return {} },
+  async themeOptions() { return [] },
 }
 
 // 真实 HTTP 实现
@@ -270,6 +272,7 @@ const httpApi: ExtendedApi = {
   saveLicenseCompany: (body) => request<DictRecord>('/license/companies', { method: 'POST', body }),
   deleteLicenseCompany: (id) => request<void>(`/license/companies/${id}`, { method: 'DELETE' }),
   exportLicense: () => request('/license/export'),
+  themeOptions: () => request<DictRecord[]>('/config/theme-options'),
 }
 
 // 由 index.ts 注入 USE_MOCK 实际值（避免循环依赖）。

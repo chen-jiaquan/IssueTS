@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 用户与权限（手机端）：11 个页签，横向滚动 + 卡片/折叠面板，复杂矩阵与 JSON 用 textarea 编辑。
+// 用户与权限（手机端）：8 个页签，横向滚动 + 卡片/折叠面板，复杂矩阵与 JSON 用 textarea 编辑。
 // mock 下 API 返回空数组/空对象，各页签均给出友好空态；所有操作 try/catch + 提示。
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { extendedApi } from '../../core/api'
@@ -7,7 +7,7 @@ import { platform } from '../../platform'
 import type { DictRecord } from '../../core/dto'
 
 type TabKey = 'users' | 'roles' | 'permissions' | 'role-perms' | 'action-perms'
-  | 'alerts' | 'settings' | 'user-monitor' | 'system-monitor' | 'backup' | 'license'
+  | 'alerts' | 'settings' | 'user-monitor'
 
 const TABS: { key: TabKey; label: string }[] = [
   { key: 'users', label: '用户管理' },
@@ -18,9 +18,6 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: 'alerts', label: '预警规则' },
   { key: 'settings', label: '系统设置' },
   { key: 'user-monitor', label: '用户监控' },
-  { key: 'system-monitor', label: '系统监控' },
-  { key: 'backup', label: '系统备份' },
-  { key: 'license', label: '许可管理' },
 ]
 const SETTING_KEYS = [
   'issue-export-limit', 'plan-export-limit', 'report-export-limit',
@@ -269,7 +266,7 @@ async function loadAlertOptions(): Promise<void> {
 }
 async function loadAlerts(): Promise<void> {
   loading.value = true
-  try { alertRules.value = ((await extendedApi.listAlertRules()) ?? []) as DictRecord[] }
+  try { alertRules.value = ((await extendedApi.listAlertRules({ module: alertModule.value })) ?? []) as DictRecord[] }
   catch (e) { fail('预警规则加载失败', e) }
   finally { loading.value = false }
 }
@@ -337,7 +334,7 @@ async function saveSetting(): Promise<void> {
 }
 watch(settingKey, () => { void loadSetting() })
 
-// ---------- 8/9. 用户监控 / 系统监控 ----------
+// ---------- 8. 用户监控 ----------
 const monitor = ref<DictRecord | null>(null)
 const sessions = computed<DictRecord[]>(() => {
   const m = monitor.value
@@ -363,183 +360,6 @@ async function kickSession(row: DictRecord): Promise<void> {
     fail('强制下线失败', e)
   }
 }
-const portText = ref('{}')
-const idleMinutes = ref('30')
-async function loadSystemMonitor(): Promise<void> {
-  loading.value = true
-  try {
-    const [cfg, idle] = await Promise.all([extendedApi.portConfig(), extendedApi.idleTimeout()])
-    portText.value = pretty(cfg ?? {})
-    idleMinutes.value = text(idle?.minutes ?? 30)
-    await loadMonitor()
-  } catch (e) {
-    fail('系统监控加载失败', e)
-  } finally {
-    loading.value = false
-  }
-}
-async function savePort(): Promise<void> {
-  const body = parseJson(portText.value, '端口配置')
-  if (!body) return
-  try {
-    await extendedApi.savePortConfig(body)
-    note('端口配置已保存')
-  } catch (e) {
-    fail('保存失败', e)
-  }
-}
-async function saveIdle(): Promise<void> {
-  const minutes = Number(idleMinutes.value)
-  if (!Number.isInteger(minutes) || minutes < 1) { note('请输入有效的自动下线分钟数'); return }
-  try {
-    await extendedApi.saveIdleTimeout({ minutes })
-    note('自动下线时间已保存')
-  } catch (e) {
-    fail('保存失败', e)
-  }
-}
-
-// ---------- 10. 系统备份 ----------
-const backupConfigText = ref('{}')
-const backupStats = ref<DictRecord>({})
-const backupRecords = ref<DictRecord[]>([])
-async function loadBackup(): Promise<void> {
-  loading.value = true
-  try {
-    const [cfg, stats, records] = await Promise.all([
-      extendedApi.backupConfig(), extendedApi.backupStats(), extendedApi.backupRecords(),
-    ])
-    backupConfigText.value = pretty(cfg ?? {})
-    backupStats.value = (stats ?? {}) as DictRecord
-    backupRecords.value = (records ?? []) as DictRecord[]
-  } catch (e) {
-    fail('备份数据加载失败', e)
-  } finally {
-    loading.value = false
-  }
-}
-async function saveBackupConfig(): Promise<void> {
-  const body = parseJson(backupConfigText.value, '备份配置')
-  if (!body) return
-  try {
-    await extendedApi.saveBackupConfig(body)
-    note('备份配置已保存')
-  } catch (e) {
-    fail('保存失败', e)
-  }
-}
-async function runBackup(): Promise<void> {
-  try {
-    await extendedApi.runBackup()
-    note('已触发立即备份')
-    await loadBackup()
-  } catch (e) {
-    fail('备份失败', e)
-  }
-}
-async function restoreBackup(row: DictRecord): Promise<void> {
-  const id = row.id ?? row.code
-  if (id === undefined || id === null) { note('备份记录缺少标识'); return }
-  try {
-    await extendedApi.restoreBackup(id)
-    note('备份已恢复')
-    await loadBackup()
-  } catch (e) {
-    fail('恢复失败', e)
-  }
-}
-async function removeBackupRecord(row: DictRecord): Promise<void> {
-  const id = row.id ?? row.code
-  if (id === undefined || id === null) { note('备份记录缺少标识'); return }
-  try {
-    await extendedApi.deleteBackupRecord(id)
-    note('备份记录已删除')
-    await loadBackup()
-  } catch (e) {
-    fail('删除失败', e)
-  }
-}
-
-// ---------- 11. 许可管理 ----------
-const licenseOverview = ref<DictRecord>({})
-const licenseTexts = ref('{}')
-const editions = ref<DictRecord[]>([])
-const companies = ref<DictRecord[]>([])
-const autoEnable = ref(false)
-const editionForm = reactive({ code: '', name: '' })
-async function loadLicense(): Promise<void> {
-  loading.value = true
-  try {
-    const [overview, texts, eds, comps] = await Promise.all([
-      extendedApi.licenseOverview(), extendedApi.licenseRegistrationTexts(),
-      extendedApi.licenseEditions(), extendedApi.licenseCompanies(),
-    ])
-    licenseOverview.value = (overview ?? {}) as DictRecord
-    licenseTexts.value = pretty(texts ?? {})
-    editions.value = (eds ?? []) as DictRecord[]
-    companies.value = (comps ?? []) as DictRecord[]
-    autoEnable.value = !!(licenseOverview.value.auto_enable ?? licenseOverview.value.autoEnable)
-  } catch (e) {
-    fail('许可信息加载失败', e)
-  } finally {
-    loading.value = false
-  }
-}
-async function saveTexts(): Promise<void> {
-  const body = parseJson(licenseTexts.value, '注册文案')
-  if (!body) return
-  try {
-    await extendedApi.saveLicenseRegistrationTexts(body)
-    note('注册文案已保存')
-  } catch (e) {
-    fail('保存失败', e)
-  }
-}
-async function saveEdition(): Promise<void> {
-  if (!editionForm.code.trim()) { note('版本编码必填'); return }
-  try {
-    await extendedApi.saveLicenseEdition({ code: editionForm.code.trim(), name: editionForm.name.trim() })
-    note('许可版本已保存')
-    editionForm.code = ''
-    editionForm.name = ''
-    await loadLicense()
-  } catch (e) {
-    fail('保存失败', e)
-  }
-}
-async function removeEdition(row: DictRecord): Promise<void> {
-  const code = String(row.code ?? '')
-  if (!code) { note('版本编码为空，无法删除'); return }
-  try {
-    await extendedApi.deleteLicenseEdition(code)
-    note('许可版本已删除')
-    await loadLicense()
-  } catch (e) {
-    fail('删除失败', e)
-  }
-}
-async function toggleAutoEnable(): Promise<void> {
-  try {
-    await extendedApi.saveLicenseAutoEnable({ enabled: autoEnable.value })
-    note(autoEnable.value ? '许可公司自动启用已开启' : '许可公司自动启用已关闭')
-  } catch (e) {
-    fail('设置失败', e)
-  }
-}
-function onAutoEnableChange(e: Event): void {
-  autoEnable.value = (e.target as HTMLInputElement).checked
-  void toggleAutoEnable()
-}
-async function syncCompanies(): Promise<void> {
-  try {
-    await extendedApi.syncLicenseCompanies()
-    note('许可公司已同步')
-    await loadLicense()
-  } catch (e) {
-    fail('同步失败', e)
-  }
-}
-
 // ---------- 页签切换：按页签加载对应数据 ----------
 function loadActive(): void {
   const tab = activeTab.value
@@ -551,9 +371,6 @@ function loadActive(): void {
   else if (tab === 'alerts') { void loadAlertOptions(); void loadAlerts() }
   else if (tab === 'settings') void loadSetting()
   else if (tab === 'user-monitor') void loadMonitor()
-  else if (tab === 'system-monitor') void loadSystemMonitor()
-  else if (tab === 'backup') void loadBackup()
-  else if (tab === 'license') void loadLicense()
 }
 watch(activeTab, loadActive)
 onMounted(loadActive)
@@ -564,7 +381,7 @@ onMounted(loadActive)
     <div class="panel-title">用户与权限</div>
     <p class="panel-note m2-msg">{{ message }}</p>
 
-    <!-- 11 个页签：横向滚动 -->
+    <!-- 8 个页签：横向滚动 -->
     <div class="m9-tabs m9-scroll-x">
       <button
         v-for="t in TABS"
@@ -780,108 +597,6 @@ onMounted(loadActive)
       </div>
     </template>
 
-    <!-- 9. 系统监控：状态 + 端口配置 + 自动下线 -->
-    <template v-else-if="activeTab === 'system-monitor'">
-      <details class="m9-fold" open>
-        <summary class="m9-fold-title">系统状态</summary>
-        <div class="m9-fold-body"><textarea class="m9-json" :value="pretty(monitor)" rows="8" readonly></textarea></div>
-      </details>
-      <details class="m9-fold">
-        <summary class="m9-fold-title">端口 / 连接配置</summary>
-        <div class="m9-fold-body m9-inline">
-          <textarea v-model="portText" class="m9-json" rows="8" placeholder="请输入 JSON 对象"></textarea>
-          <div class="m2-actions"><button class="m9-primary" @click="savePort">保存配置</button></div>
-        </div>
-      </details>
-      <details class="m9-fold">
-        <summary class="m9-fold-title">自动下线时间</summary>
-        <div class="m9-fold-body m9-inline">
-          <label>无操作分钟数<input v-model="idleMinutes" type="number" min="1" /></label>
-          <div class="m2-actions"><button class="m9-primary" @click="saveIdle">保存</button></div>
-        </div>
-      </details>
-    </template>
-
-    <!-- 10. 系统备份 -->
-    <template v-else-if="activeTab === 'backup'">
-      <div class="m9-toolbar">
-        <button class="m9-primary" @click="runBackup">立即备份</button>
-        <button @click="loadBackup">刷新</button>
-      </div>
-      <div class="m9-kpis">
-        <span v-for="(v, k) in backupStats" :key="k" class="chip">{{ k }}：{{ text(v) }}</span>
-        <span v-if="!Object.keys(backupStats).length" class="m9-kv">暂无统计</span>
-      </div>
-      <details class="m9-fold">
-        <summary class="m9-fold-title">备份配置</summary>
-        <div class="m9-fold-body m9-inline">
-          <textarea v-model="backupConfigText" class="m9-json" rows="8" placeholder="请输入 JSON 对象"></textarea>
-          <div class="m2-actions"><button class="m9-primary" @click="saveBackupConfig">保存配置</button></div>
-        </div>
-      </details>
-      <details class="m9-fold" open>
-        <summary class="m9-fold-title">备份记录（{{ backupRecords.length }}）</summary>
-        <div class="m9-fold-body">
-          <p v-if="!backupRecords.length" class="m2-empty">暂无备份记录。</p>
-          <div v-for="(row, i) in backupRecords" :key="text(row.id ?? i)" class="m9-card">
-            <div class="m9-card-head"><b>#{{ text(row.id ?? i + 1) }}</b><span class="chip">{{ text(row.status) || '—' }}</span></div>
-            <div class="m9-kvs">
-              <span class="m9-kv">时间：{{ text(row.created_at ?? row.backup_at) || '—' }}</span>
-              <span class="m9-kv">范围：{{ text(row.scope) || '—' }}</span>
-            </div>
-            <div class="m2-actions">
-              <button @click="restoreBackup(row)">恢复</button>
-              <button class="m9-danger" @click="removeBackupRecord(row)">删除</button>
-            </div>
-          </div>
-        </div>
-      </details>
-    </template>
-
-    <!-- 11. 许可管理 -->
-    <template v-else-if="activeTab === 'license'">
-      <details class="m9-fold" open>
-        <summary class="m9-fold-title">许可概览</summary>
-        <div class="m9-fold-body m9-kpis">
-          <span v-for="(v, k) in licenseOverview" :key="k" class="chip">{{ k }}：{{ text(v) }}</span>
-          <span v-if="!Object.keys(licenseOverview).length" class="m9-kv">暂无许可信息</span>
-        </div>
-      </details>
-      <details class="m9-fold">
-        <summary class="m9-fold-title">注册文案</summary>
-        <div class="m9-fold-body m9-inline">
-          <textarea v-model="licenseTexts" class="m9-json" rows="8" placeholder="请输入 JSON 对象"></textarea>
-          <div class="m2-actions"><button class="m9-primary" @click="saveTexts">保存文案</button></div>
-        </div>
-      </details>
-      <details class="m9-fold">
-        <summary class="m9-fold-title">许可版本（{{ editions.length }}）</summary>
-        <div class="m9-fold-body">
-          <p v-if="!editions.length" class="m2-empty">暂无许可版本。</p>
-          <div v-for="(row, i) in editions" :key="text(row.code ?? i)" class="m9-card">
-            <div class="m9-card-head"><b>{{ text(row.name ?? row.code) || '未命名版本' }}</b></div>
-            <div class="m2-actions"><button class="m9-danger" @click="removeEdition(row)">删除</button></div>
-          </div>
-          <div class="m9-inline m2-detail">
-            <label>版本编码<input v-model="editionForm.code" placeholder="请输入编码" /></label>
-            <label>版本名称<input v-model="editionForm.name" placeholder="请输入名称" /></label>
-            <div class="m2-actions"><button class="m9-primary" @click="saveEdition">新增版本</button></div>
-          </div>
-        </div>
-      </details>
-      <details class="m9-fold">
-        <summary class="m9-fold-title">许可公司（{{ companies.length }}）与自动启用</summary>
-        <div class="m9-fold-body">
-          <label class="m9-check"><input type="checkbox" :checked="autoEnable" @change="onAutoEnableChange" /> 自动启用新同步的公司</label>
-          <div class="m2-actions"><button @click="syncCompanies">同步公司</button></div>
-          <p v-if="!companies.length" class="m2-empty">暂无许可公司。</p>
-          <div v-for="(row, i) in companies" :key="text(row.id ?? row.code ?? i)" class="m9-card">
-            <div class="m9-card-head"><b>{{ text(row.name ?? row.company_name ?? row.code) || '未命名公司' }}</b></div>
-            <div class="m9-kvs"><span class="m9-kv">编码：{{ text(row.code ?? '—') }}</span></div>
-          </div>
-        </div>
-      </details>
-    </template>
   </div>
 </template>
 
@@ -890,24 +605,24 @@ onMounted(loadActive)
 .m9-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
 .m9-filters label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; flex: 1 1 140px; min-width: 0; }
 .m9-scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.m9-tabs { display: flex; gap: 4px; min-width: max-content; border-bottom: 1px solid #eef0f3; margin: 8px 0; }
-.m9-tab { border: 0; background: transparent; padding: 8px 10px; font-size: 13px; color: #6b7280; white-space: nowrap; border-bottom: 2px solid transparent; }
-.m9-tab--active { color: #2563eb; border-bottom-color: #2563eb; font-weight: 600; }
+.m9-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border, #eef0f3); margin: 8px 0; }
+.m9-tab { flex: 0 0 auto; border: 0; background: transparent; padding: 8px 10px; font-size: 13px; color: var(--muted, #6b7280); white-space: nowrap; border-bottom: 2px solid transparent; }
+.m9-tab--active { color: var(--accent, #2563eb); border-bottom-color: var(--accent, #2563eb); font-weight: 600; }
 
-.m9-fold { border: 1px solid var(--border, #e5e7eb); border-radius: 6px; margin: 8px 0; background: #fff; }
-.m9-fold-title { padding: 8px 10px; font-size: 13px; font-weight: 600; color: #374151; cursor: pointer; }
+.m9-fold { border: 1px solid var(--border, #e5e7eb); border-radius: 6px; margin: 8px 0; background: var(--surface, #fff); }
+.m9-fold-title { padding: 8px 10px; font-size: 13px; font-weight: 600; color: var(--text, #374151); cursor: pointer; }
 .m9-fold-body { padding: 0 10px 10px; border-top: 1px dashed var(--border, #e5e7eb); }
 .m9-sub-title { font-size: 13px; font-weight: 600; margin: 8px 0 6px; }
 .m9-inline { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
 .m9-inline label { font-size: 12px; }
 .m9-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
 
-.m9-card { border: 1px solid var(--border, #e5e7eb); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: #fff; }
+.m9-card { border: 1px solid var(--border, #e5e7eb); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: var(--surface, #fff); }
 .m9-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px; margin-bottom: 4px; }
 .m9-kvs, .m9-kpis { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0; }
-.m9-kv { font-size: 12px; color: #6b7280; line-height: 1.6; }
+.m9-kv { font-size: 12px; color: var(--muted, #6b7280); line-height: 1.6; }
 .m9-chips { display: flex; flex-wrap: wrap; margin: 6px 0; }
 .m9-json { width: 100%; font-size: 12px; font-family: monospace; line-height: 1.5; }
-.m9-primary { background: #2563eb; border-color: #2563eb; color: #fff; }
-.m9-danger { color: #dc2626; }
+.m9-primary { background: var(--accent, #2563eb); border-color: var(--accent, #2563eb); color: #fff; }
+.m9-danger { color: var(--red, #dc2626); }
 </style>

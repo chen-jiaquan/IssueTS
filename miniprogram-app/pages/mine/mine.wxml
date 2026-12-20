@@ -1,0 +1,22 @@
+<view class="container">
+  <view class="card">
+    <view class="title">当前用户</view>
+    <view wx:if="{{user}}" class="sub">用户名：{{user.username || '—'}}</view>
+    <view wx:if="{{user}}" class="sub">姓名：{{user.person || '—'}} · 角色：{{user.role || '—'}}</view>
+    <view wx:if="{{!user}}" class="sub">未登录</view>
+    <view class="row" style="margin-top:16rpx">
+      <button wx:if="{{!user}}" class="btn" bindtap="goLogin">去登录</button>
+      <button class="btn" bindtap="loadMe">刷新用户信息</button>
+      <button wx:if="{{user}}" class="btn btn-secondary" bindtap="doLogout">退出登录</button>
+    </view>
+  </view>
+  <view class="card">
+    <view class="title">调试配置（API 基址）</view>
+    <view class="sub" style="margin-bottom:12rpx">模拟器填 http://127.0.0.1:3000/api 并勾选开发者工具「不校验合法域名」；真机填 https://你的域名/api</view>
+    <input class="input" placeholder="http://127.0.0.1:3000/api" value="{{apiBase}}" bindinput="onApiBase" />
+    <button class="btn btn-block" bindtap="saveApiBase" style="margin-top:16rpx">保存基址</button>
+    <view class="sub" style="margin-top:12rpx">登录项目：{{loginProject || '全部项目'}}</view>
+    <view class="sub">个人主体边界：微信支付/长期订阅/企业卖家均不可用。</view>
+    <view class="sub">{{message}}</view>
+  </view>
+</view>

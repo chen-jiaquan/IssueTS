@@ -1,0 +1,12 @@
+{
+  "condition": {
+    "miniprogram": {
+      "list": [
+        { "name": "首页", "pathName": "pages/index/index", "query": "", "scene": null, "launchMode": "default" },
+        { "name": "登录", "pathName": "pages/login/login", "query": "", "scene": null, "launchMode": "default" },
+        { "name": "问题", "pathName": "pages/issues/issues", "query": "", "scene": null, "launchMode": "default" },
+        { "name": "我的", "pathName": "pages/mine/mine", "query": "", "scene": null, "launchMode": "default" }
+      ]
+    }
+  }
+}

@@ -2,8 +2,6 @@
 import { reactive, ref, onMounted } from 'vue'
 import { api, USE_MOCK, tokens, logout, ApiError } from '../../core/api'
 import type { LoginInput, RegistrationInput, ProjectApplicationInput } from '../../core/api'
-import { isSessionConflict, ERROR_CODES } from '../../core/auth'
-
 type Mode = 'login' | 'register' | 'apply'
 const mode = ref<Mode>('login')
 const message = ref('')
@@ -39,10 +37,14 @@ function handleError(err: unknown, retry?: () => Promise<void>) {
   message.value = e?.message || '操作失败'
   if (e?.isSessionConflict) {
     // 409：提示“强制下线并登录”，由用户确认后以 forceLogout=true 重试。
-    message.value = '该账号已在其他位置登录，点击“强制下线并登录”继续'
-    pendingRetry.value = retry || null
-    sessionConflict.value = true
-  } else if (e?.isChangePasswordRequired || e?.code === ERROR_CODES.MUST_CHANGE_PASSWORD) {
+    if (retry) {
+      message.value = '该账号已在其他位置登录，点击“强制下线并登录”继续'
+      pendingRetry.value = retry
+      sessionConflict.value = true
+    } else {
+      message.value = '该账号已在其他位置登录，请返回登录页重试'
+    }
+  } else if (e?.isChangePasswordRequired) {
     needChangePwd.value = true
   }
 }
@@ -171,7 +173,7 @@ async function doApply() {
     </div>
 
     <p v-if="message" class="panel-note">{{ message }}</p>
-    <p v-if="sessionConflict" class="panel-note"><button @click="forceLogoutAndLogin">强制下线并登录</button></p>
+    <p v-if="sessionConflict && pendingRetry" class="panel-note"><button @click="forceLogoutAndLogin">强制下线并登录</button></p>
 
     <div v-if="needChangePwd" class="form">
       <p class="panel-title">首次登录需修改密码</p>
@@ -187,8 +189,8 @@ async function doApply() {
 
 <style scoped>
 .form { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
-.form input, .form select { padding: 10px; border: 1px solid #e5e7eb; border-radius: 6px; font-size: 14px; }
-.form button { padding: 10px; background: #2563eb; color: #fff; border: none; border-radius: 6px; font-size: 14px; }
-.panel-note button { padding: 6px 10px; background: #dc2626; color: #fff; border: none; border-radius: 6px; }
+.form input, .form select { padding: 10px; border: 1px solid var(--border, #e5e7eb); border-radius: 6px; font-size: 14px; }
+.form button { padding: 10px; background: var(--accent, #2563eb); color: #fff; border: none; border-radius: 6px; font-size: 14px; }
+.panel-note button { padding: 6px 10px; background: var(--red, #dc2626); color: #fff; border: none; border-radius: 6px; }
 .panel-title { font-size: 15px; font-weight: 600; margin-bottom: 8px; }
 </style>

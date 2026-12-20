@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { inject, onMounted, reactive, ref, watch } from 'vue'
 import { api, extendedApi, USE_MOCK, tokens } from '../../core/api'
+import { mobileNavigationKey, type MobileNavigationTarget } from '../../core/navigation'
 import { ISSUE_WRITABLE_FIELDS, PRIORITY_CODES, STATUS_CODES } from '../../core/constants'
 import { hasPermission, PERMISSIONS } from '../../core/auth'
 import { platform } from '../../platform'
@@ -52,19 +53,23 @@ async function batchDelete() {
   } catch (e) { note(`批量删除失败：${(e as Error).message}`) }
 }
 
-// Excel 导入导出入口：手机端以提示为主，导出调用真实接口。
-async function exportIssues() {
-  try { await extendedApi.exportIssues({ ...filters }); note('导出请求已提交（导出文件请在电脑端下载）') }
-  catch (e) { note(`导出失败：${(e as Error).message}`) }
-}
-function importHint() { note('Excel 导入涉及文件选择与字段映射，请在电脑端操作') }
-
 async function copyIssue() {
   if (!detail.value) return
+  const text = `${detail.value.code || `#${detail.value.seq}`} ${detail.value.desc || ''}`.trim()
   try {
-    await extendedApi.copyIssue(detail.value.seq)
-    note(`已复制问题 #${detail.value.seq}（服务端返回后可继续编辑新记录）`)
-  } catch (e) { note(`复制失败：${(e as Error).message}`) }
+    await navigator.clipboard.writeText(text)
+    note('问题编号与描述已复制到剪贴板')
+  } catch {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.readOnly = true
+    ta.style.cssText = 'position:fixed;left:10px;right:10px;top:10px;z-index:9999;min-height:80px'
+    document.body.appendChild(ta)
+    ta.focus()
+    ta.select()
+    ta.addEventListener('blur', () => ta.remove(), { once: true })
+    note('已选中内容，请按 Ctrl+C 复制')
+  }
 }
 
 async function loadTrack() {
@@ -103,6 +108,24 @@ async function openDetail(seq: number) {
     note(`详情失败：${(e as Error).message}`)
   }
 }
+
+// 接收 App 广播的定位目标：待办/首页点“查看”后自动打开对应问题详情。
+const navigation = inject(mobileNavigationKey) ?? ref<MobileNavigationTarget | null>(null)
+watch(navigation, (target) => {
+  if (!target || target.kind !== 'issue') return
+  if (target.status !== undefined) filters.status = target.status
+  if (target.priority !== undefined) filters.priority = target.priority
+  if (target.id === undefined || target.id === null) {
+    note('已切换到问题跟踪，请从列表选择问题')
+    return
+  }
+  const seq = Number(target.id)
+  if (!Number.isFinite(seq)) {
+    note(`无法定位问题：${String(target.id)}`)
+    return
+  }
+  void openDetail(seq)
+}, { immediate: true })
 
 async function saveEdit() {
   if (!detail.value) return
@@ -174,8 +197,6 @@ void USE_MOCK
       <select v-model="batchPatch.priority"><option value="">优先级不变</option><option v-for="p in PRIORITY_CODES" :key="p" :value="p">{{ p }}</option></select>
       <button @click="batchUpdate">批量改</button>
       <button @click="batchDelete">批量删</button>
-      <button @click="exportIssues">导出</button>
-      <button @click="importHint">导入</button>
     </div>
     <ul class="m2-list">
       <li v-for="issue in list.list" :key="issue.seq" class="m2-row">

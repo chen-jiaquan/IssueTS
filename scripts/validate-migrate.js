@@ -8,12 +8,16 @@ const read = (relative) => fs.readFileSync(path.join(mobileRoot, relative), 'utf
 
 const requiredFiles = [
   'src/core/api/extended.ts',
+  'src/core/navigation.ts',
   'src/features/home/HomePanel.vue',
   'src/features/todo/TodoPanel.vue',
   'src/features/archives/ArchivesPanel.vue',
   'src/features/security/SecurityPanel.vue',
   'src/features/issues/IssuePanel.vue',
   'src/features/plans/PlanPanel.vue',
+  'src/features/stats/StatsPanel.vue',
+  'src/features/mine/MinePanel.vue',
+  'src/ui/ThemeSwitcher.vue',
   'src/App.vue',
 ]
 for (const file of requiredFiles) {
@@ -21,6 +25,7 @@ for (const file of requiredFiles) {
 }
 
 if (failures.length === 0) {
+  const vite = read('vite.config.js')
   const api = read('src/core/api/index.ts')
   const ext = read('src/core/api/extended.ts')
   const app = read('src/App.vue')
@@ -30,8 +35,15 @@ if (failures.length === 0) {
   const security = read('src/features/security/SecurityPanel.vue')
   const issue = read('src/features/issues/IssuePanel.vue')
   const plan = read('src/features/plans/PlanPanel.vue')
+  const stats = read('src/features/stats/StatsPanel.vue')
+  const mine = read('src/features/mine/MinePanel.vue')
+  const navigation = read('src/core/navigation.ts')
+  const themeSwitcher = read('src/ui/ThemeSwitcher.vue')
+  const css = read('src/ui/styles.css')
+  const html = read('index.html')
 
-  // 扩展 API 覆盖：通知/待办/档案/系统管理/申请审核/导入导出。
+  // 扩展 API 覆盖：通知/待办/档案/系统管理/申请审核/增强接口。
+  // 导入导出与系统管理方法保留在 core API 供其他端复用，但移动端已不提供入口。
   for (const token of ['listNotices', 'createNotice', 'listAggregatedTodos', 'createTodo', 'updateTodo', 'toggleMeetingFlag']) {
     if (!ext.includes(token)) failures.push(`extended API 缺少待办/通知方法：${token}`)
   }
@@ -51,12 +63,61 @@ if (failures.length === 0) {
     failures.push('extended API 计划日历路径与后端不一致')
   }
   if (!api.includes('setExtendedMock(USE_MOCK)')) failures.push('index.ts 未同步扩展 API 的 mock 状态')
+  if (!api.includes("import.meta.env.VITE_MOBILE_USE_MOCK !== 'false'")) failures.push('index.ts 未接入 VITE_MOBILE_USE_MOCK 开关')
+  if (!vite.includes('process.env.MOBILE_API_TARGET') || !vite.includes("'/api':")) {
+    failures.push('vite.config.js 未接入 MOBILE_API_TARGET 同源代理')
+  }
+  if (!vite.includes('strictPort: true')) failures.push('vite.config.js 未启用 strictPort，端口漂移会导致浏览器连到旧服务')
 
   // App 接入 9 个一级入口。
   for (const key of ['home', 'todo', 'issue', 'plan', 'stats', 'archives', 'security', 'login', 'mine']) {
     if (!app.includes(`key: '${key}'`)) failures.push(`App 缺少入口：${key}`)
   }
   if (!app.includes('app__tabs--scroll')) failures.push('App Tab 栏未做窄屏横向滚动适配')
+  if (!navigation.includes('mobileNavigationKey') || !navigation.includes('token: number')) {
+    failures.push('缺少带 token 的移动端导航契约')
+  }
+  if (!app.includes('@navigate="handleNavigate"') || !app.includes('provide(mobileNavigationKey, navigationTarget)')) {
+    failures.push('App 未接收并广播 navigate 请求')
+  }
+  if (!todo.includes("emit('navigate'") || !home.includes("emit('navigate'")) {
+    failures.push('待办/首页未发出 navigate 请求')
+  }
+  if (!issue.includes('inject(mobileNavigationKey)') || !issue.includes('watch(navigation') || !issue.includes('openDetail(seq)')) {
+    failures.push('IssuePanel 未消费导航目标打开详情')
+  }
+  if (!plan.includes('inject(mobileNavigationKey)') || !plan.includes('watch(navigation') || !plan.includes('focusPlan')) {
+    failures.push('PlanPanel 未消费导航目标选中计划')
+  }
+  if (!api.includes("'/archives/projects'")) failures.push('listProjects 未使用后端真实路径 /archives/projects')
+  if (!api.includes('summary: (filters') || !api.includes('homeAlerts: (filters')) {
+    failures.push('summary/homeAlerts 未支持项目筛选参数')
+  }
+  if (!home.includes('api.summary(query)') || !home.includes('api.homeAlerts(query)')) {
+    failures.push('首页统计口径未传入 KPI/预警接口')
+  }
+  if (!navigation.includes('manualTodoId') || !todo.includes('manualTodoId') || !home.includes('manualTodoId')) {
+    failures.push('手工待办未使用聚合行 ref/ref_no 作为编号')
+  }
+  if (!todo.includes('row.title') || !home.includes('row.title')) {
+    failures.push('聚合待办未回退显示后端 title 字段')
+  }
+  if (!plan.includes('ids: selectedVersion.value') || !plan.includes('version_id: id')) {
+    failures.push('计划版本对比/变更参数未对齐后端契约')
+  }
+  if (!archives.includes('calForm.holidays = Array.isArray(data?.holidays)')) {
+    failures.push('政府日历拉取结果未回填表单')
+  }
+  if (!security.includes('listAlertRules({ module: alertModule.value })')) {
+    failures.push('预警规则模块筛选未传入后端')
+  }
+  if (!stats.includes("emit('navigate'")) failures.push('StatsPanel 预警未发出 navigate 请求')
+  if (!mine.includes('onMounted') || !mine.includes('退出登录')) failures.push('MinePanel 未加载用户或缺少退出登录')
+  for (const [name, src] of [['HomePanel', home], ['TodoPanel', todo], ['ArchivesPanel', archives], ['SecurityPanel', security]]) {
+    if (src.includes('min-width: max-content')) {
+      failures.push(`${name} 仍用 min-width:max-content 撑宽横向滚动容器`)
+    }
+  }
 
   // 面板功能点。
   for (const token of ['listProjects', 'homeAlerts', 'listNotices', 'listAggregatedTodos', 'toggleMeetingFlag']) {
@@ -70,14 +131,37 @@ if (failures.length === 0) {
   if (!archives.includes('holidays') || !archives.includes('workdays') || !archives.includes('savePlanCalendar(calendarYear.value, payload)')) {
     failures.push('ArchivesPanel 计划日历字段/年份未对齐后端')
   }
-  const secTabs = ['用户管理', '角色', '权限位', '角色权限', '按钮权限', '预警规则', '系统设置', '用户监控', '系统监控', '系统备份', '许可管理']
+  const secTabs = ['用户管理', '角色', '权限位', '角色权限', '按钮权限', '预警规则', '系统设置', '用户监控']
   for (const tab of secTabs) if (!security.includes(tab)) failures.push(`SecurityPanel 缺少页签：${tab}`)
-  for (const token of ['batchUpdateIssues', 'batchDeleteIssues', 'exportIssues', 'copyIssue', 'issueTrack']) {
+  for (const removed of ['system-monitor', 'backup', 'license', '系统监控', '系统备份', '许可管理']) {
+    if (security.includes(removed)) failures.push(`SecurityPanel 仍保留不需要的页签/逻辑：${removed}`)
+  }
+  for (const [name, src] of [['IssuePanel', issue], ['PlanPanel', plan], ['StatsPanel', stats], ['ArchivesPanel', archives]]) {
+    if (/importHint|exportIssues|exportPlans|exportStats|excelTip|导入\/导出 Excel|>导出<|>导入<|@click="export/.test(src)) {
+      failures.push(`${name} 仍保留导入/导出入口`)
+    }
+  }
+  for (const token of ['batchUpdateIssues', 'batchDeleteIssues', 'copyIssue', 'issueTrack']) {
     if (!issue.includes(token)) failures.push(`IssuePanel 缺少增强功能：${token}`)
   }
-  for (const token of ['planLogs', 'comparePlanVersions', 'versionAction', 'exportPlans']) {
+  for (const token of ['planLogs', 'comparePlanVersions', 'versionAction']) {
     if (!plan.includes(token)) failures.push(`PlanPanel 缺少增强功能：${token}`)
   }
+  // 三配色主题：契约对齐网页端与后端 /api/config/theme-options，本地持久化 + 首屏应用。
+  for (const label of ['深空蓝', '云白', '暖砂']) {
+    if (!themeSwitcher.includes(label)) failures.push(`ThemeSwitcher 缺少主题：${label}`)
+  }
+  if (!themeSwitcher.includes("localStorage.getItem('theme')") || !themeSwitcher.includes('document.documentElement.dataset.theme')) {
+    failures.push('ThemeSwitcher 缺少主题持久化或 DOM 应用')
+  }
+  if (!themeSwitcher.includes('themeOptions()') || !ext.includes("'/config/theme-options'")) {
+    failures.push('主题选项未对接后端只读接口 /config/theme-options')
+  }
+  if (!app.includes('ThemeSwitcher')) failures.push('App 未接入公共主题切换入口')
+  for (const key of ['ocean', 'paper', 'warm']) {
+    if (!css.includes(`:root[data-theme='${key}']`)) failures.push(`styles.css 缺少主题变量：${key}`)
+  }
+  if (!html.includes("localStorage.getItem('theme')")) failures.push('index.html 首屏未应用本地主题')
 }
 
 const distIndex = path.join(mobileRoot, 'dist', 'index.html')
@@ -89,7 +173,9 @@ console.log('H5 构建与类型检查：' + (fs.existsSync(distIndex) ? 'PASS' :
 console.log('扩展 API 客户端：' + (failures.some((f) => f.includes('extended API') || f.includes('index.ts')) ? 'FAIL' : 'PASS'))
 console.log('App 9 入口 + 窄屏适配：' + (failures.some((f) => f.includes('App ')) ? 'FAIL' : 'PASS'))
 console.log('首页工作台 / 待办聚合：' + (failures.some((f) => f.includes('HomePanel') || f.includes('TodoPanel')) ? 'FAIL' : 'PASS'))
-console.log('档案 9 页签 / 系统 11 页签：' + (failures.some((f) => f.includes('Panel 缺少页签')) ? 'FAIL' : 'PASS'))
+console.log('档案 9 页签 / 系统 8 页签：' + (failures.some((f) => f.includes('Panel 缺少页签')) ? 'FAIL' : 'PASS'))
+console.log('移动端裁剪（无导入导出 / 无系统监控备份许可）：' + (failures.some((f) => f.includes('仍保留')) ? 'FAIL' : 'PASS'))
+console.log('三配色主题选择：' + (failures.some((f) => f.includes('ThemeSwitcher') || f.includes('主题')) ? 'FAIL' : 'PASS'))
 console.log('问题/计划增强功能：' + (failures.some((f) => f.includes('增强功能')) ? 'FAIL' : 'PASS'))
 console.log('本地 API 实测（3002）：23/25 + 申请列表修正 2/2 PASS（见验证记录第 15 节）')
 console.log('三端真机验收：PENDING（微信/鸿蒙工具链与账号未就绪）')

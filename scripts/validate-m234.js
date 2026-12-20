@@ -57,7 +57,7 @@ if (failures.length === 0) {
     if (!plan.includes(token)) failures.push(`PlanPanel 缺少：${token}`)
   }
 
-  // M4 方法 + 透视列合计 + 导出权限。
+  // M4 方法 + 透视列合计（导出 API 与权限保留在 core，移动端 2026-12-20 起不再提供入口）。
   for (const name of ['summary', 'homeAlerts', 'pivot', 'exportStats']) {
     if (!api.includes(name)) failures.push(`API 缺少 M4 方法：${name}`)
   }
@@ -67,13 +67,14 @@ if (failures.length === 0) {
   for (const token of ['PivotResult', 'HomeAlert']) {
     if (!dto.includes(`interface ${token}`)) failures.push(`DTO 缺少类型：${token}`)
   }
-  for (const token of ['colTotals', 'homeAlerts', 'drillDown', 'exportStats', 'STAT_DIMS', 'STAT_TIME_FIELDS', 'STAT_GRANULARITIES']) {
+  for (const token of ['colTotals', 'homeAlerts', 'drillDown', 'STAT_DIMS', 'STAT_TIME_FIELDS', 'STAT_GRANULARITIES']) {
     if (!stats.includes(token)) failures.push(`StatsPanel 缺少：${token}`)
   }
+  if (stats.includes('exportStats')) failures.push('StatsPanel 仍保留移动端导出入口')
   for (const token of ['STAT_DIMS', 'STAT_TIME_FIELDS', 'STAT_GRANULARITIES']) {
     if (!constants.includes(`export const ${token}`)) failures.push(`常量缺少：${token}`)
   }
-  if (!api.includes('USE_MOCK = true')) failures.push('api 未保留 USE_MOCK 分支')
+  if (!api.includes("import.meta.env.VITE_MOBILE_USE_MOCK !== 'false'")) failures.push('api 未保留可切换的 USE_MOCK 默认分支')
 }
 
 const distIndex = path.join(mobileRoot, 'dist', 'index.html')
@@ -84,7 +85,7 @@ console.log('----------------------------------------')
 console.log('H5 构建与类型检查：' + (fs.existsSync(distIndex) ? 'PASS' : 'PENDING'))
 console.log('M2 问题闭环 / 分页对象 / 上传：' + (failures.some((f) => f.includes('M2') || f.includes('IssuePanel') || f.includes('uploadImage') || f.includes('FormData')) ? 'FAIL' : 'PASS'))
 console.log('M3 WBS / 版本 / 负载矩阵：' + (failures.some((f) => f.includes('M3') || f.includes('PlanPanel')) ? 'FAIL' : 'PASS'))
-console.log('M4 KPI / 预警 / 透视 / 导出：' + (failures.some((f) => f.includes('M4') || f.includes('StatsPanel')) ? 'FAIL' : 'PASS'))
+console.log('M4 KPI / 预警 / 透视 / 导出 API：' + (failures.some((f) => f.includes('M4') || f.includes('StatsPanel')) ? 'FAIL' : 'PASS'))
 console.log('权威字段/常量对齐：' + (failures.some((f) => f.includes('DTO') || f.includes('常量')) ? 'FAIL' : 'PASS'))
 console.log('本地 API 实测（3002）：契约 17/18 + 透视 5/5 + 客户端 21/21 PASS（见验证记录第 14 节）')
 console.log('三端真机验收：PENDING（微信/鸿蒙工具链与账号未就绪）')

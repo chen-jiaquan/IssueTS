@@ -3,8 +3,12 @@
 // 窄屏适配：卡片 + 折叠面板 + 横向滚动页签，不使用宽表格。
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, extendedApi } from '../../core/api'
+import type { MobileNavigationRequest } from '../../core/navigation'
+import { manualTodoId, todoTargetId } from '../../core/navigation'
 import { platform } from '../../platform'
 import type { AggregatedTodo, DictRecord, HomeAlert, HomeSummary, Notice, Project } from '../../core/dto'
+
+const emit = defineEmits<{ (e: 'navigate', payload: MobileNavigationRequest): void }>()
 
 type StatTab = 'issue' | 'plan' | 'meeting'
 type TodoType = '问题' | '计划' | '手工'
@@ -110,16 +114,10 @@ const todoGroups = computed(() => {
 })
 
 function meetingTarget(row: AggregatedTodo): { kind: MeetingKind; id: string | number } | null {
-  if (row.type === '问题') {
-    const id = row.seq ?? row.id
-    return id === undefined || id === null ? null : { kind: 'issue', id }
-  }
-  if (row.type === '计划') {
-    const id = row.plan_id ?? row.id
-    return id === undefined || id === null ? null : { kind: 'plan', id }
-  }
-  const id = row.id
-  return id === undefined || id === null ? null : { kind: 'todo', id }
+  const type: TodoType = row.type === '问题' || row.type === '计划' ? row.type : '手工'
+  const id = type === '手工' ? row.id : todoTargetId(row, type)
+  const kind: MeetingKind = type === '手工' ? 'todo' : type === '问题' ? 'issue' : 'plan'
+  return id === undefined || id === null ? null : { kind, id }
 }
 
 const meetingItems = computed(() => {
@@ -144,7 +142,8 @@ async function loadProjects(): Promise<void> {
 }
 async function loadStats(): Promise<void> {
   try {
-    const [s, a] = await Promise.all([api.summary(), api.homeAlerts()])
+    const query = filter.project ? { project: filter.project } : {}
+    const [s, a] = await Promise.all([api.summary(query), api.homeAlerts(query)])
     summary.value = s ?? { issueTotal: 0, byStatus: {}, byPriority: {}, overdueCount: 0 }
     alerts.value = Array.isArray(a) ? a : []
   } catch (e) {
@@ -183,14 +182,39 @@ async function reloadAll(): Promise<void> {
 
 // ---------- 统计下钻 / 预警跳转 ----------
 function drill(kind: 'status' | 'priority', key: string): void {
-  const query: Record<string, unknown> = {}
-  if (filter.project) query.project = filter.project
-  query[kind] = key
-  note(`下钻${kind === 'status' ? '状态' : '优先级'}「${key}」：筛选条件 ${JSON.stringify(query)}（手机端仅提示，不跳转表格）`)
+  const kindLabel = kind === 'status' ? '状态' : '优先级'
+  // 状态/优先级筛选由问题面板消费；计划统计先切到计划页签再手工选择。
+  const targetKind: MobileNavigationRequest['kind'] = statTab.value === 'plan' ? 'plan' : 'issue'
+  emit('navigate', {
+    kind: targetKind,
+    text: `${kindLabel}「${key}」`,
+    status: kind === 'status' ? key : undefined,
+    priority: kind === 'priority' ? key : undefined,
+  })
+  note(`已跳转到${targetKind === 'plan' ? '项目计划' : '问题跟踪'}，按${kindLabel}「${key}」查看`)
 }
 function openAlert(a: HomeAlert): void {
-  const target = a.module === 'plan' ? `计划 ${a.planId ?? '-'}` : `问题 #${a.issueSeq ?? '-'}`
-  note(`跳转${target}（${a.project || '未指定项目'}）`)
+  const kind: MobileNavigationRequest['kind'] = a.module === 'plan' ? 'plan' : 'issue'
+  const id = a.module === 'plan' ? a.planId : a.issueSeq
+  emit('navigate', { kind, id, text: a.text })
+  note(`已跳转到${kind === 'plan' ? '计划' : '问题'} ${id ?? '-'}（${a.project || '未指定项目'}）`)
+}
+function openTodo(row: AggregatedTodo): void {
+  if (row.type === '手工') {
+    note('手工待办请在待办页签编辑')
+    return
+  }
+  const kind: MobileNavigationRequest['kind'] = row.type === '问题' ? 'issue' : 'plan'
+  const id = todoTargetId(row, row.type === '问题' ? '问题' : '计划')
+  emit('navigate', { kind, id, text: row.text || row.desc || row.title || row.ref_no || '' })
+  note(`已跳转到${row.type} ${id ?? '-'}`)
+}
+function openMeeting(kind: MeetingKind, row: AggregatedTodo): void {
+  if (kind === 'todo') {
+    note('手工会议事项请在待办页签编辑')
+    return
+  }
+  openTodo(row)
 }
 
 // ---------- 通知公告 ----------
@@ -243,12 +267,13 @@ function onDoneChange(row: AggregatedTodo, e: Event): void {
   void toggleDone(row, (e.target as HTMLInputElement).checked)
 }
 async function toggleDone(row: AggregatedTodo, checked: boolean): Promise<void> {
-  if (row.id === undefined || row.id === null) {
+  const id = manualTodoId(row)
+  if (id === undefined || id === null) {
     note('该待办缺少编号，无法更新完成状态')
     return
   }
   try {
-    await extendedApi.updateTodo(row.id, { ...row, done: checked })
+    await extendedApi.updateTodo(id, { ...row, done: checked })
     note(checked ? '已标记完成' : '已取消完成')
     await loadTodos()
   } catch (e) {
@@ -256,16 +281,22 @@ async function toggleDone(row: AggregatedTodo, checked: boolean): Promise<void> 
   }
 }
 function openTodoForm(): void {
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
   todoForm.text = ''
   todoForm.projects = filter.project
   todoForm.owner = ''
-  todoForm.due = ''
+  todoForm.due = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
   todoForm.prio = 'M'
   todoFormOpen.value = true
 }
 async function createManualTodo(): Promise<void> {
   if (!todoForm.text.trim()) {
     note('待办内容必填')
+    return
+  }
+  if (!todoForm.due) {
+    note('截止日期必填，否则聚合待办不展示该记录')
     return
   }
   try {
@@ -371,6 +402,7 @@ onMounted(() => {
         <label class="m6-switch">会议看板
           <input type="checkbox" :checked="!!item.row.meeting_board" @change="onMeetingChange(item.row, $event)">
         </label>
+        <button class="m6-link" @click="openMeeting(item.kind, item.row)">查看</button>
       </div>
     </div>
 
@@ -447,7 +479,7 @@ onMounted(() => {
         <label>内容<input v-model="todoForm.text" maxlength="512" placeholder="请输入待办内容" /></label>
         <label>项目<input v-model="todoForm.projects" placeholder="多个项目用逗号分隔，留空为全员" /></label>
         <label>负责人<input v-model="todoForm.owner" placeholder="选填" /></label>
-        <label>截止日期<input v-model="todoForm.due" type="date" /></label>
+        <label>截止日期<input v-model="todoForm.due" type="date" required /></label>
         <label>优先级
           <select v-model="todoForm.prio">
             <option v-for="p in PRIOS" :key="p" :value="p">{{ p }}</option>
@@ -460,13 +492,14 @@ onMounted(() => {
       </div>
       <p v-if="!todoGroups[todoTab].length" class="m2-empty">暂无{{ todoTab }}待办（演示数据为空）。</p>
       <div v-for="(row, i) in todoGroups[todoTab]" :key="row.id ?? i" class="m6-card" :class="{ 'm6-card--done': row.done }">
-        <div class="m6-card-main">{{ row.text || row.desc || row.ref_no || '未命名待办' }}</div>
+        <div class="m6-card-main">{{ row.text || row.desc || row.title || row.ref_no || '未命名待办' }}</div>
         <div class="m6-card-meta">
           {{ projectsOf(row).join('、') || '全员' }} · 负责人 {{ row.owner || '—' }}
           <template v-if="row.due"> · 截止 {{ field(row, 'due') }}</template>
           <template v-if="row.prio"> · {{ row.prio }}</template>
         </div>
         <div class="m6-card-ops">
+          <button class="m6-link" @click="openTodo(row)">查看</button>
           <label v-if="todoTab === '手工'" class="m6-switch">完成
             <input type="checkbox" :checked="!!row.done" @change="onDoneChange(row, $event)">
           </label>
@@ -486,33 +519,33 @@ onMounted(() => {
 .m6-filter select { width: 100%; }
 
 .m6-kpis { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-.m6-kpi { flex: 1 1 90px; border: 1px solid var(--border, #e5e7eb); border-radius: 8px; padding: 10px 6px; text-align: center; background: #f9fafb; }
-.m6-kpi b { display: block; font-size: 20px; color: #2563eb; }
+.m6-kpi { flex: 1 1 90px; border: 1px solid var(--border, #e5e7eb); border-radius: 8px; padding: 10px 6px; text-align: center; background: var(--surface2, #f9fafb); }
+.m6-kpi b { display: block; font-size: 20px; color: var(--accent, #2563eb); }
 .m6-kpi small { font-size: 12px; opacity: .7; }
-.m6-kpi--danger b { color: #dc2626; }
+.m6-kpi--danger b { color: var(--red, #dc2626); }
 
 .m6-scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.m6-tabs { display: flex; gap: 6px; min-width: max-content; border-bottom: 1px solid #eef0f3; margin: 6px 0; }
-.m6-tab { border: 0; background: transparent; padding: 8px 10px; font-size: 13px; color: #6b7280; white-space: nowrap; border-bottom: 2px solid transparent; }
-.m6-tab--active { color: #2563eb; border-bottom-color: #2563eb; font-weight: 600; }
+.m6-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border, #eef0f3); margin: 6px 0; }
+.m6-tab { flex: 0 0 auto; border: 0; background: transparent; padding: 8px 10px; font-size: 13px; color: var(--muted, #6b7280); white-space: nowrap; border-bottom: 2px solid transparent; }
+.m6-tab--active { color: var(--accent, #2563eb); border-bottom-color: var(--accent, #2563eb); font-weight: 600; }
 .m6-stat { margin: 8px 0; }
 .m6-dist { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0; }
-.m6-dist-label { font-size: 12px; color: #6b7280; width: 36px; flex: none; }
-.m6-chip { border: 0; cursor: pointer; }
-.m6-chip--active { background: #2563eb; color: #fff; }
+.m6-dist-label { font-size: 12px; color: var(--muted, #6b7280); width: 36px; flex: none; }
+.m6-chip { flex: 0 0 auto; border: 0; cursor: pointer; }
+.m6-chip--active { background: var(--accent, #2563eb); color: #fff; }
 
 .m6-fold { margin: 10px 0; border: 1px solid var(--border, #e5e7eb); border-radius: 8px; padding: 8px; }
 .m6-fold > summary { cursor: pointer; font-size: 14px; font-weight: 600; padding: 2px 0 6px; }
-.m6-chips { display: flex; gap: 6px; min-width: max-content; margin: 4px 0; }
+.m6-chips { display: flex; gap: 6px; margin: 4px 0; }
 .m6-alert-group { margin: 6px 0; }
-.m6-group-title { font-size: 12px; color: #6b7280; margin: 6px 0; }
-.m6-card { border: 1px solid var(--border, #e5e7eb); border-radius: 6px; padding: 8px; margin-bottom: 6px; background: #fff; }
+.m6-group-title { font-size: 12px; color: var(--muted, #6b7280); margin: 6px 0; }
+.m6-card { border: 1px solid var(--border, #e5e7eb); border-radius: 6px; padding: 8px; margin-bottom: 6px; background: var(--surface, #fff); }
 .m6-card--done { opacity: .6; }
 .m6-card-main { font-size: 13px; line-height: 1.5; }
-.m6-card-meta { font-size: 12px; color: #6b7280; margin-top: 2px; line-height: 1.5; }
+.m6-card-meta { font-size: 12px; color: var(--muted, #6b7280); margin-top: 2px; line-height: 1.5; }
 .m6-card-ops { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; }
 .m6-switch { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
-.m6-link { border: 0; background: transparent; color: #2563eb; padding: 4px 0; font-size: 12px; }
+.m6-link { border: 0; background: transparent; color: var(--accent, #2563eb); padding: 4px 0; font-size: 12px; }
 .m6-fold :deep(.m2-detail label) { font-size: 12px; }
 .m6-fold :deep(.m2-detail input),
 .m6-fold :deep(.m2-detail select),

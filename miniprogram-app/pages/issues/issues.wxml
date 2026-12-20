@@ -1,0 +1,18 @@
+<view class="container">
+  <view wx:if="{{!hasToken}}" class="msg">尚未登录，请先到「登录」页登录。</view>
+  <view class="card">
+    <view class="title">问题列表</view>
+    <view class="row">
+      <input class="input" placeholder="关键字（可选）" value="{{q}}" bindinput="onQ" style="flex:1" />
+      <button class="btn" bindtap="loadIssues">筛选</button>
+    </view>
+    <view class="sub" style="margin-top:12rpx">共 {{total}} 条 · {{message}}</view>
+  </view>
+  <view class="card">
+    <view wx:if="{{!list.length}}" class="empty">暂无问题</view>
+    <view wx:for="{{list}}" wx:key="seq" class="list-item" data-seq="{{item.seq}}" bindtap="openIssue">
+      <view class="list-title">#{{item.seq}} [{{item.priority}}] {{item.desc}}</view>
+      <view class="list-meta"><text class="tag">{{item.status}}</text>{{item.owner || '未分配'}} · 日志 {{item.logs_count || 0}}</view>
+    </view>
+  </view>
+</view>

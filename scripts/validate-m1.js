@@ -29,7 +29,7 @@ if (failures.length === 0) {
   if (!http.includes('SESSION_CONFLICT')) failures.push('http.ts 缺少 SESSION_CONFLICT 判定')
 
   // M1 API 方法齐备 + USE_MOCK 分支保留。
-  if (!api.includes('USE_MOCK = true')) failures.push('api 未保留 USE_MOCK 分支')
+  if (!api.includes("import.meta.env.VITE_MOBILE_USE_MOCK !== 'false'")) failures.push('api 未保留可切换的 USE_MOCK 默认分支')
   for (const name of ['login', 'loginProjects', 'me', 'changePassword', 'registrationOptions', 'registrationDuplicate', 'register', 'submitProjectApplication', 'listPlans', 'listIssues', 'loadMatrix', 'summary', 'pivot']) {
     if (!api.includes(name)) failures.push(`API 缺少方法：${name}`)
   }

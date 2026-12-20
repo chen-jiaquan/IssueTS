@@ -3,17 +3,14 @@
 // 窄屏适配：卡片布局 + 横向滚动页签；已完成的手工待办不展示。
 import { computed, onMounted, reactive, ref } from 'vue'
 import { extendedApi } from '../../core/api'
+import type { MobileNavigationRequest } from '../../core/navigation'
+import { manualTodoId, todoTargetId } from '../../core/navigation'
 import { platform } from '../../platform'
 import type { AggregatedTodo } from '../../core/dto'
 
 type Tab = '全部' | '问题' | '计划' | '手工'
-interface NavigatePayload {
-  kind: 'issue' | 'plan' | 'todo'
-  id?: string | number
-  text: string
-}
 
-const emit = defineEmits<{ (e: 'navigate', payload: NavigatePayload): void }>()
+const emit = defineEmits<{ (e: 'navigate', payload: MobileNavigationRequest): void }>()
 
 const TABS: Tab[] = ['全部', '问题', '计划', '手工']
 const PRIOS: NonNullable<AggregatedTodo['prio']>[] = ['C', 'H', 'M', 'L']
@@ -112,15 +109,15 @@ function viewRow(row: AggregatedTodo): void {
     note('手工待办请使用编辑操作')
     return
   }
-  const kind: NavigatePayload['kind'] = type === '问题' ? 'issue' : 'plan'
-  const id = type === '问题' ? (row.seq ?? row.id) : (row.plan_id ?? row.id)
-  const payload: NavigatePayload = {
+  const kind: MobileNavigationRequest['kind'] = type === '问题' ? 'issue' : 'plan'
+  const id = todoTargetId(row, type === '问题' ? '问题' : '计划')
+  const payload: MobileNavigationRequest = {
     kind,
     id: id === undefined || id === null ? undefined : id,
-    text: row.text || row.desc || row.ref_no || '',
+    text: row.text || row.desc || row.title || row.ref_no || '',
   }
   emit('navigate', payload)
-  note(`已请求跳转到${type === '问题' ? '问题' : '计划'}页签${payload.id !== undefined ? `（${payload.id}）` : ''}`)
+  note(`已跳转到${type === '问题' ? '问题' : '计划'}页签${payload.id !== undefined ? `（${payload.id}）` : ''}`)
 }
 
 // 新增手工待办：复用编辑表单，editingId 为 null 表示新增。
@@ -129,7 +126,7 @@ function openCreate(): void {
   editForm.text = ''
   editForm.projects = filters.project || ''
   editForm.owner = filters.owner || ''
-  editForm.due = ''
+  editForm.due = today()
   editForm.prio = 'M'
   editForm.done = false
   editForm.meeting_board = false
@@ -142,8 +139,9 @@ function openEdit(row: AggregatedTodo): void {
     note('仅手工待办可在此编辑')
     return
   }
-  const found = manualTodos.value.find((t) => t.id === row.id) ?? row
-  editingId.value = found.id ?? null
+  const id = manualTodoId(row)
+  const found = manualTodos.value.find((t) => String(t.id) === String(id)) ?? row
+  editingId.value = manualTodoId(found) ?? null
   editForm.text = field(found, 'text')
   editForm.projects = projectsOf(found).join('、')
   editForm.owner = field(found, 'owner')
@@ -156,6 +154,10 @@ function openEdit(row: AggregatedTodo): void {
 async function saveEdit(): Promise<void> {
   if (!editForm.text.trim()) {
     note('待办内容必填')
+    return
+  }
+  if (!editForm.due) {
+    note('截止日期必填，否则聚合待办不展示该记录')
     return
   }
   try {
@@ -187,12 +189,13 @@ async function removeRow(row: AggregatedTodo): Promise<void> {
     note('仅手工待办可在此删除')
     return
   }
-  if (row.id === undefined || row.id === null) {
+  const id = manualTodoId(row)
+  if (id === undefined || id === null) {
     note('该待办缺少编号，无法删除')
     return
   }
   try {
-    await extendedApi.deleteTodo(row.id)
+    await extendedApi.deleteTodo(id)
     note('待办已删除')
     await load()
   } catch (e) {
@@ -244,7 +247,7 @@ onMounted(() => { void load() })
         <span v-if="row.prio" class="m7-prio">{{ row.prio }}</span>
         <span v-if="row.meeting_board" class="chip">会议看板</span>
       </div>
-      <div class="m7-card-main">{{ row.text || row.desc || '未命名待办' }}</div>
+      <div class="m7-card-main">{{ row.text || row.desc || row.title || '未命名待办' }}</div>
       <div class="m7-card-meta">
         {{ projectsOf(row).join('、') || '全员' }} · 负责人 {{ row.owner || '—' }}
         <template v-if="dueOf(row)"> · 截止 {{ dueOf(row) }}</template>
@@ -263,7 +266,7 @@ onMounted(() => { void load() })
       <label>内容<input v-model="editForm.text" maxlength="512" placeholder="请输入待办内容" /></label>
       <label>项目<input v-model="editForm.projects" placeholder="多个项目用逗号分隔，留空为全员" /></label>
       <label>负责人<input v-model="editForm.owner" placeholder="选填" /></label>
-      <label>截止日期<input v-model="editForm.due" type="date" /></label>
+      <label>截止日期<input v-model="editForm.due" type="date" required /></label>
       <label>优先级
         <select v-model="editForm.prio">
           <option v-for="p in PRIOS" :key="p" :value="p">{{ p }}</option>
@@ -286,17 +289,17 @@ onMounted(() => { void load() })
 .m7-filters input { width: 100%; }
 
 .m7-scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.m7-tabs { display: flex; gap: 6px; min-width: max-content; border-bottom: 1px solid #eef0f3; margin: 8px 0; }
-.m7-tab { border: 0; background: transparent; padding: 8px 10px; font-size: 13px; color: #6b7280; white-space: nowrap; border-bottom: 2px solid transparent; }
-.m7-tab--active { color: #2563eb; border-bottom-color: #2563eb; font-weight: 600; }
+.m7-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border, #eef0f3); margin: 8px 0; }
+.m7-tab { flex: 0 0 auto; border: 0; background: transparent; padding: 8px 10px; font-size: 13px; color: var(--muted, #6b7280); white-space: nowrap; border-bottom: 2px solid transparent; }
+.m7-tab--active { color: var(--accent, #2563eb); border-bottom-color: var(--accent, #2563eb); font-weight: 600; }
 
-.m7-card { border: 1px solid var(--border, #e5e7eb); border-left: 3px solid #d1d5db; border-radius: 6px; padding: 8px; margin-bottom: 8px; background: #fff; }
-.m7-card--overdue { border-left-color: #dc2626; background: #fef2f2; }
+.m7-card { border: 1px solid var(--border, #e5e7eb); border-left: 3px solid var(--border, #d1d5db); border-radius: 6px; padding: 8px; margin-bottom: 8px; background: var(--surface, #fff); }
+.m7-card--overdue { border-left-color: var(--red, #dc2626); background: rgba(239, 68, 68, .12); }
 .m7-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
-.m7-ref, .m7-prio { font-size: 12px; color: #6b7280; }
-.m7-prio { padding: 2px 6px; border-radius: 10px; background: #eff6ff; color: #2563eb; }
+.m7-ref, .m7-prio { font-size: 12px; color: var(--muted, #6b7280); }
+.m7-prio { padding: 2px 6px; border-radius: 10px; background: rgba(var(--accent-rgb, 37, 99, 235), .12); color: var(--accent, #2563eb); }
 .m7-card-main { font-size: 13px; line-height: 1.5; }
-.m7-card-meta { font-size: 12px; color: #6b7280; margin-top: 2px; line-height: 1.5; }
+.m7-card-meta { font-size: 12px; color: var(--muted, #6b7280); margin-top: 2px; line-height: 1.5; }
 .m7-edit { margin-top: 12px; }
 .m7-edit label { font-size: 12px; }
 .m7-check { flex-direction: row !important; align-items: center; gap: 6px !important; }

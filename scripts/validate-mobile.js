@@ -54,7 +54,7 @@ if (failures.length === 0) {
   if (!platform.includes('DEFERRED')) failures.push('platform 未标注 iOS DEFERRED')
 
   // API 骨架：USE_MOCK 与方法签名、会话冲突/改密处理。
-  if (!api.includes('USE_MOCK = true')) failures.push('API 层未启用 USE_MOCK')
+  if (!api.includes("import.meta.env.VITE_MOBILE_USE_MOCK !== 'false'")) failures.push('API 层未启用可切换的 USE_MOCK 默认值')
   for (const name of ['login', 'loginProjects', 'me', 'listPlans', 'savePlan', 'listIssues', 'createIssue', 'updateIssue', 'deleteIssue', 'loadMatrix', 'summary', 'pivot']) {
     if (!api.includes(name)) failures.push(`API 骨架缺少方法：${name}`)
   }
