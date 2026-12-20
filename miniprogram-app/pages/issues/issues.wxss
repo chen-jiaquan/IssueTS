@@ -1,5 +1,9 @@
 .picker { border: 1rpx solid #d1d5db; border-radius: 8rpx; padding: 16rpx; background: #fff; font-size: 28rpx; }
 .btn-mini { padding: 8rpx 24rpx; font-size: 24rpx; }
+.list-line { display: flex; align-items: center; justify-content: space-between; margin-top: 8rpx; }
+.list-line .list-meta { margin-top: 0; flex: 1; min-width: 0; }
+.list-actions { display: flex; align-items: center; flex-shrink: 0; white-space: nowrap; }
+.list-actions .btn { display: inline-flex; align-items: center; justify-content: center; margin-left: 8rpx; line-height: 1.2; }
 .form-field { margin-bottom: 12rpx; }
 .form-label { font-size: 24rpx; color: #374151; margin-bottom: 8rpx; }
 textarea.input { min-height: 120rpx; }
