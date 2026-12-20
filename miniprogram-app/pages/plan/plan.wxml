@@ -1,29 +1,40 @@
 <view class="container">
   <view wx:if="{{!hasToken}}" class="msg">尚未登录，请到「我的」页登录。</view>
   <view class="card">
-    <view class="title">项目计划</view>
-    <view class="sub">登录项目：{{loginProject || '全部项目'}} · 共 {{plans.length}} 条</view>
-    <button class="btn" bindtap="loadPlans" style="margin-top:12rpx">刷新</button>
-    <view class="sub" style="margin-top:12rpx">{{message}}</view>
-  </view>
-  <view class="card">
-    <view wx:if="{{!plans.length}}" class="empty">暂无计划</view>
-    <view wx:for="{{plans}}" wx:key="index" class="list-item">
-      <view class="list-title">#{{item.id || '—'}} {{item.title || '未命名计划'}}</view>
-      <view class="list-meta">{{item.owner || '未分配'}} · {{item.start_date || '—'}} ~ {{item.end_date || '—'}}</view>
-    </view>
-  </view>
-  <view class="card">
-    <view class="title">负载矩阵</view>
+    <view class="title">人员负载</view>
     <view class="row">
-      <input class="input" placeholder="from YYYY-MM-DD" value="{{from}}" bindinput="onFrom" style="flex:1" />
-      <input class="input" placeholder="to YYYY-MM-DD" value="{{to}}" bindinput="onTo" style="flex:1" />
-      <button class="btn" bindtap="loadMatrix">加载</button>
+      <picker mode="selector" range="{{projects}}" range-key="label" value="{{projectIndex}}" bindchange="onProject">
+        <view class="picker">{{projects[projectIndex].label}}</view>
+      </picker>
+      <input class="input" placeholder="开始 YYYY-MM-DD" value="{{from}}" bindinput="onFrom" style="flex:1" />
+      <input class="input" placeholder="结束 YYYY-MM-DD" value="{{to}}" bindinput="onTo" style="flex:1" />
     </view>
-    <view wx:if="{{persons.length}}" class="sub" style="margin-top:12rpx">人员 {{persons.length}} · 周期 {{cols.length}}</view>
-    <view wx:for="{{persons}}" wx:for-item="person" wx:key="*this" class="list-item">
-      <view class="list-title">{{person}}</view>
-      <text wx:for="{{cols}}" wx:for-item="col" wx:key="*this" class="tag">{{col}} {{matrix[person][col] || 0}}</text>
+    <view class="row" style="margin-top:12rpx">
+      <picker mode="selector" range="{{granularities}}" range-key="label" value="{{granularityIndex}}" bindchange="onGranularity">
+        <view class="picker">粒度：{{granularities[granularityIndex].label}}</view>
+      </picker>
+      <picker mode="selector" range="{{dimensions}}" range-key="label" value="{{dimensionIndex}}" bindchange="onDimension">
+        <view class="picker">维度：{{dimensions[dimensionIndex].label}}</view>
+      </picker>
+      <button class="btn" bindtap="loadMatrix">查询</button>
     </view>
+    <view class="sub" style="margin-top:12rpx">{{projectMessage}}</view>
+    <view class="sub" style="margin-top:8rpx">{{message}}</view>
+  </view>
+
+  <view class="card">
+    <view wx:if="{{!rows.length}}" class="empty">暂无负载数据</view>
+    <scroll-view wx:else scroll-x class="matrix-scroll">
+      <view class="matrix-table">
+        <view class="matrix-row matrix-head">
+          <view class="matrix-cell matrix-person">人员</view>
+          <view wx:for="{{cols}}" wx:key="*this" class="matrix-cell">{{item}}</view>
+        </view>
+        <view wx:for="{{rows}}" wx:for-item="row" wx:key="person" class="matrix-row">
+          <view class="matrix-cell matrix-person">{{row.person}}</view>
+          <view wx:for="{{row.cells}}" wx:for-item="cell" wx:key="col" class="matrix-cell">{{cell.hours}}h / {{cell.rate}}%</view>
+        </view>
+      </view>
+    </scroll-view>
   </view>
 </view>
