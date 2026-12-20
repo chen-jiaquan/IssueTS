@@ -1,0 +1,29 @@
+<view class="container">
+  <view wx:if="{{!hasToken}}" class="msg">尚未登录，请到「我的」页登录。</view>
+  <view class="card">
+    <view class="title">项目计划</view>
+    <view class="sub">登录项目：{{loginProject || '全部项目'}} · 共 {{plans.length}} 条</view>
+    <button class="btn" bindtap="loadPlans" style="margin-top:12rpx">刷新</button>
+    <view class="sub" style="margin-top:12rpx">{{message}}</view>
+  </view>
+  <view class="card">
+    <view wx:if="{{!plans.length}}" class="empty">暂无计划</view>
+    <view wx:for="{{plans}}" wx:key="index" class="list-item">
+      <view class="list-title">#{{item.id || '—'}} {{item.title || '未命名计划'}}</view>
+      <view class="list-meta">{{item.owner || '未分配'}} · {{item.start_date || '—'}} ~ {{item.end_date || '—'}}</view>
+    </view>
+  </view>
+  <view class="card">
+    <view class="title">负载矩阵</view>
+    <view class="row">
+      <input class="input" placeholder="from YYYY-MM-DD" value="{{from}}" bindinput="onFrom" style="flex:1" />
+      <input class="input" placeholder="to YYYY-MM-DD" value="{{to}}" bindinput="onTo" style="flex:1" />
+      <button class="btn" bindtap="loadMatrix">加载</button>
+    </view>
+    <view wx:if="{{persons.length}}" class="sub" style="margin-top:12rpx">人员 {{persons.length}} · 周期 {{cols.length}}</view>
+    <view wx:for="{{persons}}" wx:for-item="person" wx:key="*this" class="list-item">
+      <view class="list-title">{{person}}</view>
+      <text wx:for="{{cols}}" wx:for-item="col" wx:key="*this" class="tag">{{col}} {{matrix[person][col] || 0}}</text>
+    </view>
+  </view>
+</view>

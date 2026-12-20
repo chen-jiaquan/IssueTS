@@ -1,0 +1,41 @@
+<view class="container">
+  <view wx:if="{{!hasToken}}" class="msg">尚未登录，请到「我的」页登录。</view>
+  <view class="card">
+    <view class="title">报表统计</view>
+    <view class="row">
+      <view class="kpi"><text class="kpi-num">{{summary.issueTotal}}</text><text class="kpi-label">问题总数</text></view>
+      <view class="kpi"><text class="kpi-num">{{summary.overdueCount}}</text><text class="kpi-label">逾期</text></view>
+      <view class="kpi"><text class="kpi-num">{{alerts.length}}</text><text class="kpi-label">预警</text></view>
+    </view>
+    <view class="sub" style="margin-top:12rpx">状态：<text wx:for="{{statusTags}}" wx:key="key" class="tag">{{item.key}} {{item.value}}</text></view>
+    <view class="sub">优先级：<text wx:for="{{priorityTags}}" wx:key="key" class="tag">{{item.key}} {{item.value}}</text></view>
+    <view class="sub">{{message}}</view>
+  </view>
+  <view class="card">
+    <view class="title">预警事项</view>
+    <view wx:if="{{!alerts.length}}" class="empty">暂无预警</view>
+    <view wx:for="{{alerts}}" wx:key="index" class="list-item">
+      <view class="list-title">[{{item.level}}] {{item.text}}</view>
+      <view class="list-meta">{{item.module}} · {{item.project}}</view>
+    </view>
+  </view>
+  <view class="card">
+    <view class="title">透视 / 趋势</view>
+    <picker mode="selector" range="{{dims}}" range-key="label" value="{{dimIndex}}" bindchange="onDim">
+      <view class="picker">维度：{{dims[dimIndex].label}}</view>
+    </picker>
+    <picker mode="selector" range="{{timeFields}}" range-key="label" value="{{timeIndex}}" bindchange="onTime">
+      <view class="picker">时间字段：{{timeFields[timeIndex].label}}</view>
+    </picker>
+    <picker mode="selector" range="{{granularities}}" range-key="label" value="{{granularityIndex}}" bindchange="onGranularity">
+      <view class="picker">粒度：{{granularities[granularityIndex].label}}</view>
+    </picker>
+    <view class="sub" style="margin-top:12rpx">趋势：<text wx:for="{{colTotals}}" wx:key="key" class="tag">{{item.key}} {{item.value}}</text></view>
+    <view wx:if="{{!tableRows.length}}" class="empty">暂无透视数据</view>
+    <view wx:for="{{tableRows}}" wx:key="label" class="list-item">
+      <view class="list-title">{{item.label}} · 合计 {{item.total}}</view>
+      <view class="list-meta"><text wx:for="{{item.cells}}" wx:for-item="cell" wx:key="label" class="tag">{{cell.label}} {{cell.value}}</text></view>
+    </view>
+    <view class="sub" style="margin-top:12rpx">总计：{{grandTotal}}</view>
+  </view>
+</view>

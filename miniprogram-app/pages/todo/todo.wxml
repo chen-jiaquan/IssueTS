@@ -1,0 +1,19 @@
+<view class="container">
+  <view wx:if="{{!hasToken}}" class="msg">尚未登录，请到「我的」页登录。</view>
+  <view class="card">
+    <view class="title">待办聚合</view>
+    <view class="row">
+      <input class="input" placeholder="负责人（可选）" value="{{owner}}" bindinput="onOwner" style="flex:1" />
+      <input class="input" placeholder="项目编码（可选）" value="{{project}}" bindinput="onProject" style="flex:1" />
+      <button class="btn" bindtap="loadTodos">筛选</button>
+    </view>
+    <view class="sub" style="margin-top:12rpx">共 {{todos.length}} 条 · {{message}}</view>
+  </view>
+  <view class="card">
+    <view wx:if="{{!todos.length}}" class="empty">暂无待办</view>
+    <view wx:for="{{todos}}" wx:key="index" class="list-item">
+      <view class="list-title">#{{item.ref_no || item.ref_code || item.ref || '—'}} {{item.title || '未命名待办'}}</view>
+      <view class="list-meta"><text class="tag">{{item.type || '手工'}}</text>{{item.owner || '未分配'}} · 截止 {{item.due_date || '—'}}</view>
+    </view>
+  </view>
+</view>

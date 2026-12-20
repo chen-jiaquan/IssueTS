@@ -3,9 +3,15 @@
     "miniprogram": {
       "list": [
         { "name": "首页", "pathName": "pages/index/index", "query": "", "scene": null, "launchMode": "default" },
-        { "name": "登录", "pathName": "pages/login/login", "query": "", "scene": null, "launchMode": "default" },
+        { "name": "待办", "pathName": "pages/todo/todo", "query": "", "scene": null, "launchMode": "default" },
         { "name": "问题", "pathName": "pages/issues/issues", "query": "", "scene": null, "launchMode": "default" },
-        { "name": "我的", "pathName": "pages/mine/mine", "query": "", "scene": null, "launchMode": "default" }
+        { "name": "计划", "pathName": "pages/plan/plan", "query": "", "scene": null, "launchMode": "default" },
+        { "name": "我的", "pathName": "pages/mine/mine", "query": "", "scene": null, "launchMode": "default" },
+        { "name": "统计", "pathName": "pages/stats/stats", "query": "", "scene": null, "launchMode": "default" },
+        { "name": "档案", "pathName": "pages/archives/archives", "query": "", "scene": null, "launchMode": "default" },
+        { "name": "系统", "pathName": "pages/security/security", "query": "", "scene": null, "launchMode": "default" },
+        { "name": "登录", "pathName": "pages/login/login", "query": "", "scene": null, "launchMode": "default" },
+        { "name": "更多", "pathName": "pages/more/more", "query": "", "scene": null, "launchMode": "default" }
       ]
     }
   }
