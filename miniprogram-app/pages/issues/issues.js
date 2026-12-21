@@ -21,12 +21,65 @@ function hasPerm(code) {
   return perms.includes(code) || buttons.includes(code)
 }
 
-function toOptions(list) {
-  return (Array.isArray(list) ? list : []).map((item) => {
-    if (typeof item === 'string') return { value: item, label: item }
-    const value = item.value ?? item.code ?? item.name ?? ''
-    return { value, label: item.label || item.name || value }
+function trimText(v) { return String(v ?? '').trim() }
+function lowerText(v) { return trimText(v).toLowerCase() }
+function firstProject(v) { return Array.isArray(v) ? v[0] : v }
+function projectCompanyOf(projects, project) {
+  const code = firstProject(project)
+  if (!code) return ''
+  const found = (Array.isArray(projects) ? projects : []).find((p) => String((p && p.code) || '') === String(code))
+  return trimText(found && found.company_name)
+}
+function allPersonnelOptions(personnel) {
+  const map = new Map()
+  for (const p of personnel || []) {
+    const code = trimText(p && p.code)
+    const name = trimText(p && p.name)
+    if (!code || !name || map.has(lowerText(code))) continue
+    map.set(lowerText(code), { value: code, label: name })
+  }
+  return Array.from(map.values())
+}
+function personnelOptionsFor(project, personnel, projects) {
+  const code = firstProject(project)
+  const company = projectCompanyOf(projects, code)
+  const allowed = (personnel || []).filter((p) => {
+    if (!code) return true
+    const codes = Array.isArray(p && p.projects) ? p.projects : []
+    return codes.includes('ALL') || codes.includes(code) || (!!company && trimText(p.company_name) === company)
   })
+  return allPersonnelOptions(allowed)
+}
+function resolvePersonCode(name, project, personnel, projects) {
+  const target = trimText(name)
+  if (!target) return ''
+  const company = projectCompanyOf(projects, project)
+  const projectCodes = (Array.isArray(project) ? project : [project]).filter(Boolean).map(String)
+  const candidates = (personnel || []).filter((p) => trimText(p && p.name) === target && trimText(p && p.code))
+  if (!candidates.length) return ''
+  const score = (p) => {
+    const own = Array.isArray(p.projects) ? p.projects : []
+    let s = 0
+    if (company && trimText(p.company_name) === company) s += 2
+    if (projectCodes.some((c) => own.includes(c))) s += 1
+    if (own.includes('ALL')) s += 1
+    return s
+  }
+  const sorted = candidates.slice().sort((a, b) => score(b) - score(a) || lowerText(a.code).localeCompare(lowerText(b.code)))
+  const best = sorted[0]
+  const second = sorted[1]
+  if (second && score(best) === score(second)) return ''
+  return trimText(best.code)
+}
+function personNameOf(code, personnel, fallback) {
+  const key = lowerText(code)
+  const found = key && (personnel || []).find((p) => lowerText(p && p.code) === key)
+  return trimText(found && found.name) || trimText(fallback) || (key ? trimText(code) : '')
+}
+function withHistory(options, current) {
+  const value = current === undefined || current === null ? '' : String(current)
+  if (!value || options.some((o) => String(o.value) === value)) return options
+  return [{ value, label: value }].concat(options)
 }
 
 Page({
@@ -46,6 +99,7 @@ Page({
     metaFields: [],
     dicts: {},
     personnel: [],
+    configProjects: [],
     formOpen: false,
     formMode: '',
     editingSeq: null,
@@ -81,9 +135,10 @@ Page({
         ),
         dicts: (data && data.dicts) || {},
         personnel: (data && data.personnel) || [],
+        configProjects: (data && data.projects) || [],
       })
     }).catch(() => {
-      this.setData({ metaFields: [], dicts: {}, personnel: [] })
+      this.setData({ metaFields: [], dicts: {}, personnel: [], configProjects: [] })
     })
   },
   loadProjects() {
@@ -145,25 +200,50 @@ Page({
       this.setData({ message: `加载失败：${err.message}` })
     })
   },
-  fieldOptions(field) {
+  fieldOptions(field, row) {
     const dicts = this.data.dicts || {}
-    if (field.key === 'project') return toOptions(this.data.projects.filter((p) => p.code))
-    if (field.key === 'priority') return toOptions(dicts.priority || PRIORITY_OPTIONS)
-    if (field.key === 'status') return toOptions(dicts.status || STATUS_OPTIONS)
-    if (PERSON_KEYS.includes(field.key)) {
-      return toOptions((this.data.personnel || []).filter((p) => p.enabled !== false))
+    const source = row || {}
+    const project = String(source.project || this.selectedProject() || app.globalData.loginProject || '')
+    const personnel = this.data.personnel || []
+    const configProjects = this.data.configProjects || []
+    if (field.key === 'project') {
+      const options = (this.data.projects || []).filter((p) => p.code).map((p) => ({
+        value: p.code,
+        label: `${p.code} ${p.label || p.name || p.code}`,
+      }))
+      return withHistory(options, source.project)
     }
-    if (dicts[field.key]) return toOptions(dicts[field.key])
-    return []
+    if (PERSON_KEYS.includes(field.key)) {
+      const base = personnelOptionsFor(project, personnel, configProjects)
+      const codeKey = `${field.key}_code`
+      let current = source[codeKey] || ''
+      if (!current && source[field.key]) current = resolvePersonCode(source[field.key], project, personnel, configProjects)
+      if (current && !base.some((o) => String(o.value) === String(current))) {
+        return [{ value: current, label: personNameOf(current, personnel, source[field.key] || current) }].concat(base)
+      }
+      return base
+    }
+    const items = dicts[field.key] || []
+    const baseItems = items.length ? items
+      : (field.key === 'priority' ? PRIORITY_OPTIONS : field.key === 'status' ? STATUS_OPTIONS : [])
+    const filtered = baseItems.filter((d) => !d.project_code || (project && d.project_code === project))
+    return withHistory(filtered.map((d) => ({ value: d.value, label: d.label || d.value })), source[field.key])
   },
   buildFields(row) {
     const project = this.selectedProject() || app.globalData.loginProject || ''
+    const personnel = this.data.personnel || []
+    const configProjects = this.data.configProjects || []
     const form = {}
     const fields = this.data.metaFields.map((field) => {
       const raw = field.custom && row && row.custom_fields
         ? row.custom_fields[field.key]
         : (row ? row[field.key] : undefined)
       let value = raw === undefined || raw === null ? '' : raw
+      if (PERSON_KEYS.includes(field.key)) {
+        const codeKey = `${field.key}_code`
+        const code = (row && row[codeKey]) || (row ? resolvePersonCode(raw, project, personnel, configProjects) : '')
+        value = code || value
+      }
       if (field.type === 'boolean') value = !!value
       if (!row) {
         if (field.key === 'project') value = project
@@ -171,8 +251,9 @@ Page({
         if (field.key === 'status') value = '未开始'
       }
       form[field.key] = value
-      const options = this.fieldOptions(field)
+      const options = this.fieldOptions(field, row)
       const optionIndex = options.findIndex((item) => String(item.value) === String(value))
+      const matched = optionIndex >= 0 ? options[optionIndex] : null
       return {
         key: field.key,
         label: field.label || field.key,
@@ -180,12 +261,15 @@ Page({
         required: !!field.required,
         custom: !!field.custom,
         value,
+        valueLabel: matched ? matched.label : (value ? String(value) : ''),
         options,
         optionIndex: optionIndex >= 0 ? optionIndex : 0,
       }
     })
     PERSON_CODE_KEYS.forEach((key) => {
-      form[key] = row && row[key] ? row[key] : ''
+      const personKey = key.replace(/_code$/, '')
+      const code = (row && row[key]) || (row ? resolvePersonCode(row[personKey], project, personnel, configProjects) : '')
+      form[key] = code || ''
     })
     form.version = row ? Number(row.version || 0) : 0
     form.custom_fields = row && row.custom_fields ? Object.assign({}, row.custom_fields) : {}
@@ -193,6 +277,28 @@ Page({
   },
   openCreate() {
     const built = this.buildFields(null)
+    const user = app.globalData.user || {}
+    const project = built.form.project || ''
+    const personnel = this.data.personnel || []
+    const configProjects = this.data.configProjects || []
+    const reporterCode = user.personnel_code || resolvePersonCode(user.person, project, personnel, configProjects)
+    if (reporterCode) {
+      built.form.reporter = reporterCode
+      built.form.reporter_code = reporterCode
+      const index = built.fields.findIndex((f) => f.key === 'reporter')
+      if (index >= 0) {
+        const field = built.fields[index]
+        const optionIndex = field.options.findIndex((o) => String(o.value) === String(reporterCode))
+        field.value = reporterCode
+        field.optionIndex = optionIndex >= 0 ? optionIndex : 0
+        field.valueLabel = optionIndex >= 0 ? field.options[optionIndex].label : personNameOf(reporterCode, personnel, user.person)
+      }
+    }
+    const now = new Date()
+    const reportedAt = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    built.form.reported_at = reportedAt
+    const reportedIndex = built.fields.findIndex((f) => f.key === 'reported_at')
+    if (reportedIndex >= 0) built.fields[reportedIndex].value = reportedAt
     this.setData({
       formOpen: true,
       formMode: 'create',
@@ -249,11 +355,14 @@ Page({
     const field = this.data.formFields[index]
     const option = field && field.options[optionIndex]
     if (!option) return
-    this.setData({
+    const updates = {
       [`form.${key}`]: option.value,
       [`formFields[${index}].value`]: option.value,
+      [`formFields[${index}].valueLabel`]: option.label,
       [`formFields[${index}].optionIndex`]: optionIndex,
-    })
+    }
+    if (PERSON_KEYS.includes(key)) updates[`form.${key}_code`] = option.value
+    this.setData(updates)
   },
   onFormSwitch(e) {
     const { key, index } = e.currentTarget.dataset
@@ -262,11 +371,6 @@ Page({
       [`form.${key}`]: value,
       [`formFields[${index}].value`]: value,
     })
-  },
-  personCodeOf(name, key) {
-    const field = (this.data.formFields || []).find((f) => f.key === key)
-    const option = field && field.options.find((o) => o.label === name || o.value === name)
-    return option ? option.value : ''
   },
   saveForm() {
     const form = this.data.form
@@ -278,7 +382,7 @@ Page({
     const payload = {}
     const custom = {}
     this.data.metaFields.forEach((field) => {
-      if (field.key === 'track' || field.key === 'custom_fields') return
+      if (field.key === 'track' || field.key === 'custom_fields' || PERSON_KEYS.includes(field.key)) return
       const value = form[field.key]
       if (field.type === 'boolean') {
         payload[field.key] = !!value
@@ -292,8 +396,14 @@ Page({
     if (Object.keys(custom).length) payload.custom_fields = custom
     PERSON_KEYS.forEach((key) => {
       const codeKey = `${key}_code`
-      const code = form[codeKey] || this.personCodeOf(form[key], key)
-      if (code) payload[codeKey] = code
+      const personnel = this.data.personnel || []
+      const configProjects = this.data.configProjects || []
+      let code = form[codeKey] || ''
+      if (!code && form[key]) code = resolvePersonCode(form[key], form.project, personnel, configProjects)
+      if (code) {
+        payload[key] = personNameOf(code, personnel, form[key])
+        payload[codeKey] = code
+      }
     })
     const editingSeq = this.data.editingSeq
     if (editingSeq) payload.version = Number(form.version || 0)

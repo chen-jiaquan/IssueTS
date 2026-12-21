@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { inject, onMounted, reactive, ref, watch } from 'vue'
 import { api, extendedApi, USE_MOCK, tokens } from '../../core/api'
-import type { IssueFieldConfig } from '../../core/api'
+import type { IssueFieldConfig, PersonnelRecord } from '../../core/api'
 import { mobileNavigationKey, type MobileNavigationTarget } from '../../core/navigation'
 import { ISSUE_WRITABLE_FIELDS, PRIORITY_CODES, STATUS_CODES } from '../../core/constants'
 import { platform } from '../../platform'
@@ -57,29 +57,141 @@ function hasPerm(code: string): boolean {
 const canCreate = () => hasPerm('ISSUE_CREATE')
 const canEdit = () => hasPerm('ISSUE_EDIT')
 
-function toOptions(list: unknown): Array<{ value: string; label: string }> {
-  return (Array.isArray(list) ? list : []).map((item) => {
-    if (typeof item === 'string') return { value: item, label: item }
-    const row = item as Record<string, unknown>
-    const value = String(row.value ?? row.code ?? row.name ?? '')
-    return { value, label: String(row.label ?? row.name ?? value) }
+const PERSON_KEYS = ['reporter', 'owner', 'developer']
+
+function trimText(v: unknown): string { return String(v ?? '').trim() }
+function lowerText(v: unknown): string { return trimText(v).toLowerCase() }
+function firstProject(v: unknown): string { return Array.isArray(v) ? String(v[0] ?? '') : String(v ?? '') }
+function projectCompanyOf(projectList: Project[], project: unknown): string {
+  const code = firstProject(project)
+  if (!code) return ''
+  return trimText(projectList.find((p) => String(p.code ?? '') === code)?.company_name)
+}
+function fmtDate(v: unknown): string {
+  if (!v) return ''
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v
+  const d = new Date(v as string)
+  if (Number.isNaN(d.getTime())) return String(v).slice(0, 10)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+function allPersonnelOptions(personnel: PersonnelRecord[]): Array<{ value: string; label: string }> {
+  const map = new Map<string, { value: string; label: string }>()
+  for (const p of personnel || []) {
+    const code = trimText(p.code)
+    const name = trimText(p.name)
+    if (!code || !name || map.has(lowerText(code))) continue
+    map.set(lowerText(code), { value: code, label: name })
+  }
+  return [...map.values()]
+}
+function personnelOptionsFor(project: unknown, personnel: PersonnelRecord[], projectList: Project[]): Array<{ value: string; label: string }> {
+  const code = firstProject(project)
+  const company = projectCompanyOf(projectList, code)
+  const allowed = (personnel || []).filter((p) => {
+    if (p.enabled === false) return false
+    if (!code) return true
+    const codes = Array.isArray(p.projects) ? p.projects : []
+    return codes.includes('ALL') || codes.includes(code) || (!!company && trimText(p.company_name) === company)
   })
+  return allPersonnelOptions(allowed)
+}
+function personnelCodeOf(name: unknown, project: unknown, personnel: PersonnelRecord[], projectList: Project[]): string {
+  const target = trimText(name)
+  if (!target) return ''
+  const company = projectCompanyOf(projectList, project)
+  const projectCodes = (Array.isArray(project) ? project : [project]).filter(Boolean).map(String)
+  const candidates = (personnel || []).filter((p) => trimText(p.name) === target && trimText(p.code))
+  if (!candidates.length) return ''
+  const score = (p: PersonnelRecord): number => {
+    const own = Array.isArray(p.projects) ? p.projects : []
+    let s = 0
+    if (company && trimText(p.company_name) === company) s += 2
+    if (projectCodes.some((c) => own.includes(c))) s += 1
+    if (own.includes('ALL')) s += 1
+    return s
+  }
+  const sorted = [...candidates].sort((a, b) => score(b) - score(a) || lowerText(a.code).localeCompare(lowerText(b.code)))
+  const best = sorted[0]
+  const second = sorted[1]
+  if (second && score(best) === score(second)) return ''
+  return trimText(best.code)
+}
+function personnelNameOf(code: unknown, personnel: PersonnelRecord[], fallback: unknown = ''): string {
+  const key = lowerText(code)
+  const found = key ? (personnel || []).find((p) => lowerText(p.code) === key) : undefined
+  return trimText(found?.name) || trimText(fallback) || (key ? trimText(code) : '')
+}
+function withHistory(
+  options: Array<{ value: string; label: string }>,
+  value: unknown,
+  labelOf?: (code: string) => string,
+): Array<{ value: string; label: string }> {
+  const current = value === undefined || value === null ? '' : String(value)
+  if (!current || options.some((o) => String(o.value) === current)) return options
+  return [{ value: current, label: labelOf ? labelOf(current) : current }, ...options]
+}
+
+function activeProjects(): Project[] {
+  return projects.value.length ? projects.value : (fieldConfig.value.projects || [])
+}
+
+function fieldOptions(field: { key: string }, source: Record<string, unknown>): Array<{ value: string; label: string }> {
+  const cfg = fieldConfig.value
+  const project = String(source.project || filters.project || tokens.loginProject || '')
+  const projectList = activeProjects()
+  if (field.key === 'project') {
+    return withHistory(
+      projectList.map((p) => ({ value: p.code, label: `${p.code} ${p.name || p.code}` })),
+      source.project,
+    )
+  }
+  if (PERSON_KEYS.includes(field.key)) {
+    const base = personnelOptionsFor(project, cfg.personnel, projectList)
+    const codeKey = `${field.key}_code`
+    let current = trimText(source[codeKey])
+    if (!current && source[field.key]) current = personnelCodeOf(source[field.key], project, cfg.personnel, projectList)
+    if (current && !base.some((o) => String(o.value) === current)) {
+      return [
+        { value: current, label: personnelNameOf(current, cfg.personnel, source[field.key] || current) },
+        ...base,
+      ]
+    }
+    return base
+  }
+  const items = (cfg.dicts[field.key] || []).filter((d) => !d.project_code || (project && d.project_code === project))
+  return withHistory(items.map((d) => ({ value: d.value, label: d.label ?? d.value })), source[field.key])
 }
 
 function buildFields(source: Record<string, unknown>): FieldView[] {
   const cfg = fieldConfig.value
+  const dateKeys = new Set([
+    ...cfg.fields.filter((f) => f.type === 'date').map((f) => f.key),
+    ...cfg.customFields.filter((f) => f.type === 'date').map((f) => f.key),
+  ])
   const customFields = (source.custom_fields || {}) as Record<string, unknown>
-  return cfg.fields.map((f) => {
+  const allFields: Array<{ key: string; label: string; type?: string; required?: boolean; custom: boolean }> = [
+    ...cfg.fields.filter((f) => f.key !== 'track' && !f.custom).map((f) => ({ ...f, custom: false })),
+    ...cfg.customFields.filter((f) => f.module !== 'plan').map((f) => ({ ...f, custom: true })),
+  ]
+  return allFields.map((f) => {
     const raw = f.custom ? customFields[f.key] : source[f.key]
     let value: unknown = raw === undefined || raw === null ? '' : raw
+    if (PERSON_KEYS.includes(f.key)) {
+      const codeKey = `${f.key}_code`
+      const code = trimText(source[codeKey]) || personnelCodeOf(raw, source.project, cfg.personnel, activeProjects())
+      value = code || value
+    }
     if (f.type === 'boolean') value = !!value
-    let options: Array<{ value: string; label: string }> = []
-    if (f.key === 'project') options = toOptions(projects.value)
-    else if (f.key === 'priority') options = toOptions(cfg.dicts.priority || PRIORITY_CODES.map((v) => ({ value: v, label: v })))
-    else if (f.key === 'status') options = toOptions(cfg.dicts.status || STATUS_CODES.map((v) => ({ value: v, label: v })))
-    else if (['reporter', 'owner', 'developer'].includes(f.key)) options = toOptions(cfg.personnel.filter((p) => p.enabled !== false))
-    else if (cfg.dicts[f.key]) options = toOptions(cfg.dicts[f.key])
-    return { key: f.key, label: f.label || f.key, type: f.type || 'text', required: !!f.required, custom: !!f.custom, value, options }
+    else if (dateKeys.has(f.key)) value = fmtDate(value)
+    return {
+      key: f.key,
+      label: f.label || f.key,
+      type: f.type || 'text',
+      required: !!f.required,
+      custom: !!f.custom,
+      value,
+      options: fieldOptions(f, source),
+    }
   })
 }
 
@@ -87,26 +199,71 @@ function payloadFrom(fields: FieldView[], source: Record<string, unknown>): Reco
   const payload: Record<string, unknown> = {}
   const custom: Record<string, unknown> = {}
   for (const f of fields) {
+    if (PERSON_KEYS.includes(f.key)) continue
     const value = source[f.key]
     if (f.type === 'boolean') payload[f.key] = !!value
     else if (value !== undefined && value !== null && String(value).trim() !== '') payload[f.key] = value
     if (f.custom && value !== undefined && value !== null && String(value).trim() !== '') custom[f.key] = value
   }
   if (Object.keys(custom).length) payload.custom_fields = custom
-  for (const key of ['reporter', 'owner', 'developer']) {
+  for (const key of PERSON_KEYS) {
     const codeKey = `${key}_code`
-    if (source[codeKey]) payload[codeKey] = source[codeKey]
+    const code = trimText(source[codeKey]) || personnelCodeOf(source[key], source.project, fieldConfig.value.personnel, activeProjects())
+    if (code) {
+      payload[key] = personnelNameOf(code, fieldConfig.value.personnel, source[key])
+      payload[codeKey] = code
+    }
   }
   return payload
 }
 
+function onFieldChange(key: string, value: unknown, target: Record<string, unknown>): void {
+  if (PERSON_KEYS.includes(key)) {
+    const code = String(value || '')
+    target[`${key}_code`] = code
+    target[key] = code ? personnelNameOf(code, fieldConfig.value.personnel, target[key] || code) : ''
+  } else {
+    target[key] = value
+  }
+  if ((key === 'resolved_at' || key === 'customer_test') && target.resolved_at && target.customer_test === '是') {
+    target.status = '已解决'
+  }
+}
+function selectValue(key: string, target: Record<string, unknown>): string {
+  const boundKey = PERSON_KEYS.includes(key) ? `${key}_code` : key
+  return String(target[boundKey] ?? '')
+}
+function onEditSelect(key: string, e: Event): void {
+  onFieldChange(key, (e.target as HTMLSelectElement).value, editValues)
+}
+function onCreateSelect(key: string, e: Event): void {
+  onFieldChange(key, (e.target as HTMLSelectElement).value, newValues)
+}
+
 async function loadMeta(): Promise<void> {
   try {
-    const [cfg, me] = await Promise.all([api.issueFieldConfig(), api.me()])
+    const [cfg, personnelArchive] = await Promise.all([
+      api.issueFieldConfig(),
+      api.listPersonnel().catch(() => [] as PersonnelRecord[]),
+    ])
+    const merged = new Map<string, PersonnelRecord>()
+    for (const p of personnelArchive) merged.set(lowerText(p.code), p)
+    for (const p of cfg.personnel) {
+      const key = lowerText(p.code)
+      const prev = merged.get(key)
+      merged.set(key, {
+        ...prev,
+        ...p,
+        company_name: trimText(prev?.company_name) || trimText(p.company_name),
+      })
+    }
+    cfg.personnel = [...merged.values()]
     fieldConfig.value = cfg
-    profile.value = me
     projects.value = cfg.projects || []
+    if (detail.value) formFields.value = buildFields(detail.value as unknown as Record<string, unknown>)
+    if (createOpen.value) createFields.value = buildFields(newValues as Record<string, unknown>)
   } catch (e) { note(`字段元数据加载失败：${(e as Error).message}`) }
+  try { profile.value = await api.me() } catch { /* 权限接口失败时按钮由服务端裁决 */ }
 }
 
 async function loadProjects(): Promise<void> {
@@ -120,6 +277,12 @@ function openCreate(): void {
   newValues.project = filters.project || tokens.loginProject || ''
   newValues.priority = 'M'
   newValues.status = '未开始'
+  const user = profile.value
+  const reporterCode = trimText(user?.personnel_code)
+    || personnelCodeOf(user?.person, newValues.project, fieldConfig.value.personnel, activeProjects())
+  newValues.reporter = reporterCode
+  newValues.reporter_code = reporterCode
+  newValues.reported_at = fmtDate(new Date())
   createFields.value = buildFields(newValues as Record<string, unknown>)
   createOpen.value = true
 }
@@ -377,11 +540,12 @@ void USE_MOCK
       <div class="panel-title">#{{ detailSeq }} {{ editMode ? '编辑' : '详情' }}</div>
       <p v-if="detailNotice" class="panel-note m2-form-status">{{ detailNotice }}</p>
       <label v-for="f in formFields" :key="f.key">{{ f.label }}<span v-if="f.required"> *</span>
-        <select v-if="f.options.length" v-model="editValues[f.key]" :disabled="!editMode || detailLoading || !detail">
+        <select v-if="f.options.length" :value="selectValue(f.key, editValues)" :disabled="!editMode || detailLoading || !detail" @change="onEditSelect(f.key, $event)">
           <option value="">请选择</option>
           <option v-for="o in f.options" :key="o.value" :value="o.value">{{ o.label }}</option>
         </select>
         <input v-else-if="f.type === 'boolean'" v-model="editValues[f.key]" type="checkbox" :disabled="!editMode || detailLoading || !detail" />
+        <input v-else-if="f.type === 'date'" v-model="editValues[f.key]" type="date" :disabled="!editMode || detailLoading || !detail" />
         <textarea v-else-if="f.key === 'desc' || f.key === 'solution' || f.type === 'textarea'" v-model="editValues[f.key]" :disabled="!editMode || detailLoading || !detail" />
         <input v-else v-model="editValues[f.key]" :disabled="!editMode || detailLoading || !detail" />
       </label>
@@ -413,11 +577,12 @@ void USE_MOCK
     <div v-if="createOpen" class="m2-detail">
       <div class="panel-title">登记问题</div>
       <label v-for="f in createFields" :key="f.key">{{ f.label }}<span v-if="f.required"> *</span>
-        <select v-if="f.options.length" v-model="newValues[f.key]">
+        <select v-if="f.options.length" :value="selectValue(f.key, newValues)" @change="onCreateSelect(f.key, $event)">
           <option value="">请选择</option>
           <option v-for="o in f.options" :key="o.value" :value="o.value">{{ o.label }}</option>
         </select>
         <input v-else-if="f.type === 'boolean'" v-model="newValues[f.key]" type="checkbox" />
+        <input v-else-if="f.type === 'date'" v-model="newValues[f.key]" type="date" />
         <textarea v-else-if="f.key === 'desc' || f.key === 'solution' || f.type === 'textarea'" v-model="newValues[f.key]" />
         <input v-else v-model="newValues[f.key]" />
       </label>

@@ -15,10 +15,18 @@ export const USE_MOCK = import.meta.env.VITE_MOBILE_USE_MOCK !== 'false'
 setExtendedMock(USE_MOCK)
 export { configureApi, getBaseURL, tokens, logout, onAuthEvent, ApiError }
 
+export interface PersonnelRecord {
+  code: string
+  name: string
+  company_name?: string
+  projects?: string[]
+  enabled?: boolean
+}
+
 export interface IssueFieldConfig {
   fields: Array<{ key: string; label: string; type?: string; required?: boolean; custom?: boolean }>
-  dicts: Record<string, Array<{ value: string; label: string }>>
-  personnel: Array<{ code: string; name: string; projects?: string[]; enabled?: boolean }>
+  dicts: Record<string, Array<{ value: string; label: string; project_code?: string }>>
+  personnel: PersonnelRecord[]
   projects: Project[]
   customFields: Array<{ key: string; label: string; type?: string; module?: string }>
 }
@@ -91,6 +99,7 @@ const mock = {
   async register(_input: RegistrationInput): Promise<unknown> { return { code: null } },
   async submitProjectApplication(_input: ProjectApplicationInput): Promise<unknown> { return { code: null } },
   async listProjects(): Promise<Project[]> { return [] },
+  async listPersonnel(): Promise<PersonnelRecord[]> { return [] },
 
   // ---- M2 问题跟踪 ----
   async listIssues(_query?: Record<string, unknown>): Promise<IssueList> { return { list: [], total: 0, page: 1, pageSize: 50 } },
@@ -177,6 +186,10 @@ export const api = {
     ? mock.listProjects()
     : request<Project[]>('/archives/projects', { query: scopeQuery() }),
 
+  listPersonnel: (): Promise<PersonnelRecord[]> => USE_MOCK
+    ? mock.listPersonnel()
+    : request<PersonnelRecord[]>('/archives/personnel', { query: scopeQuery() }),
+
   // ---------- M2 问题跟踪 ----------
   // GET /api/issues —— 响应为分页对象 {list,total,page,pageSize}。
   listIssues: (query: Record<string, unknown> = {}): Promise<IssueList> => USE_MOCK
@@ -236,9 +249,9 @@ export const api = {
     : platform.requestSubscribe(templateId),
 
   // ---------- M3 项目计划 + 负载矩阵 ----------
-  listPlans: (project?: string): Promise<Plan[]> => USE_MOCK
-    ? mock.listPlans(project)
-    : request<Plan[]>('/project-plans', { query: { project: project || tokens.loginProject } }),
+  listPlans: (project?: string | null): Promise<Plan[]> => USE_MOCK
+    ? mock.listPlans(project || undefined)
+    : request<Plan[]>('/project-plans', { query: project ? { project } : {} }),
 
   savePlan: (plan: Plan): Promise<Plan> => USE_MOCK
     ? mock.savePlan(plan)

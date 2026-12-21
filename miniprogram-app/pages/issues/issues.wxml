@@ -33,7 +33,7 @@
       <view wx:for="{{formFields}}" wx:key="key" class="form-field">
         <view class="form-label">{{item.label}}{{item.required ? ' *' : ''}}</view>
         <picker wx:if="{{item.options.length}}" mode="selector" range="{{item.options}}" range-key="label" value="{{item.optionIndex}}" data-key="{{item.key}}" data-index="{{index}}" bindchange="onFormPicker" disabled="{{formMode === 'view'}}">
-          <view class="picker">{{item.value || '请选择'}}</view>
+          <view class="picker">{{item.valueLabel || item.value || '请选择'}}</view>
         </picker>
         <switch wx:elif="{{item.type === 'boolean'}}" checked="{{item.value}}" data-key="{{item.key}}" data-index="{{index}}" bindchange="onFormSwitch" disabled="{{formMode === 'view'}}" />
         <textarea wx:elif="{{item.key === 'desc' || item.key === 'solution' || item.type === 'textarea'}}" class="input" value="{{item.value}}" data-key="{{item.key}}" data-index="{{index}}" bindinput="onFormInput" disabled="{{formMode === 'view'}}" placeholder=" " />
