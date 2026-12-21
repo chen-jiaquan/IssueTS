@@ -3,7 +3,6 @@ const app = getApp()
 
 const ALL = { code: '', label: '全部' }
 const PAGE_SIZE = 10
-const TABS = ['全部', '问题', '计划', '手工']
 const PRIORITY_OPTIONS = [
   { value: 'C', label: 'C 关键' },
   { value: 'H', label: 'H 高' },
@@ -49,13 +48,11 @@ Page({
     manualTodos: [],
     expanded: false,
     moreLabel: '',
+    totalCount: 0,
     owners: [ALL],
     projects: [ALL],
     ownerIndex: 0,
     projectIndex: 0,
-    tabs: TABS,
-    activeTab: '全部',
-    counts: { 全部: 0, 问题: 0, 计划: 0, 手工: 0 },
     message: '',
     optionMessage: '',
     hasToken: false,
@@ -137,10 +134,6 @@ Page({
     this.setData({ projectIndex: Number(e.detail.value) })
     this.loadTodos()
   },
-  onTab(e) {
-    this.setData({ activeTab: e.currentTarget.dataset.tab, expanded: false })
-    this.applyRows(this.data.todos)
-  },
   selectedOwner() {
     const item = this.data.owners[this.data.ownerIndex]
     return item && item.code ? item.code : ''
@@ -168,17 +161,13 @@ Page({
   applyRows(list) {
     // 与 web 一致：已完成的手工待办不在聚合列表中展示
     const rows = list.filter((row) => !(typeOf(row) === '手工' && !!row.done))
-    const counts = { 全部: rows.length, 问题: 0, 计划: 0, 手工: 0 }
-    rows.forEach((row) => { counts[typeOf(row)] += 1 })
-    const tab = this.data.activeTab
-    const filtered = tab === '全部' ? rows : rows.filter((row) => typeOf(row) === tab)
     const expanded = this.data.expanded
     this.setData({
       todos: list,
-      counts,
-      visibleTodos: expanded ? filtered : filtered.slice(0, PAGE_SIZE),
+      totalCount: rows.length,
+      visibleTodos: expanded ? rows : rows.slice(0, PAGE_SIZE),
       expanded,
-      moreLabel: filtered.length > PAGE_SIZE ? `详细（还有 ${filtered.length - PAGE_SIZE} 条）` : '',
+      moreLabel: rows.length > PAGE_SIZE ? `详细（还有 ${rows.length - PAGE_SIZE} 条）` : '',
     })
   },
   toggleExpand() {
@@ -340,27 +329,6 @@ Page({
       this.loadTodos()
     }).catch((err) => {
       this.setData({ formMessage: `保存失败：${err.message}` })
-    })
-  },
-  deleteRow(e) {
-    if (!this.data.canEditTodo) { wx.showToast({ title: '无待办编辑权限', icon: 'none' }); return }
-    const row = e.currentTarget.dataset.row
-    if (!row || typeOf(row) !== '手工') return
-    const id = row.id || row.ref
-    if (!id) { wx.showToast({ title: '该待办缺少编号，无法删除', icon: 'none' }); return }
-    wx.showModal({
-      title: '删除待办',
-      content: `确认删除「${row.text || row.title || '未命名待办'}」？`,
-      success: (res) => {
-        if (!res.confirm) return
-        request(`/todos/${id}`, { method: 'DELETE' }).then(() => {
-          wx.showToast({ title: '已删除', icon: 'success' })
-          this.loadOptions()
-          this.loadTodos()
-        }).catch((err) => {
-          this.setData({ message: `删除失败：${err.message}` })
-        })
-      },
     })
   },
 })

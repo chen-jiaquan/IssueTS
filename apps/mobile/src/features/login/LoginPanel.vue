@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { reactive, ref, onMounted } from 'vue'
+import { computed, reactive, ref, onMounted, watch } from 'vue'
 import { api, USE_MOCK, tokens, logout, ApiError } from '../../core/api'
-import type { LoginInput, RegistrationInput, ProjectApplicationInput } from '../../core/api'
+import type { LoginInput, RegistrationInput, ProjectApplicationInput, Project } from '../../core/api'
 type Mode = 'login' | 'register' | 'apply'
 const mode = ref<Mode>('login')
 const message = ref('')
@@ -20,6 +20,61 @@ const changePwd = reactive({ old_password: '', new_password: '' })
 const needChangePwd = ref(false)
 
 const options = ref<{ roles: Array<{ code: string; name: string }>; projects: Array<{ code: string; name: string; company_name?: string }> }>({ roles: [], projects: [] })
+
+// 登录可选项目/公司：与 web 一致，账号密码就绪后按人员匹配，项目按公司过滤。
+const credentialsReady = computed(() => Boolean(login.username.trim() && login.password))
+const loginProjectOptions = ref<Project[]>([])
+const loginCompanyOptions = computed(() =>
+  [...new Set(loginProjectOptions.value.map((p) => String(p.company_name || '').trim()).filter(Boolean))])
+const filteredLoginProjects = computed(() =>
+  login.company
+    ? loginProjectOptions.value.filter((p) => String(p.company_name || '').trim() === login.company)
+    : loginProjectOptions.value)
+const loginOptionsMessage = ref('')
+let lastOptionsKey = ''
+let optionsTimer: ReturnType<typeof setTimeout> | null = null
+
+async function loadLoginProjects(): Promise<void> {
+  const username = login.username.trim()
+  const password = login.password
+  if (!username || !password) {
+    loginProjectOptions.value = []
+    loginOptionsMessage.value = ''
+    return
+  }
+  const key = `${username}\u0000${password}`
+  if (key === lastOptionsKey) return
+  lastOptionsKey = key
+  try {
+    const list = await api.loginProjects({ username, password })
+    loginProjectOptions.value = Array.isArray(list) ? list : []
+    if (login.company && !loginCompanyOptions.value.includes(login.company)) login.company = ''
+    if (!login.company && login.project) {
+      const selected = loginProjectOptions.value.find((p) => p.code === login.project)
+      if (selected?.company_name) login.company = String(selected.company_name).trim()
+    }
+    if (login.project && !loginProjectOptions.value.some((p) => p.code === login.project)) login.project = ''
+    loginOptionsMessage.value = loginProjectOptions.value.length
+      ? `已匹配 ${loginCompanyOptions.value.length} 家公司 / ${loginProjectOptions.value.length} 个项目`
+      : '该账号暂无可选项目'
+  } catch (err) {
+    loginProjectOptions.value = []
+    loginOptionsMessage.value = `可选项目加载失败：${(err as Error).message}`
+  }
+}
+watch(() => [login.username, login.password], () => {
+  if (optionsTimer) clearTimeout(optionsTimer)
+  optionsTimer = setTimeout(() => { void loadLoginProjects() }, 300)
+})
+watch(() => login.company, () => {
+  if (login.project && !filteredLoginProjects.value.some((p) => p.code === login.project)) login.project = ''
+})
+function onLoginProjectChange(): void {
+  if (!login.company && login.project) {
+    const selected = loginProjectOptions.value.find((p) => p.code === login.project)
+    if (selected?.company_name) login.company = String(selected.company_name).trim()
+  }
+}
 
 async function refreshOptions() {
   try {
@@ -138,10 +193,17 @@ async function doApply() {
     </div>
 
     <div v-if="mode === 'login'" class="form">
-      <input v-model="login.username" placeholder="用户名" />
+      <input v-model="login.username" placeholder="用户编码或姓名" />
       <input v-model="login.password" type="password" placeholder="密码" />
-      <input v-model="login.project" placeholder="项目编码（可选）" />
-      <input v-model="login.company" placeholder="公司名称（可选）" />
+      <select v-model="login.company" :disabled="!credentialsReady">
+        <option value="">{{ credentialsReady ? '请选择公司（管理员可不选）' : '输入编码/姓名和密码后选择公司' }}</option>
+        <option v-for="name in loginCompanyOptions" :key="name" :value="name">{{ name }}</option>
+      </select>
+      <select v-model="login.project" :disabled="!credentialsReady" @change="onLoginProjectChange">
+        <option value="">{{ credentialsReady ? '请选择项目（管理员可不选）' : '输入编码/姓名和密码后选择项目' }}</option>
+        <option v-for="p in filteredLoginProjects" :key="p.code" :value="p.code">{{ p.code }} {{ p.name }}</option>
+      </select>
+      <p v-if="loginOptionsMessage" class="panel-note">{{ loginOptionsMessage }}</p>
       <button :disabled="busy" @click="doLogin(false)">登录</button>
     </div>
 

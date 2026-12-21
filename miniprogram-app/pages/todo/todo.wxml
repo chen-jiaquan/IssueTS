@@ -13,13 +13,10 @@
       <button wx:if="{{canEditTodo}}" class="btn" bindtap="openCreate">新增手工待办</button>
     </view>
     <view class="sub" style="margin-top:12rpx">{{optionMessage}}</view>
-    <view class="sub" style="margin-top:12rpx">共 {{counts[activeTab]}} 条 · {{message}}</view>
+    <view class="sub" style="margin-top:12rpx">共 {{totalCount}} 条 · {{message}}</view>
   </view>
 
   <view class="card">
-    <view class="tabs">
-      <button wx:for="{{tabs}}" wx:key="*this" class="tab {{activeTab === item ? 'tab--active' : ''}}" data-tab="{{item}}" bindtap="onTab">{{item}}（{{counts[item]}}）</button>
-    </view>
     <view wx:if="{{!visibleTodos.length}}" class="empty">暂无待办</view>
     <view wx:for="{{visibleTodos}}" wx:key="index" class="list-item">
       <view class="list-title">#{{item.ref_no || item.ref_code || item.ref || '—'}} {{item.title || item.text || '未命名待办'}}</view>
@@ -28,7 +25,6 @@
         <button class="btn btn-mini" data-row="{{item}}" bindtap="viewRecord">查看</button>
         <block wx:if="{{canEditTodo && (item.type === '手工' || (!item.type && item.source !== 'issue' && item.source !== 'plan'))}}">
           <button class="btn btn-secondary btn-mini" data-row="{{item}}" bindtap="openEdit">编辑</button>
-          <button class="btn btn-secondary btn-mini" data-row="{{item}}" bindtap="deleteRow">删除</button>
         </block>
       </view>
     </view>

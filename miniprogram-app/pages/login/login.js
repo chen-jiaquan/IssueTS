@@ -1,9 +1,18 @@
 const { request, saveAuth } = require('../../utils/api')
 const app = getApp()
 
+const ALL = ''
+
 Page({
   data: {
-    username: '', password: '', project: '',
+    username: '', password: '', company: '', project: '',
+    companyOptions: [],
+    projectOptions: [],
+    filteredProjects: [],
+    companyIndex: 0,
+    projectIndex: 0,
+    optionsLoading: false,
+    optionsMessage: '',
     apiBase: app.globalData.apiBase,
     loading: false, message: '',
   },
@@ -14,9 +23,96 @@ Page({
       this.setData({ apiBase: base })
     }
   },
-  onUsername(e) { this.setData({ username: e.detail.value }) },
-  onPassword(e) { this.setData({ password: e.detail.value }) },
-  onProject(e) { this.setData({ project: e.detail.value }) },
+  scheduleOptions() {
+    if (this.optionsTimer) clearTimeout(this.optionsTimer)
+    this.optionsTimer = setTimeout(() => this.loadOptions(), 300)
+  },
+  loadOptions() {
+    const username = String(this.data.username || '').trim()
+    const password = this.data.password || ''
+    if (!username || !password) {
+      this.setData({
+        companyOptions: [], projectOptions: [], filteredProjects: [],
+        companyIndex: 0, projectIndex: 0, optionsMessage: '',
+      })
+      return
+    }
+    this.setData({ optionsLoading: true, optionsMessage: '可选项目加载中…' })
+    request('/auth/login-projects', {
+      method: 'POST',
+      auth: false,
+      data: { username, password },
+    }).then((data) => {
+      const list = Array.isArray(data) ? data : []
+      const companyOptions = [...new Set(list.map((p) => String(p.company_name || '').trim()).filter(Boolean))]
+      let company = String(this.data.company || '')
+      let project = String(this.data.project || '')
+      if (company && !companyOptions.includes(company)) company = ''
+      const filtered = company ? list.filter((p) => String(p.company_name || '').trim() === company) : list
+      if (!company && project) {
+        const selected = list.find((p) => String(p.code || '') === project)
+        if (selected && String(selected.company_name || '').trim()) {
+          company = String(selected.company_name).trim()
+        }
+      }
+      const filteredAfter = company ? list.filter((p) => String(p.company_name || '').trim() === company) : list
+      if (project && !filteredAfter.some((p) => String(p.code || '') === project)) project = ''
+      const companyIndex = Math.max(0, companyOptions.indexOf(company))
+      const projectIndex = Math.max(0, filteredAfter.findIndex((p) => String(p.code || '') === project))
+      this.setData({
+        companyOptions,
+        projectOptions: list,
+        filteredProjects: filteredAfter.map((p) => Object.assign({}, p, {
+          label: `${p.code || ''} ${p.name || p.code || ''}`.trim(),
+        })),
+        company,
+        project,
+        companyIndex,
+        projectIndex,
+        optionsLoading: false,
+        optionsMessage: list.length ? `已匹配 ${companyOptions.length} 家公司 / ${list.length} 个项目` : '该账号暂无可选项目',
+      })
+    }).catch((err) => {
+      this.setData({
+        companyOptions: [], projectOptions: [], filteredProjects: [],
+        companyIndex: 0, projectIndex: 0,
+        optionsLoading: false,
+        optionsMessage: `可选项目加载失败：${err.message}`,
+      })
+    })
+  },
+  onUsername(e) {
+    this.setData({ username: e.detail.value })
+    this.scheduleOptions()
+  },
+  onPassword(e) {
+    this.setData({ password: e.detail.value })
+    this.scheduleOptions()
+  },
+  onCompany(e) {
+    const index = Number(e.detail.value)
+    const company = this.data.companyOptions[index] || ALL
+    const filtered = (company
+      ? this.data.projectOptions.filter((p) => String(p.company_name || '').trim() === company)
+      : this.data.projectOptions)
+      .map((p) => Object.assign({}, p, { label: `${p.code || ''} ${p.name || p.code || ''}`.trim() }))
+    const project = this.data.project && filtered.some((p) => String(p.code || '') === this.data.project)
+      ? this.data.project : ''
+    this.setData({
+      company, companyIndex: index, filteredProjects: filtered, project,
+      projectIndex: Math.max(0, filtered.findIndex((p) => String(p.code || '') === project)),
+    })
+  },
+  onProject(e) {
+    const index = Number(e.detail.value)
+    const selected = this.data.filteredProjects[index]
+    const project = selected ? String(selected.code || '') : ''
+    let company = this.data.company
+    if (project && !company && selected && String(selected.company_name || '').trim()) {
+      company = String(selected.company_name).trim()
+    }
+    this.setData({ project, projectIndex: index, company })
+  },
   onApiBase(e) { this.setData({ apiBase: e.detail.value }) },
   saveApiBase() {
     const base = this.data.apiBase.trim().replace(/\/$/, '')
@@ -26,15 +122,22 @@ Page({
     this.setData({ apiBase: base, message: '基址已保存' })
   },
   doLogin() {
-    const { username, password, project } = this.data
+    const { username, password, project, company } = this.data
     if (!username.trim() || !password) { this.setData({ message: '请填写用户名和密码' }); return }
     this.setData({ loading: true, message: '' })
     request('/auth/login', {
       method: 'POST',
       auth: false,
-      data: { username: username.trim(), password, project: project.trim() || null, forceLogout: false },
+      data: {
+        username: username.trim(), password,
+        project: project.trim() || null,
+        company: company.trim() || null,
+        forceLogout: false,
+      },
     }).then((data) => {
       saveAuth(data || {})
+      app.globalData.loginCompany = company.trim() || ''
+      wx.setStorageSync('login_company', app.globalData.loginCompany)
       this.setData({ loading: false, message: '登录成功' })
       wx.showToast({ title: '登录成功', icon: 'success' })
       setTimeout(() => wx.switchTab({ url: '/pages/index/index' }), 500)
@@ -50,14 +153,21 @@ Page({
     })
   },
   forceLogin() {
-    const { username, password, project } = this.data
+    const { username, password, project, company } = this.data
     this.setData({ loading: true })
     request('/auth/login', {
       method: 'POST',
       auth: false,
-      data: { username: username.trim(), password, project: project.trim() || null, forceLogout: true },
+      data: {
+        username: username.trim(), password,
+        project: project.trim() || null,
+        company: company.trim() || null,
+        forceLogout: true,
+      },
     }).then((data) => {
       saveAuth(data || {})
+      app.globalData.loginCompany = company.trim() || ''
+      wx.setStorageSync('login_company', app.globalData.loginCompany)
       this.setData({ loading: false, message: '强制下线并登录成功' })
       setTimeout(() => wx.switchTab({ url: '/pages/index/index' }), 500)
     }).catch((err) => {

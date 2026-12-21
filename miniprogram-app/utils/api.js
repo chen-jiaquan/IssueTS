@@ -59,9 +59,11 @@ function saveAuth(data) {
 function clearAuth() {
   app.globalData.accessToken = ''
   app.globalData.loginProject = ''
+  app.globalData.loginCompany = ''
   app.globalData.user = null
   wx.removeStorageSync('access_token')
   wx.removeStorageSync('login_project')
+  wx.removeStorageSync('login_company')
   wx.removeStorageSync('user')
 }
 

@@ -5,6 +5,7 @@ App({
     apiBase: 'http://127.0.0.1:3000/api',
     accessToken: '',
     loginProject: '',
+    loginCompany: '',
     user: null,
   },
   onLaunch() {
@@ -12,9 +13,11 @@ App({
     if (base) this.globalData.apiBase = base
     const token = wx.getStorageSync('access_token')
     const project = wx.getStorageSync('login_project')
+    const company = wx.getStorageSync('login_company')
     const user = wx.getStorageSync('user')
     if (token) this.globalData.accessToken = token
     if (project) this.globalData.loginProject = project
+    if (company) this.globalData.loginCompany = company
     if (user) this.globalData.user = user
   },
 })

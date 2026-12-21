@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 待办聚合清单（手机端）：全部 / 问题 / 计划 / 手工 页签，负责人与项目筛选，逾期高亮。
-// 窄屏适配：卡片布局 + 横向滚动页签；已完成的手工待办不展示。
+// 待办聚合清单（手机端）：负责人与项目筛选，逾期高亮。
+// 窄屏适配：卡片布局；已完成的手工待办不展示。
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, extendedApi } from '../../core/api'
 import type { MobileNavigationRequest } from '../../core/navigation'
@@ -8,12 +8,10 @@ import { manualTodoId, todoTargetId } from '../../core/navigation'
 import { platform } from '../../platform'
 import type { AggregatedTodo } from '../../core/dto'
 
-type Tab = '全部' | '问题' | '计划' | '手工'
 type PersonOption = { value: string; label: string }
 
 const emit = defineEmits<{ (e: 'navigate', payload: MobileNavigationRequest): void }>()
 
-const TABS: Tab[] = ['全部', '问题', '计划', '手工']
 const PRIOS: NonNullable<AggregatedTodo['prio']>[] = ['C', 'H', 'M', 'L']
 const PAGE_SIZE = 10
 
@@ -37,7 +35,6 @@ const expanded = ref(false)
 const manualDetail = ref<AggregatedTodo | null>(null)
 const rows = ref<AggregatedTodo[]>([])
 const manualTodos = ref<AggregatedTodo[]>([])
-const activeTab = ref<Tab>('全部')
 
 const editOpen = ref(false)
 const editingId = ref<string | number | null>(null)
@@ -150,14 +147,7 @@ function isHidden(row: AggregatedTodo): boolean {
 }
 
 const allRows = computed(() => rows.value.filter((r) => !isHidden(r)))
-const counts = computed(() => {
-  const c: Record<Tab, number> = { 全部: allRows.value.length, 问题: 0, 计划: 0, 手工: 0 }
-  for (const row of allRows.value) c[normalizeType(row)] += 1
-  return c
-})
-const unpagedRows = computed(() => activeTab.value === '全部'
-  ? allRows.value
-  : allRows.value.filter((r) => normalizeType(r) === activeTab.value))
+const unpagedRows = computed(() => allRows.value)
 const visibleRows = computed(() => expanded.value ? unpagedRows.value : unpagedRows.value.slice(0, PAGE_SIZE))
 const moreLabel = computed(() => unpagedRows.value.length > PAGE_SIZE
   ? `详细（还有 ${unpagedRows.value.length - PAGE_SIZE} 条）`
@@ -310,28 +300,6 @@ async function saveEdit(): Promise<void> {
     fail('待办保存', e)
   }
 }
-async function removeRow(row: AggregatedTodo): Promise<void> {
-  if (!canEditTodo()) {
-    note('当前账号无待办编辑权限')
-    return
-  }
-  if (normalizeType(row) !== '手工') {
-    note('仅手工待办可在此删除')
-    return
-  }
-  const id = manualTodoId(row)
-  if (id === undefined || id === null) {
-    note('该待办缺少编号，无法删除')
-    return
-  }
-  try {
-    await extendedApi.deleteTodo(id)
-    note('待办已删除')
-    await load()
-  } catch (e) {
-    fail('待办删除', e)
-  }
-}
 
 onMounted(() => { void load(); void loadOptions() })
 </script>
@@ -360,17 +328,6 @@ onMounted(() => { void load(); void loadOptions() })
       <button v-if="canEditTodo()" @click="openCreate">新增手工待办</button>
     </div>
 
-    <!-- 页签带计数，横向滚动 -->
-    <div class="m7-tabs m7-scroll-x">
-      <button
-        v-for="t in TABS"
-        :key="t"
-        class="m7-tab"
-        :class="{ 'm7-tab--active': activeTab === t }"
-        @click="activeTab = t"
-      >{{ t }}（{{ counts[t] }}）</button>
-    </div>
-
     <p class="panel-note">逾期高亮：截止日期早于今天且未完成。已完成的手工待办不展示。默认显示前 {{ PAGE_SIZE }} 条，点「详细」展开全部。</p>
     <p v-if="loading" class="m2-empty">加载中…</p>
     <p v-else-if="!visibleRows.length" class="m2-empty">暂无符合条件的待办事项。</p>
@@ -396,7 +353,6 @@ onMounted(() => { void load(); void loadOptions() })
       <div class="m2-actions">
         <button @click="viewRow(row)">查看</button>
         <button v-if="canEditTodo() && normalizeType(row) === '手工'" @click="openEdit(row)">编辑</button>
-        <button v-if="canEditTodo() && normalizeType(row) === '手工'" @click="removeRow(row)">删除</button>
       </div>
     </div>
 
@@ -462,10 +418,6 @@ onMounted(() => { void load(); void loadOptions() })
 .m7-filters select { width: 100%; }
 .m7-more { width: 100%; margin: 4px 0 8px; padding: 8px; font-size: 13px; }
 
-.m7-scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.m7-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border, #eef0f3); margin: 8px 0; }
-.m7-tab { flex: 0 0 auto; border: 0; background: transparent; padding: 8px 10px; font-size: 13px; color: var(--muted, #6b7280); white-space: nowrap; border-bottom: 2px solid transparent; }
-.m7-tab--active { color: var(--accent, #2563eb); border-bottom-color: var(--accent, #2563eb); font-weight: 600; }
 
 .m7-card { border: 1px solid var(--border, #e5e7eb); border-left: 3px solid var(--border, #d1d5db); border-radius: 6px; padding: 8px; margin-bottom: 8px; background: var(--surface, #fff); }
 .m7-card--overdue { border-left-color: var(--red, #dc2626); background: rgba(239, 68, 68, .12); }

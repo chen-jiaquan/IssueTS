@@ -134,8 +134,15 @@ if (failures.length === 0) {
   for (const token of ['listProjects', 'homeAlerts', 'listNotices', 'listAggregatedTodos', 'toggleMeetingFlag']) {
     if (!home.includes(token)) failures.push(`HomePanel 缺少：${token}`)
   }
-  for (const token of ['listAggregatedTodos', 'createTodo', 'updateTodo', 'deleteTodo', 'owner_code', 'start_date', 'meeting_board', 'DASH_TODO']) {
+  for (const token of ['listAggregatedTodos', 'createTodo', 'updateTodo', 'owner_code', 'start_date', 'meeting_board', 'DASH_TODO']) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少：${token}`)
+  }
+  const miniTodoJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.js'), 'utf8')
+  if (todo.includes('const TABS') || todo.includes('activeTab') || todo.includes('removeRow')) {
+    failures.push('TodoPanel 仍保留分类页签或删除按钮')
+  }
+  if (miniTodoJs.includes('TABS') || miniTodoJs.includes('activeTab') || miniTodoJs.includes('deleteRow')) {
+    failures.push('小程序待办仍保留分类页签或删除按钮')
   }
   const archiveTabs = ['projects', 'products', 'personnel', 'dict-items', 'custom-fields', 'notice-types', 'todo-prios', 'required-fields', 'plan-calendar']
   for (const tab of archiveTabs) if (!archives.includes(tab)) failures.push(`ArchivesPanel 缺少页签：${tab}`)

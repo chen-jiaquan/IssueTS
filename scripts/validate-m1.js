@@ -42,6 +42,10 @@ if (failures.length === 0) {
   for (const token of ['forceLogoutAndLogin', '强制下线并登录', 'needChangePwd', 'cancelChangePassword', 'doRegister', 'doApply', 'registrationOptions', 'options.roles']) {
     if (!login.includes(token)) failures.push(`LoginPanel 缺少：${token}`)
   }
+  // 登录页项目/公司按人员匹配下拉（对齐 web LoginView）。
+  for (const token of ['loadLoginProjects', 'loginCompanyOptions', 'filteredLoginProjects', 'credentialsReady', 'api.loginProjects({ username, password })']) {
+    if (!login.includes(token)) failures.push(`LoginPanel 缺少：${token}`)
+  }
   if (!auth.includes('40301')) failures.push('auth 缺少强制改密错误码')
 }
 
