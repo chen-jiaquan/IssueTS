@@ -287,6 +287,26 @@ function openCreate(): void {
   createOpen.value = true
 }
 
+// 与 web 一致：登记时切换项目后，按新项目重算人员/字典候选，并清掉不再可选的历史填写。
+watch(() => newValues.project, (project) => {
+  if (!createOpen.value) return
+  const projectList = activeProjects()
+  for (const key of PERSON_KEYS) {
+    const codeKey = `${key}_code`
+    const allowed = personnelOptionsFor(project, fieldConfig.value.personnel, projectList)
+    if (newValues[codeKey] && !allowed.some((o) => String(o.value) === String(newValues[codeKey]))) {
+      newValues[codeKey] = ''
+      newValues[key] = ''
+    }
+  }
+  for (const key of Object.keys(fieldConfig.value.dicts)) {
+    if (newValues[key] && !fieldOptions({ key }, newValues).some((o) => String(o.value) === String(newValues[key]))) {
+      newValues[key] = ''
+    }
+  }
+  createFields.value = buildFields(newValues as Record<string, unknown>)
+})
+
 async function submitCreate(): Promise<void> {
   const body = payloadFrom(createFields.value, newValues)
   if (!body.project || !body.desc || !body.priority || !body.status) {

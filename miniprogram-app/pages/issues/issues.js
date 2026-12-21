@@ -362,7 +362,43 @@ Page({
       [`formFields[${index}].optionIndex`]: optionIndex,
     }
     if (PERSON_KEYS.includes(key)) updates[`form.${key}_code`] = option.value
+    const nextForm = Object.assign({}, this.data.form, { [key]: option.value })
+    if (PERSON_KEYS.includes(key)) nextForm[`${key}_code`] = option.value
+    if (key === 'project') {
+      const allowed = personnelOptionsFor(option.value, this.data.personnel, this.data.configProjects)
+      PERSON_KEYS.forEach((personKey) => {
+        const codeKey = `${personKey}_code`
+        if (nextForm[codeKey] && !allowed.some((o) => String(o.value) === String(nextForm[codeKey]))) {
+          updates[`form.${codeKey}`] = ''
+          updates[`form.${personKey}`] = ''
+          nextForm[codeKey] = ''
+          nextForm[personKey] = ''
+        }
+      })
+      Object.keys(this.data.dicts || {}).forEach((dictKey) => {
+        const candidates = this.fieldOptions({ key: dictKey }, { project: option.value })
+        if (nextForm[dictKey] && !candidates.some((o) => String(o.value) === String(nextForm[dictKey]))) {
+          updates[`form.${dictKey}`] = ''
+          nextForm[dictKey] = ''
+        }
+      })
+    }
     this.setData(updates)
+    if (key === 'project') {
+      const rebuilt = this.buildFields({ project: option.value })
+      const fields = this.data.formFields.map((f, i) => {
+        const match = rebuilt.fields.find((r) => r.key === f.key)
+        const options = match ? match.options : f.options
+        const current = i === index ? option.value : nextForm[f.key]
+        const optionIndex = options.findIndex((o) => String(o.value) === String(current))
+        return Object.assign({}, f, {
+          options,
+          optionIndex: optionIndex >= 0 ? optionIndex : 0,
+          valueLabel: optionIndex >= 0 ? options[optionIndex].label : (current ? String(current) : ''),
+        })
+      })
+      this.setData({ formFields: fields })
+    }
   },
   onFormSwitch(e) {
     const { key, index } = e.currentTarget.dataset
