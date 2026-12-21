@@ -149,11 +149,11 @@ if (failures.length === 0) {
   for (const token of ['listAggregatedTodos', 'createTodo', 'updateTodo', 'owner_code', 'start_date', 'meeting_board', 'DASH_TODO']) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少：${token}`)
   }
-  for (const token of ["reactive({ project: '', code: '', owner: '' })", 'query.code', 'displayCode(row)', "mode: 'edit'", '编号 {{ displayCode(row) }}']) {
+  for (const token of ["reactive({ project: '', code: '', owner: '' })", 'query.code', 'displayCode(row)', 'matchesCode(row', '未找到编号', "mode: 'edit'", '编号 {{ displayCode(row) }}']) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少编号筛选/业务编号/编辑入口：${token}`)
   }
   const miniTodoJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.js'), 'utf8')
-  for (const token of ['onCode', 'query.code', 'displayCode', "mode: 'edit'", '编号 {{item.displayCode}}']) {
+  for (const token of ['onCode', 'query.code', 'displayCode', 'matchesCode', '未找到编号', "mode: 'edit'", '编号 {{item.displayCode}}']) {
     if (!miniTodoJs.includes(token) && !fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.wxml'), 'utf8').includes(token)) {
       failures.push(`小程序待办缺少编号筛选/业务编号/编辑入口：${token}`)
     }

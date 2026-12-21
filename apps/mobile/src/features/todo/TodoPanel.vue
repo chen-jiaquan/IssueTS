@@ -140,6 +140,12 @@ function dueOf(row: AggregatedTodo): string {
 function displayCode(row: AggregatedTodo): string {
   return field(row, 'ref_code') || field(row, 'ref_no') || field(row, 'ref') || field(row, 'id') || '—'
 }
+function matchesCode(row: AggregatedTodo, code: string): boolean {
+  const needle = code.trim().toLowerCase()
+  if (!needle) return true
+  return ['ref_code', 'ref_no', 'ref', 'id']
+    .some((key) => field(row, key).toLowerCase().includes(needle))
+}
 function isOverdue(row: AggregatedTodo): boolean {
   const due = dueOf(row)
   return !!due && due < today() && !row.done
@@ -191,9 +197,14 @@ async function load(): Promise<void> {
       extendedApi.listAggregatedTodos(query),
       extendedApi.listTodos(),
     ])
-    rows.value = Array.isArray(agg) ? agg : []
+    const code = filters.code.trim()
+    const aggRows = Array.isArray(agg) ? agg : []
+    // 后端未重启到支持 code 的版本时也按同一口径本地兜底过滤。
+    rows.value = code ? aggRows.filter((row) => matchesCode(row, code)) : aggRows
     manualTodos.value = Array.isArray(manual) ? manual : []
-    note(`已加载 ${rows.value.length} 条待办`)
+    note(code
+      ? (rows.value.length ? `编号 ${code} 命中 ${rows.value.length} 条` : `未找到编号 ${code} 的待办`)
+      : `已加载 ${rows.value.length} 条待办`)
   } catch (e) {
     fail('待办加载', e)
   } finally {

@@ -40,6 +40,12 @@ function projectsOf(row) {
   if (Array.isArray(row.projects)) return row.projects.map(String)
   return row.project ? [String(row.project)] : []
 }
+function matchesCode(row, code) {
+  const needle = String(code || '').trim().toLowerCase()
+  if (!needle) return true
+  return [row.ref_code, row.ref_no, row.ref, row.id]
+    .some((value) => value !== undefined && value !== null && String(value).toLowerCase().includes(needle))
+}
 
 Page({
   data: {
@@ -158,9 +164,15 @@ Page({
     const code = String(this.data.code || '').trim()
     if (code) query.code = code
     request('/todos/aggregate', { query }).then((data) => {
+      // 后端未重启到支持 code 的版本时也按同一口径本地兜底过滤。
       const list = Array.isArray(data) ? data : []
-      this.applyRows(list)
-      this.setData({ message: '已加载' })
+      const filtered = code ? list.filter((row) => matchesCode(row, code)) : list
+      this.applyRows(filtered)
+      this.setData({
+        message: code
+          ? (filtered.length ? `编号 ${code} 命中 ${filtered.length} 条` : `未找到编号 ${code} 的待办`)
+          : '已加载',
+      })
     }).catch((err) => {
       this.setData({ message: `加载失败：${err.message}` })
     })
