@@ -46,12 +46,12 @@ if (failures.length === 0) {
   for (const token of ['listIssues', 'openDetail', 'detailOpen', '详情加载中', '请先登录后再查看问题', '详情加载失败', 'saveEdit', 'upload', 'subscribe', 'STATUS_CODES', 'PRIORITY_CODES', 'm2-text-filter', '输入描述或方案关键字', '输入单据编码或编号']) {
     if (!issue.includes(token)) failures.push(`IssuePanel 缺少：${token}`)
   }
-  for (const token of ['query.code', 'displayCode(row)', 'matchesCode(row', '未找到编号', "mode: 'edit'", '编号 {{ displayCode(row) }}']) {
+  for (const token of ['query.code', 'displayCode(row)', 'matchesCode(row', '未找到编号', "mode: 'edit'", '编号 {{ displayCode(row) }}', '@input="onCodeInput"', '@keyup.enter="loadNow"', 'ref="editPanel"', 'revealEditForm', 'scrollIntoView']) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少编号过滤/业务编号/编辑入口：${token}`)
   }
   const miniTodoJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.js'), 'utf8')
   const miniTodoWxml = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.wxml'), 'utf8')
-  for (const token of ['onCode', 'query.code', 'displayCode', 'matchesCode', '未找到编号', "mode: 'edit'"]) {
+  for (const token of ['onCode', 'query.code', 'displayCode', 'matchesCode', '未找到编号', "mode: 'edit'", '按编号过滤中…', 'clearTimeout(codeTimer)', 'codeTimer = setTimeout']) {
     if (!miniTodoJs.includes(token)) failures.push(`小程序待办缺少编号过滤/编辑入口：${token}`)
   }
   if (!miniTodoWxml.includes('编号 {{item.displayCode}}')) {

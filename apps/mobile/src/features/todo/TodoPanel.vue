@@ -390,15 +390,15 @@ onMounted(() => { void load(); void loadOptions() })
         </select>
       </label>
       <label>编号
-        <input v-model="filters.code" placeholder="业务编码 / 编号" @keyup.enter="load" />
+        <input v-model="filters.code" placeholder="业务编码 / 编号" @input="onCodeInput" @keyup.enter="loadNow" />
       </label>
       <label>负责人
         <select v-model="filters.owner" @change="loadNow">
           <option v-for="o in ownerOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
         </select>
       </label>
-      <button @click="load">筛选</button>
-      <button @click="load">刷新</button>
+      <button @click="loadNow">筛选</button>
+      <button @click="loadNow">刷新</button>
       <button v-if="canEditTodo()" @click="openCreate">新增手工待办</button>
     </div>
 
@@ -440,7 +440,7 @@ onMounted(() => { void load(); void loadOptions() })
     </div>
 
     <!-- 手工待办编辑表单：字段与 web HomeView 对话框一致 -->
-    <div v-if="editOpen" class="m2-detail m7-edit">
+    <div v-if="editOpen" ref="editPanel" class="m2-detail m7-edit">
       <div class="panel-title">{{ editingId === null ? '新增手工待办' : '编辑手工待办' }}</div>
       <label>内容 *<input v-model="editForm.text" maxlength="512" placeholder="请输入待办内容" /></label>
       <label>项目{{ editingId === null ? ' *' : '（可多选，留空为全员）' }}
@@ -500,7 +500,7 @@ onMounted(() => { void load(); void loadOptions() })
 .m7-prio { padding: 2px 6px; border-radius: 10px; background: rgba(var(--accent-rgb, 37, 99, 235), .12); color: var(--accent, #2563eb); }
 .m7-card-main { font-size: 13px; line-height: 1.5; }
 .m7-card-meta { font-size: 12px; color: var(--muted, #6b7280); margin-top: 2px; line-height: 1.5; }
-.m7-edit { margin-top: 12px; }
+.m7-edit { margin-top: 12px; scroll-margin-top: 12px; }
 .m7-edit label { font-size: 12px; }
 .m7-check { flex-direction: row !important; align-items: center; gap: 6px !important; }
 .m7-chips { display: flex; flex-wrap: wrap; gap: 6px; }

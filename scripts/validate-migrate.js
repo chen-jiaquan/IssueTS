@@ -154,7 +154,7 @@ if (failures.length === 0) {
   for (const token of ['listAggregatedTodos', 'createTodo', 'updateTodo', 'owner_code', 'start_date', 'meeting_board', 'DASH_TODO']) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少：${token}`)
   }
-  for (const token of ["reactive({ project: '', code: '', owner: '' })", 'query.code', 'displayCode(row)', 'matchesCode(row', '未找到编号', "mode: 'edit'", '编号 {{ displayCode(row) }}']) {
+  for (const token of ["reactive({ project: '', code: '', owner: '' })", 'query.code', 'displayCode(row)', 'matchesCode(row', '未找到编号', "mode: 'edit'", '编号 {{ displayCode(row) }}', '@input="onCodeInput"', '@keyup.enter="loadNow"', 'ref="editPanel"', 'revealEditForm', 'scrollIntoView']) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少编号筛选/业务编号/编辑入口：${token}`)
   }
   const miniTodoJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.js'), 'utf8')
@@ -164,7 +164,7 @@ if (failures.length === 0) {
   if (!miniTodoJs.includes("'/config/fields'") || !miniTodoJs.includes('mergeByCode')) {
     failures.push('小程序待办项目/负责人过滤未使用字段配置合并档案')
   }
-  for (const token of ['onCode', 'query.code', 'displayCode', 'matchesCode', '未找到编号', "mode: 'edit'", '编号 {{item.displayCode}}']) {
+  for (const token of ['onCode', 'query.code', 'displayCode', 'matchesCode', '未找到编号', "mode: 'edit'", '编号 {{item.displayCode}}', '按编号过滤中…', 'clearTimeout(codeTimer)', 'codeTimer = setTimeout']) {
     if (!miniTodoJs.includes(token) && !fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.wxml'), 'utf8').includes(token)) {
       failures.push(`小程序待办缺少编号筛选/业务编号/编辑入口：${token}`)
     }

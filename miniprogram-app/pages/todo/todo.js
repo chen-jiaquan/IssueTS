@@ -2,6 +2,7 @@ const { request, getToken } = require('../../utils/api')
 const app = getApp()
 
 const ALL = { code: '', label: '全部' }
+let codeTimer = null
 const PAGE_SIZE = 10
 const PRIORITY_OPTIONS = [
   { value: 'C', label: 'C 关键' },
@@ -154,8 +155,12 @@ Page({
     this.loadTodos()
   },
   onCode(e) {
-    this.setData({ code: e.detail.value })
-    this.loadTodos()
+    this.setData({ code: e.detail.value, message: '按编号过滤中…' })
+    if (codeTimer) clearTimeout(codeTimer)
+    codeTimer = setTimeout(() => {
+      codeTimer = null
+      this.loadTodos()
+    }, 300)
   },
   selectedOwner() {
     const item = this.data.owners[this.data.ownerIndex]
@@ -166,6 +171,7 @@ Page({
     return item && item.code ? item.code : ''
   },
   loadTodos() {
+    if (codeTimer) { clearTimeout(codeTimer); codeTimer = null }
     if (!getToken()) { this.setData({ message: '请先登录' }); return }
     this.setData({ message: '加载中…' })
     const owner = this.selectedOwner()
