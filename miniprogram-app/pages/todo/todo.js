@@ -36,6 +36,19 @@ function today() {
 function typeOf(row) {
   return row.type === '问题' || row.type === '计划' ? row.type : '手工'
 }
+function mergeByCode(...lists) {
+  const map = new Map()
+  for (const list of lists) {
+    for (const item of Array.isArray(list) ? list : []) {
+      const code = String(item && item.code || '').trim()
+      if (!code) continue
+      const key = code.toLowerCase()
+      const prev = map.get(key) || {}
+      map.set(key, { ...prev, ...item, code: prev.code || code })
+    }
+  }
+  return [...map.values()]
+}
 function projectsOf(row) {
   if (Array.isArray(row.projects)) return row.projects.map(String)
   return row.project ? [String(row.project)] : []
@@ -100,24 +113,23 @@ Page({
     }
     this.setData({ optionMessage: '筛选项加载中…' })
     Promise.all([
+      request('/config/fields', { query: { scope: 1 } }).catch(() => ({ personnel: [], projects: [] })),
       request('/archives/personnel', { query: {} }).catch(() => []),
       request('/archives/projects', { query: {} }).catch(() => []),
       request('/todos', { query: {} }).catch(() => []),
-    ]).then(([persons, projects, manual]) => {
-      const owners = [ALL].concat(
-        (Array.isArray(persons) ? persons : [])
-          .filter((item) => item.enabled !== false)
-          .map((item) => ({ code: item.code, label: item.name || item.code })),
-      )
-      const projectOptions = [ALL].concat(
-        (Array.isArray(projects) ? projects : [])
-          .map((item) => ({ code: item.code, label: item.name || item.code })),
-      )
+    ]).then(([cfg, persons, projects, manual]) => {
+      // 与 web TodoListView 对齐：字段配置为首选来源，档案明细补充公司名/项目成员/启用状态。
+      const allPersons = mergeByCode(
+        (cfg && cfg.personnel) || [],
+        (Array.isArray(persons) ? persons : []).filter((item) => item.enabled !== false),
+      ).filter((item) => item.code && item.name)
+      const allProjects = mergeByCode((cfg && cfg.projects) || [], projects)
+        .filter((item) => item.code)
+      const owners = [ALL].concat(allPersons.map((item) => ({ code: item.code, label: item.name || item.code })))
+      const projectOptions = [ALL].concat(allProjects.map((item) => ({ code: item.code, label: item.name || item.code })))
       const projectIndex = Math.max(0, projectOptions.findIndex((item) => item.code === (app.globalData.loginProject || '')))
       const formOwners = [{ value: '', label: '未分配' }].concat(
-        (Array.isArray(persons) ? persons : [])
-          .filter((item) => item.enabled !== false)
-          .map((item) => ({ value: item.code, label: item.name || item.code })),
+        allPersons.map((item) => ({ value: item.code, label: item.name || item.code })),
       )
       this.setData({
         owners,

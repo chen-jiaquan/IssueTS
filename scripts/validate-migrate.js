@@ -153,6 +153,12 @@ if (failures.length === 0) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少编号筛选/业务编号/编辑入口：${token}`)
   }
   const miniTodoJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.js'), 'utf8')
+  if (!todo.includes('api.issueFieldConfig()') || !todo.includes('mergeByCode')) {
+    failures.push('TodoPanel 项目/负责人过滤未使用字段配置合并档案')
+  }
+  if (!miniTodoJs.includes("'/config/fields'") || !miniTodoJs.includes('mergeByCode')) {
+    failures.push('小程序待办项目/负责人过滤未使用字段配置合并档案')
+  }
   for (const token of ['onCode', 'query.code', 'displayCode', 'matchesCode', '未找到编号', "mode: 'edit'", '编号 {{item.displayCode}}']) {
     if (!miniTodoJs.includes(token) && !fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.wxml'), 'utf8').includes(token)) {
       failures.push(`小程序待办缺少编号筛选/业务编号/编辑入口：${token}`)

@@ -2,7 +2,7 @@
 // 待办聚合清单（手机端）：负责人与项目筛选，逾期高亮。
 // 窄屏适配：卡片布局；已完成的手工待办不展示。
 import { computed, onMounted, reactive, ref } from 'vue'
-import { api, extendedApi } from '../../core/api'
+import { api, extendedApi, type IssueFieldConfig } from '../../core/api'
 import type { MobileNavigationRequest } from '../../core/navigation'
 import { manualTodoId, todoTargetId } from '../../core/navigation'
 import { platform } from '../../platform'
@@ -66,6 +66,20 @@ const canEditTodo = () => hasPerm('DASH_TODO')
 
 function trimText(v: unknown): string { return String(v ?? '').trim() }
 function lowerText(v: unknown): string { return trimText(v).toLowerCase() }
+type OptionMeta = { code?: string | null; name?: string; company_name?: string; projects?: string[]; enabled?: boolean }
+function mergeByCode<T extends { code?: string | null }>(...lists: Array<Array<T> | undefined | null>): T[] {
+  const map = new Map<string, T>()
+  for (const list of lists) {
+    for (const item of list || []) {
+      const code = trimText(item.code)
+      if (!code) continue
+      const key = lowerText(code)
+      const prev = map.get(key)
+      map.set(key, { ...(prev || {}), ...item, code: prev?.code || code } as T)
+    }
+  }
+  return [...map.values()]
+}
 function allPersonnel(): PersonOption[] {
   const map = new Map<string, PersonOption>()
   for (const p of personnelMeta.value) {
@@ -165,21 +179,24 @@ function toggleExpand(): void { expanded.value = !expanded.value }
 
 async function loadOptions(): Promise<void> {
   try {
-    const [persons, projects, me] = await Promise.all([
+    const emptyConfig: IssueFieldConfig = { fields: [], dicts: {}, personnel: [], projects: [], customFields: [] }
+    const [cfg, persons, projects, me] = await Promise.all([
+      api.issueFieldConfig().catch(() => emptyConfig),
       extendedApi.listArchive('personnel').catch(() => []),
       api.listProjects().catch(() => []),
       api.me().catch(() => null),
     ])
-    personnelMeta.value = (Array.isArray(persons) ? persons : []).map((p) => p as unknown as {
-      code?: string; name?: string; projects?: string[]; company_name?: string; enabled?: boolean
-    })
-    projectMeta.value = (Array.isArray(projects) ? projects : []).map((p) => ({
-      code: p.code, name: p.name, company_name: p.company_name,
-    }))
+    // 与 web TodoListView 对齐：字段配置为首选来源，档案明细补充公司名/项目成员/启用状态。
+    const enabledPersons = (Array.isArray(persons) ? persons : [])
+      .filter((p) => (p as OptionMeta).enabled !== false) as OptionMeta[]
+    personnelMeta.value = mergeByCode<OptionMeta>(cfg.personnel || [], enabledPersons)
+      .filter((p) => !!trimText(p.code) && !!trimText(p.name))
+    projectMeta.value = mergeByCode<OptionMeta>(cfg.projects || [], Array.isArray(projects) ? projects : [])
+      .filter((p) => !!trimText(p.code))
     profile.value = me
     ownerOptions.value = [{ value: '', label: '全部' }].concat(allPersonnel())
     projectOptions.value = [{ value: '', label: '全部' }].concat(
-      projectMeta.value.map((p) => ({ value: p.code, label: p.name || p.code })),
+      projectMeta.value.map((p) => ({ value: String(p.code), label: trimText(p.name) || String(p.code) })),
     )
   } catch (e) {
     fail('筛选项加载', e)
