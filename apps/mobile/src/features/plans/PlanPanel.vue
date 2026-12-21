@@ -1,14 +1,36 @@
 <script setup lang="ts">
 // 计划菜单：仅展示人员负载矩阵与对应过滤条件；项目/日期/配色口径与 web LoadMatrixView 对齐。
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, inject, onMounted, reactive, ref, watch } from 'vue'
 import { api, USE_MOCK, tokens, type IssueFieldConfig } from '../../core/api'
-import type { LoadMatrix, LoadMatrixCell, Plan, Project } from '../../core/dto'
+import { mobileNavigationKey, type MobileNavigationTarget } from '../../core/navigation'
+import type { CurrentUser, LoadMatrix, LoadMatrixCell, Plan, Project } from '../../core/dto'
 
 const projects = ref<Project[]>([])
 const selectedProjects = ref<string[]>([])
 const matrix = ref<LoadMatrix>({ project: null, persons: [], cols: [], matrix: {} })
 const message = ref('')
 const params = reactive({ from: '', to: '', granularity: 'month', dimension: 'owner' })
+const profile = ref<CurrentUser | null>(null)
+const planEditOpen = ref(false)
+const planEditLoading = ref(false)
+const planEditMessage = ref('')
+const planEditOriginal = ref<Plan | null>(null)
+const planEditForm = reactive({
+  id: '' as string | number,
+  project: '',
+  seq_no: '',
+  title: '',
+  owner: '',
+  owner_code: '',
+  status: '未开始',
+  start_date: '',
+  end_date: '',
+  hours: 0,
+  man_days: 0,
+  completion_rate: 0,
+  note: '',
+  meeting_board: false,
+})
 
 const projectParam = computed(() => selectedProjects.value.join(','))
 const projectLabel = computed(() => selectedProjects.value.length
@@ -56,6 +78,23 @@ const rows = computed(() => matrix.value.persons.map((person) => ({
 })))
 
 function note(text: string): void { message.value = text }
+function hasPerm(code: string): boolean {
+  const user = profile.value
+  if (user?.role_code === 'R01' || user?.role === '管理员') return true
+  const perms = user?.perms || []
+  const raw = user?.button_permissions as unknown
+  const buttons = Array.isArray(raw)
+    ? raw.map(String)
+    : Object.keys(raw || {}).filter((k) => !!(raw as Record<string, boolean>)[k])
+  return perms.includes(code) || buttons.includes(code)
+}
+function fmtDate(v: unknown): string {
+  if (!v) return ''
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v
+  const d = new Date(v as string)
+  if (Number.isNaN(d.getTime())) return String(v).slice(0, 10)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
 
 async function loadProjects(): Promise<void> {
   try {
@@ -104,7 +143,103 @@ function onProjectSelect(): void {
   void onProjectChange()
 }
 
+// 从待办聚合“编辑”进入时，加载对应计划并打开最小编辑表单；其余字段沿用原记录。
+async function openPlanEdit(id?: string | number | null): Promise<void> {
+  if (id === undefined || id === null) { note('该待办缺少计划编号'); return }
+  if (!hasPerm('PLAN_SAVE')) { note('当前账号无计划编辑权限'); return }
+  planEditOpen.value = true
+  planEditLoading.value = true
+  planEditMessage.value = '计划详情加载中…'
+  try {
+    const findPlan = (list: Plan[]): Plan | undefined => list.find((p) => String(p.id) === String(id))
+    let plans = await api.listPlans(projectParam.value || undefined)
+    let plan = findPlan(plans)
+    if (!plan) {
+      plans = await api.listPlans()
+      plan = findPlan(plans)
+    }
+    if (!plan) {
+      planEditMessage.value = '未找到该计划，可能无权限或已被删除'
+      return
+    }
+    planEditOriginal.value = plan
+    Object.assign(planEditForm, {
+      id: plan.id,
+      project: plan.project || '',
+      seq_no: plan.seq_no || '',
+      title: plan.title || '',
+      owner: plan.owner || '',
+      owner_code: plan.owner_code || '',
+      status: plan.status || '未开始',
+      start_date: fmtDate(plan.start_date),
+      end_date: fmtDate(plan.end_date),
+      hours: Number(plan.hours) || 0,
+      man_days: Number(plan.man_days) || 0,
+      completion_rate: Number(plan.completion_rate) || 0,
+      note: plan.note || '',
+      meeting_board: !!plan.meeting_board,
+    })
+    planEditMessage.value = ''
+  } catch (e) {
+    planEditMessage.value = `计划详情加载失败：${(e as Error).message}`
+  } finally {
+    planEditLoading.value = false
+  }
+}
+
+function closePlanEdit(): void {
+  planEditOpen.value = false
+  planEditLoading.value = false
+  planEditMessage.value = ''
+  planEditOriginal.value = null
+}
+
+async function savePlanEdit(): Promise<void> {
+  const title = planEditForm.title.trim()
+  if (!title) { note('计划名称必填'); return }
+  if (!planEditForm.project) { note('项目必填'); return }
+  if (planEditForm.start_date && planEditForm.end_date && planEditForm.end_date < planEditForm.start_date) {
+    note('结束日期不能早于开始日期')
+    return
+  }
+  const payload: Record<string, unknown> = {
+    ...((planEditOriginal.value || {}) as unknown as Record<string, unknown>),
+    id: planEditForm.id,
+    project: planEditForm.project,
+    seq_no: planEditForm.seq_no,
+    title,
+    owner: planEditForm.owner,
+    owner_code: planEditForm.owner_code,
+    status: planEditForm.status || '未开始',
+    start_date: planEditForm.start_date || null,
+    end_date: planEditForm.end_date || null,
+    hours: Number(planEditForm.hours) || 0,
+    man_days: Number(planEditForm.man_days) || 0,
+    completion_rate: Number(planEditForm.completion_rate) || 0,
+    note: planEditForm.note,
+    meeting_board: !!planEditForm.meeting_board,
+  }
+  if (payload.parent_id === '__root__') payload.parent_id = null
+  if (Array.isArray(payload.predecessor)) payload.predecessor = payload.predecessor.join(',')
+  planEditMessage.value = '保存中…'
+  try {
+    await api.updatePlan(planEditForm.id, payload as unknown as Plan)
+    closePlanEdit()
+    note('计划已保存')
+    await loadMatrix()
+  } catch (e) {
+    planEditMessage.value = `保存失败：${(e as Error).message}`
+  }
+}
+
+const navigation = inject(mobileNavigationKey) ?? ref<MobileNavigationTarget | null>(null)
+watch(navigation, (target) => {
+  if (!target || target.kind !== 'plan' || target.mode !== 'edit') return
+  void openPlanEdit(target.id)
+}, { immediate: true })
+
 onMounted(async () => {
+  profile.value = await api.me().catch(() => null)
   await loadProjects()
   await applyDefaultRange()
   await loadMatrix()
@@ -178,6 +313,29 @@ onMounted(async () => {
       <span><i class="lv-none"></i>无排工</span>
     </div>
     <p class="panel-note m2-msg">{{ message }}</p>
+
+    <div v-if="planEditOpen" class="m2-detail m3-plan-edit">
+      <div class="panel-title">编辑计划</div>
+      <p v-if="planEditLoading" class="panel-note">{{ planEditMessage }}</p>
+      <template v-else>
+        <label>任务名称 *<input v-model="planEditForm.title" placeholder="请输入任务名称" /></label>
+        <label>编号<input v-model="planEditForm.seq_no" placeholder="WBS 编号" /></label>
+        <label>负责人<input v-model="planEditForm.owner" placeholder="负责人姓名" /></label>
+        <label>状态<input v-model="planEditForm.status" placeholder="未开始" /></label>
+        <label>开始日期<input v-model="planEditForm.start_date" type="date" /></label>
+        <label>结束日期<input v-model="planEditForm.end_date" type="date" /></label>
+        <label>工时<input v-model.number="planEditForm.hours" type="number" min="0" /></label>
+        <label>人天<input v-model.number="planEditForm.man_days" type="number" min="0" /></label>
+        <label>完成率（%）<input v-model.number="planEditForm.completion_rate" type="number" min="0" max="100" /></label>
+        <label>备注<textarea v-model="planEditForm.note" rows="2" /></label>
+        <label class="m7-check"><input v-model="planEditForm.meeting_board" type="checkbox" /> 会议看板</label>
+        <p v-if="planEditMessage" class="panel-note">{{ planEditMessage }}</p>
+        <div class="m2-actions">
+          <button @click="savePlanEdit">保存</button>
+          <button @click="closePlanEdit">取消</button>
+        </div>
+      </template>
+    </div>
   </div>
 </template>
 
@@ -204,4 +362,7 @@ onMounted(async () => {
 .m3-legend i.lv-mid { background: #fff4d6; }
 .m3-legend i.lv-high { background: #ffe0b2; }
 .m3-legend i.lv-over { background: #ffd6d6; }
+.m3-plan-edit { margin-top: 12px; }
+.m3-plan-edit label { font-size: 12px; }
+.m3-plan-edit .m7-check { flex-direction: row !important; align-items: center; gap: 6px !important; }
 </style>

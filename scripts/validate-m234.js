@@ -25,6 +25,7 @@ if (failures.length === 0) {
   const issue = read('src/features/issues/IssuePanel.vue')
   const plan = read('src/features/plans/PlanPanel.vue')
   const stats = read('src/features/stats/StatsPanel.vue')
+  const todo = read('src/features/todo/TodoPanel.vue')
   const constants = read('src/core/constants/index.ts')
 
   // 图片上传：multipart/form-data，后端按魔数判定，5MB 上限。
@@ -42,8 +43,19 @@ if (failures.length === 0) {
   for (const token of ['IssueList', 'IssueFilterOptions', 'IssueLog', 'IssueDetail']) {
     if (!dto.includes(`interface ${token}`)) failures.push(`DTO 缺少类型：${token}`)
   }
-  for (const token of ['listIssues', 'openDetail', 'detailOpen', '详情加载中', '请先登录后再查看问题', '详情加载失败', 'saveEdit', 'upload', 'subscribe', 'STATUS_CODES', 'PRIORITY_CODES']) {
+  for (const token of ['listIssues', 'openDetail', 'detailOpen', '详情加载中', '请先登录后再查看问题', '详情加载失败', 'saveEdit', 'upload', 'subscribe', 'STATUS_CODES', 'PRIORITY_CODES', 'm2-text-filter', '输入描述或方案关键字', '输入单据编码或编号']) {
     if (!issue.includes(token)) failures.push(`IssuePanel 缺少：${token}`)
+  }
+  for (const token of ['query.code', 'displayCode(row)', "mode: 'edit'", '编号 {{ displayCode(row) }}']) {
+    if (!todo.includes(token)) failures.push(`TodoPanel 缺少编号过滤/业务编号/编辑入口：${token}`)
+  }
+  const miniTodoJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.js'), 'utf8')
+  const miniTodoWxml = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.wxml'), 'utf8')
+  for (const token of ['onCode', 'query.code', 'displayCode', "mode: 'edit'"]) {
+    if (!miniTodoJs.includes(token)) failures.push(`小程序待办缺少编号过滤/编辑入口：${token}`)
+  }
+  if (!miniTodoWxml.includes('编号 {{item.displayCode}}')) {
+    failures.push('小程序待办列表未显示业务编号')
   }
 
   // M3 方法 + WBS 树 + 负载矩阵。
@@ -60,6 +72,10 @@ if (failures.length === 0) {
   const miniMore = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'more', 'more.js'), 'utf8')
   const miniMine = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'mine', 'mine.js'), 'utf8')
   const miniPlan = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'plan', 'plan.js'), 'utf8')
+  const miniIssuesWxml = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'issues', 'issues.wxml'), 'utf8')
+  if (!miniIssuesWxml.includes('输入描述或方案关键字') || !miniIssuesWxml.includes('输入单据编码或编号')) {
+    failures.push('小程序问题列表文本过滤提示不完整')
+  }
   if (!miniPlan.includes('openProjectPicker') || !miniPlan.includes('confirmProjectPicker')) {
     failures.push('小程序项目过滤未改为多选 picker')
   }

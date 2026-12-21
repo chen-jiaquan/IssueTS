@@ -1543,6 +1543,16 @@ test('首页聚合待办的问题行返回单据编码用于展示', async () =>
   assert.equal((queryCall.sql.match(/NULL::text AS ref_code/g) || []).length, 2)
 })
 
+test('首页聚合待办支持按编号模糊筛选', async () => {
+  await listAggregatedTodos(['ACTIVE1'], { code: 'ISS-2026' })
+  const queryCall = db.calls.find((c) => c.sql.startsWith('WITH agg AS ('))
+  assert.ok(queryCall)
+  assert.ok(queryCall.sql.includes('ref_code ILIKE $8'))
+  assert.ok(queryCall.sql.includes('ref_no ILIKE $8'))
+  assert.ok(queryCall.sql.includes('ref ILIKE $8'))
+  assert.ok(queryCall.params.includes('%ISS-2026%'))
+})
+
 test('工作台提醒写入时直接绑定数组，不再二次包装', async () => {
   db.state.issues.push(issueFixture())
   db.state.personnel.push(personnelFixture({ code: 'P907', name: '新负责人', enabled: true }))

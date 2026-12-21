@@ -458,7 +458,13 @@ watch(navigation, (target) => {
     note(`无法定位问题：${String(target.id)}`)
     return
   }
-  void openDetail(seq)
+  const wantEdit = target.mode === 'edit'
+  if (wantEdit && !canEdit()) {
+    note('当前账号无问题编辑权限，已打开只读详情')
+    void openDetail(seq, 'view')
+    return
+  }
+  void openDetail(seq, wantEdit ? 'edit' : 'view')
 }, { immediate: true })
 
 async function saveEdit() {
@@ -519,8 +525,14 @@ void USE_MOCK
       <span class="chip">GET :seq/logs</span>
     </p>
     <div class="m2-filters">
-      <input v-model="filters.q" placeholder="描述 / 方案" @keyup.enter="loadIssues" />
-      <input v-model="filters.code" placeholder="单据编码" @keyup.enter="loadIssues" />
+      <label class="m2-text-filter" title="按问题描述或解决方案关键字过滤">
+        <span>描述 / 方案</span>
+        <input v-model="filters.q" placeholder="输入描述或方案关键字" @keyup.enter="loadIssues" />
+      </label>
+      <label class="m2-text-filter" title="按问题单据编码或流水号过滤">
+        <span>单据编码</span>
+        <input v-model="filters.code" placeholder="输入单据编码或编号" @keyup.enter="loadIssues" />
+      </label>
       <select v-model="filters.project">
         <option value="">全部项目</option>
         <option v-for="p in projects" :key="p.code" :value="p.code">{{ p.name || p.code }}</option>
@@ -617,6 +629,8 @@ void USE_MOCK
 
 <style scoped>
 .m2-act { margin-left: 6px; padding: 4px 8px; font-size: 12px; }
+.m2-text-filter { display: flex; flex: 1 1 220px; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; color: var(--text-muted, #6b7280); }
+.m2-text-filter input { flex: none; width: 100%; min-width: 0; }
 .m2-form-status { margin: 4px 0; color: var(--text-muted, #6b7280); }
 .m2-detail-busy { opacity: 0.85; }
 </style>

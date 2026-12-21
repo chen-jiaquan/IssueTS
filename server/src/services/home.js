@@ -424,6 +424,8 @@ export async function listAggregatedTodos(scope, filters = {}, profile = null) {
   const owner = text(filters.owner_code) || text(filters.owner) || null
   const type = filters.type || null
   const project = filters.project || null
+  const code = text(filters.code) || null
+  const codePattern = code ? `%${code}%` : null
   const projectCodes = project
     ? [...new Set(String(project).split(',').map((s) => s.trim()).filter(Boolean))]
     : []
@@ -434,7 +436,7 @@ export async function listAggregatedTodos(scope, filters = {}, profile = null) {
     : (scope || (await pool.query('SELECT code FROM projects')).rows.map((r) => r.code))
   const rules = await getTodoRulesMap(codes)
   const params = [scope, owner, type, projectCodes, personRefs,
-    JSON.stringify(rules.days), JSON.stringify(rules.statuses)]
+    JSON.stringify(rules.days), JSON.stringify(rules.statuses), codePattern]
   const { rows } = await pool.query(`
     WITH agg AS (
       SELECT 'issue'::text AS source, '问题'::text AS type, i.id::text AS ref,
@@ -511,6 +513,7 @@ export async function listAggregatedTodos(scope, filters = {}, profile = null) {
     )
     SELECT * FROM agg
     WHERE ($3::text IS NULL OR type = $3)
+      AND ($8::text IS NULL OR ref_code ILIKE $8 OR ref_no ILIKE $8 OR ref ILIKE $8)
     ORDER BY CASE type WHEN '问题' THEN 1 WHEN '计划' THEN 2 ELSE 3 END,
              due_date NULLS LAST, owner NULLS LAST, ref`, params)
   const nameMap = await namesByCodes(uniqueText(rows.filter((r) => r.owner_code).map((r) => r.owner_code)))

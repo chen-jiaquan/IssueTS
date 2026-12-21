@@ -6,10 +6,16 @@
       <picker mode="selector" range="{{projects}}" range-key="label" value="{{projectIndex}}" bindchange="onProject">
         <view class="picker">{{projects[projectIndex].label}}</view>
       </picker>
-      <input class="input" placeholder="单据编码" value="{{code}}" bindinput="onCode" style="flex:1" />
-      <input class="input" placeholder="描述 / 方案" value="{{q}}" bindinput="onQ" style="flex:1" />
       <button class="btn" bindtap="loadIssues">查询</button>
       <button wx:if="{{canCreate}}" class="btn" bindtap="openCreate">登记问题</button>
+    </view>
+    <view class="filter-field">
+      <view class="filter-label">描述 / 方案</view>
+      <input class="input filter-input" placeholder="输入描述或方案关键字" value="{{q}}" bindinput="onQ" />
+    </view>
+    <view class="filter-field">
+      <view class="filter-label">单据编码</view>
+      <input class="input filter-input" placeholder="输入单据编码或编号" value="{{code}}" bindinput="onCode" />
     </view>
     <view class="sub" style="margin-top:12rpx">{{projectMessage}}</view>
     <view class="sub" style="margin-top:8rpx">共 {{total}} 条 · {{message}}</view>

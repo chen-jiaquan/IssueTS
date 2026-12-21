@@ -80,14 +80,26 @@ if (failures.length === 0) {
   if (!navigation.includes('mobileNavigationKey') || !navigation.includes('token: number')) {
     failures.push('缺少带 token 的移动端导航契约')
   }
+  if (!navigation.includes("mode?: 'view' | 'edit'")) {
+    failures.push('移动端导航契约缺少 view/edit 模式')
+  }
   if (!app.includes('@navigate="handleNavigate"') || !app.includes('provide(mobileNavigationKey, navigationTarget)')) {
     failures.push('App 未接收并广播 navigate 请求')
   }
   if (!todo.includes("emit('navigate'") || !home.includes("emit('navigate'")) {
     failures.push('待办/首页未发出 navigate 请求')
   }
-  if (!issue.includes('inject(mobileNavigationKey)') || !issue.includes('watch(navigation') || !issue.includes('openDetail(seq)')) {
+  if (!issue.includes('inject(mobileNavigationKey)') || !issue.includes('watch(navigation') || !issue.includes('openDetail(seq,')) {
     failures.push('IssuePanel 未消费导航目标打开详情')
+  }
+  if (!issue.includes("target.mode === 'edit'") || !issue.includes("wantEdit ? 'edit' : 'view'")) {
+    failures.push('IssuePanel 未支持从待办直达编辑态')
+  }
+  if (!plan.includes('openPlanEdit') || !plan.includes('api.updatePlan') || !plan.includes("target.mode !== 'edit'")) {
+    failures.push('PlanPanel 未支持从待办直达计划编辑态')
+  }
+  if (!api.includes('updatePlan:') || !api.includes("method: 'PUT', body: plan")) {
+    failures.push('API 缺少计划单条更新方法')
   }
   // 计划菜单已精简为仅人员负载矩阵，不再承载 WBS/版本定位；导航目标仅由问题页消费。
   if (!api.includes("'/archives/projects'")) failures.push('listProjects 未使用后端真实路径 /archives/projects')
@@ -137,7 +149,23 @@ if (failures.length === 0) {
   for (const token of ['listAggregatedTodos', 'createTodo', 'updateTodo', 'owner_code', 'start_date', 'meeting_board', 'DASH_TODO']) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少：${token}`)
   }
+  for (const token of ["reactive({ project: '', code: '', owner: '' })", 'query.code', 'displayCode(row)', "mode: 'edit'", '编号 {{ displayCode(row) }}']) {
+    if (!todo.includes(token)) failures.push(`TodoPanel 缺少编号筛选/业务编号/编辑入口：${token}`)
+  }
   const miniTodoJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.js'), 'utf8')
+  for (const token of ['onCode', 'query.code', 'displayCode', "mode: 'edit'", '编号 {{item.displayCode}}']) {
+    if (!miniTodoJs.includes(token) && !fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.wxml'), 'utf8').includes(token)) {
+      failures.push(`小程序待办缺少编号筛选/业务编号/编辑入口：${token}`)
+    }
+  }
+  const miniIssuesJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'issues', 'issues.js'), 'utf8')
+  if (!miniIssuesJs.includes('focus.mode') || !miniIssuesJs.includes("loadForm(list[0].seq, 'edit')")) {
+    failures.push('小程序问题页未支持从待办直达编辑态')
+  }
+  const miniPlanJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'plan', 'plan.js'), 'utf8')
+  if (!miniPlanJs.includes('openPlanEdit') || !miniPlanJs.includes("/project-plans/${form.id}")) {
+    failures.push('小程序计划页未支持从待办直达编辑态')
+  }
   if (todo.includes('const TABS') || todo.includes('activeTab') || todo.includes('removeRow')) {
     failures.push('TodoPanel 仍保留分类页签或删除按钮')
   }

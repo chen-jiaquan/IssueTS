@@ -3,11 +3,14 @@
   <view class="card">
     <view class="title">待办聚合</view>
     <view class="row">
-      <picker mode="selector" range="{{owners}}" range-key="label" value="{{ownerIndex}}" bindchange="onOwner">
-        <view class="picker">负责人：{{owners[ownerIndex].label}}</view>
-      </picker>
       <picker mode="selector" range="{{projects}}" range-key="label" value="{{projectIndex}}" bindchange="onProject">
         <view class="picker">项目：{{projects[projectIndex].label}}</view>
+      </picker>
+      <input class="input" value="{{code}}" bindinput="onCode" placeholder="编号" />
+    </view>
+    <view class="row" style="margin-top:12rpx">
+      <picker mode="selector" range="{{owners}}" range-key="label" value="{{ownerIndex}}" bindchange="onOwner">
+        <view class="picker">负责人：{{owners[ownerIndex].label}}</view>
       </picker>
       <button class="btn" bindtap="loadTodos">筛选</button>
       <button wx:if="{{canEditTodo}}" class="btn" bindtap="openCreate">新增手工待办</button>
@@ -19,13 +22,11 @@
   <view class="card">
     <view wx:if="{{!visibleTodos.length}}" class="empty">暂无待办</view>
     <view wx:for="{{visibleTodos}}" wx:key="index" class="list-item">
-      <view class="list-title">#{{item.ref_no || item.ref_code || item.ref || '—'}} {{item.title || item.text || '未命名待办'}}</view>
+      <view class="list-title">编号 {{item.displayCode}} {{item.title || item.text || '未命名待办'}}</view>
       <view class="list-meta"><text class="tag">{{item.type || '手工'}}</text>{{item.owner || '未分配'}} · 截止 {{item.due_date || item.due || '—'}}<text wx:if="{{item.meeting_board}}"> · 会议看板</text></view>
       <view class="row" style="margin-top:12rpx">
         <button class="btn btn-mini" data-row="{{item}}" bindtap="viewRecord">查看</button>
-        <block wx:if="{{canEditTodo && (item.type === '手工' || (!item.type && item.source !== 'issue' && item.source !== 'plan'))}}">
-          <button class="btn btn-secondary btn-mini" data-row="{{item}}" bindtap="openEdit">编辑</button>
-        </block>
+        <button wx:if="{{canEditTodo}}" class="btn btn-secondary btn-mini" data-row="{{item}}" bindtap="openEdit">编辑</button>
       </view>
     </view>
     <button wx:if="{{moreLabel}}" class="btn btn-secondary btn-block" bindtap="toggleExpand" style="margin-top:12rpx">{{expanded ? '收起' : moreLabel}}</button>

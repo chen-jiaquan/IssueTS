@@ -123,6 +123,7 @@ const mock = {
 
   // ---- M3 项目计划 + 负载矩阵 ----
   async listPlans(_project?: string): Promise<Plan[]> { return [] },
+  async updatePlan(_id: string | number, plan: Plan): Promise<Plan> { return plan },
   async savePlan(plan: Plan): Promise<Plan> { return plan },
   async batchSavePlans(plans: Plan[]): Promise<unknown> { return { saved: plans.length } },
   async deletePlan(_id: string): Promise<void> { return },
@@ -252,6 +253,10 @@ export const api = {
   listPlans: (project?: string | null): Promise<Plan[]> => USE_MOCK
     ? mock.listPlans(project || undefined)
     : request<Plan[]>('/project-plans', { query: project ? { project } : {} }),
+
+  updatePlan: (id: string | number, plan: Plan): Promise<Plan> => USE_MOCK
+    ? mock.updatePlan(id, plan)
+    : request<Plan>(`/project-plans/${encodeURIComponent(String(id))}`, { method: 'PUT', body: plan }),
 
   savePlan: (plan: Plan): Promise<Plan> => USE_MOCK
     ? mock.savePlan(plan)

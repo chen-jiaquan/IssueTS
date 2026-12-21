@@ -30,6 +30,21 @@ function cellText(cell) {
   if (!cell || !cell.hours) return '—'
   return `${fmtHours(cell.hours)}h · ${cell.rate}%`
 }
+function fmtDate(v) {
+  if (!v) return ''
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v
+  const d = new Date(v)
+  if (Number.isNaN(d.getTime())) return String(v).slice(0, 10)
+  return dateOf(d)
+}
+function hasPerm(code) {
+  const user = app.globalData.user || {}
+  if (user.role_code === 'R01' || user.role === '管理员') return true
+  const perms = Array.isArray(user.perms) ? user.perms : []
+  const raw = user.button_permissions
+  const buttons = Array.isArray(raw) ? raw : Object.keys(raw || {}).filter((key) => !!raw[key])
+  return perms.includes(code) || buttons.includes(code)
+}
 
 Page({
   data: {
@@ -53,16 +68,27 @@ Page({
     projectMessage: '',
     message: '',
     hasToken: false,
+    canEditPlan: false,
+    planEditOpen: false,
+    planEditLoading: false,
+    planEditMessage: '',
+    planEditOriginal: null,
+    planEditForm: {
+      id: '', project: '', seq_no: '', title: '', owner: '', owner_code: '', status: '未开始',
+      start_date: '', end_date: '', hours: 0, man_days: 0, completion_rate: 0, note: '',
+      meeting_board: false,
+    },
   },
   onLoad() {
     this.setData({ from: todayStr(), to: todayStr() })
   },
   onShow() {
-    this.setData({ hasToken: !!getToken() })
+    this.setData({ hasToken: !!getToken(), canEditPlan: hasPerm('PLAN_SAVE') })
     const focus = app.globalData.focus
     if (focus && focus.kind === 'plan') {
       app.globalData.focus = null
-      wx.showToast({ title: '计划页已改为人员负载视图', icon: 'none' })
+      if (focus.mode === 'edit') this.openPlanEdit(focus.id)
+      else wx.showToast({ title: '计划页已改为人员负载视图', icon: 'none' })
     }
     this.refresh()
   },
@@ -216,6 +242,109 @@ Page({
       })
     }).catch((err) => {
       this.setData({ message: `矩阵加载失败：${err.message}` })
+    })
+  },
+  fillPlanEditForm(plan) {
+    this.setData({
+      planEditOriginal: plan,
+      planEditLoading: false,
+      planEditMessage: '',
+      planEditForm: {
+        id: plan.id,
+        project: plan.project || '',
+        seq_no: plan.seq_no || '',
+        title: plan.title || '',
+        owner: plan.owner || '',
+        owner_code: plan.owner_code || '',
+        status: plan.status || '未开始',
+        start_date: fmtDate(plan.start_date),
+        end_date: fmtDate(plan.end_date),
+        hours: Number(plan.hours) || 0,
+        man_days: Number(plan.man_days) || 0,
+        completion_rate: Number(plan.completion_rate) || 0,
+        note: plan.note || '',
+        meeting_board: !!plan.meeting_board,
+      },
+    })
+  },
+  openPlanEdit(id) {
+    if (!getToken()) { wx.showToast({ title: '请先登录', icon: 'none' }); return }
+    if (!hasPerm('PLAN_SAVE')) { wx.showToast({ title: '无计划编辑权限', icon: 'none' }); return }
+    this.setData({
+      planEditOpen: true,
+      planEditLoading: true,
+      planEditMessage: '计划详情加载中…',
+      planEditOriginal: null,
+    })
+    const findPlan = (data) => (Array.isArray(data) ? data : []).find((item) => String(item.id) === String(id))
+    const query = this.data.selectedProjects.length ? { project: this.data.selectedProjects.join(',') } : {}
+    request('/project-plans', { query }).then((data) => {
+      const found = findPlan(data)
+      if (found) return found
+      return request('/project-plans', { query: {} }).then((all) => findPlan(all))
+    }).then((plan) => {
+      if (!plan) {
+        this.setData({ planEditLoading: false, planEditMessage: '未找到该计划，可能无权限或已被删除' })
+        return
+      }
+      this.fillPlanEditForm(plan)
+    }).catch((err) => {
+      this.setData({ planEditLoading: false, planEditMessage: `计划详情加载失败：${err.message}` })
+    })
+  },
+  closePlanEdit() {
+    this.setData({ planEditOpen: false, planEditLoading: false, planEditMessage: '', planEditOriginal: null })
+  },
+  onPlanEditInput(e) {
+    const key = e.currentTarget.dataset.key
+    if (!key) return
+    this.setData({ [`planEditForm.${key}`]: e.detail.value })
+  },
+  onPlanEditToggle(e) {
+    const key = e.currentTarget.dataset.key
+    if (!key) return
+    this.setData({ [`planEditForm.${key}`]: !!e.detail.value })
+  },
+  savePlanEdit() {
+    const form = this.data.planEditForm
+    if (!form.title || !String(form.title).trim()) {
+      this.setData({ planEditMessage: '计划名称必填' })
+      return
+    }
+    if (!form.project) {
+      this.setData({ planEditMessage: '项目必填' })
+      return
+    }
+    if (form.start_date && form.end_date && form.end_date < form.start_date) {
+      this.setData({ planEditMessage: '结束日期不能早于开始日期' })
+      return
+    }
+    const original = this.data.planEditOriginal || {}
+    const payload = Object.assign({}, original, {
+      id: form.id,
+      project: form.project,
+      seq_no: form.seq_no,
+      title: String(form.title).trim(),
+      owner: form.owner || '',
+      owner_code: form.owner_code || '',
+      status: form.status || '未开始',
+      start_date: form.start_date || null,
+      end_date: form.end_date || null,
+      hours: Number(form.hours) || 0,
+      man_days: Number(form.man_days) || 0,
+      completion_rate: Number(form.completion_rate) || 0,
+      note: form.note || '',
+      meeting_board: !!form.meeting_board,
+    })
+    if (payload.parent_id === '__root__') payload.parent_id = null
+    if (Array.isArray(payload.predecessor)) payload.predecessor = payload.predecessor.join(',')
+    this.setData({ planEditMessage: '保存中…' })
+    request(`/project-plans/${form.id}`, { method: 'PUT', data: payload }).then(() => {
+      this.closePlanEdit()
+      wx.showToast({ title: '已保存', icon: 'success' })
+      this.refresh()
+    }).catch((err) => {
+      this.setData({ planEditMessage: `保存失败：${err.message}` })
     })
   },
 })

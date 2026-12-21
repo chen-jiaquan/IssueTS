@@ -10,6 +10,7 @@ export interface MobileNavigationRequest {
   text?: string
   status?: string
   priority?: string
+  mode?: 'view' | 'edit'
 }
 
 export interface MobileNavigationTarget extends MobileNavigationRequest {

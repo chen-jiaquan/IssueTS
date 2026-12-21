@@ -25,7 +25,7 @@ function fail(prefix: string, e: unknown): void {
 }
 
 const loading = ref(false)
-const filters = reactive({ owner: '', project: '' })
+const filters = reactive({ project: '', code: '', owner: '' })
 const ownerOptions = ref<PersonOption[]>([])
 const projectOptions = ref<PersonOption[]>([])
 const personnelMeta = ref<Array<{ code?: string; name?: string; projects?: string[]; company_name?: string; enabled?: boolean }>>([])
@@ -137,6 +137,9 @@ function today(): string {
 function dueOf(row: AggregatedTodo): string {
   return field(row, 'due') || field(row, 'due_date')
 }
+function displayCode(row: AggregatedTodo): string {
+  return field(row, 'ref_code') || field(row, 'ref_no') || field(row, 'ref') || field(row, 'id') || '—'
+}
 function isOverdue(row: AggregatedTodo): boolean {
   const due = dueOf(row)
   return !!due && due < today() && !row.done
@@ -181,8 +184,9 @@ async function load(): Promise<void> {
   loading.value = true
   try {
     const query: Record<string, unknown> = {}
-    if (filters.owner.trim()) query.owner = filters.owner.trim()
     if (filters.project.trim()) query.project = filters.project.trim()
+    if (filters.code.trim()) query.code = filters.code.trim()
+    if (filters.owner.trim()) query.owner = filters.owner.trim()
     const [agg, manual] = await Promise.all([
       extendedApi.listAggregatedTodos(query),
       extendedApi.listTodos(),
@@ -210,7 +214,8 @@ function viewRow(row: AggregatedTodo): void {
   const payload: MobileNavigationRequest = {
     kind,
     id: id === undefined || id === null ? undefined : id,
-    text: row.text || row.desc || row.title || row.ref_no || '',
+    text: row.text || row.desc || row.title || displayCode(row),
+    mode: 'view',
   }
   emit('navigate', payload)
   note(`已跳转到${type === '问题' ? '问题' : '计划'}页签${payload.id !== undefined ? `（${payload.id}）` : ''}`)
@@ -237,14 +242,27 @@ function openCreate(): void {
   editOpen.value = true
 }
 
-// 编辑手工待办：编码列优先，姓名仅作展示兼容旧数据。
+// 编辑入口：问题/计划跳到对应页签的编辑态，手工待办打开本地表单。
 function openEdit(row: AggregatedTodo): void {
   if (!canEditTodo()) {
     note('当前账号无待办编辑权限')
     return
   }
-  if (normalizeType(row) !== '手工') {
-    note('仅手工待办可在此编辑')
+  const type = normalizeType(row)
+  if (type !== '手工') {
+    const kind: MobileNavigationRequest['kind'] = type === '问题' ? 'issue' : 'plan'
+    const id = todoTargetId(row, type)
+    if (id === undefined || id === null) {
+      note(`该待办缺少${type}编号`)
+      return
+    }
+    emit('navigate', {
+      kind,
+      id,
+      text: row.text || row.desc || row.title || displayCode(row),
+      mode: 'edit',
+    })
+    note(`已跳转到${type}编辑态（${String(id)}）`)
     return
   }
   const id = manualTodoId(row)
@@ -309,18 +327,21 @@ onMounted(() => { void load(); void loadOptions() })
     <div class="panel-title">待办聚合清单</div>
     <p class="panel-note m2-msg">{{ message }}</p>
 
-    <!-- 负责人 / 项目 下拉筛选 -->
+    <!-- 项目 / 编号 / 负责人 筛选 -->
     <div class="m7-filters m2-filters">
-      <label>负责人
-        <select v-model="filters.owner" @change="load">
-          <option value="">全部</option>
-          <option v-for="o in ownerOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
-        </select>
-      </label>
       <label>项目
         <select v-model="filters.project" @change="load">
           <option value="">全部</option>
           <option v-for="p in projectOptions" :key="p.value" :value="p.value">{{ p.label }}</option>
+        </select>
+      </label>
+      <label>编号
+        <input v-model="filters.code" placeholder="业务编码 / 编号" @keyup.enter="load" />
+      </label>
+      <label>负责人
+        <select v-model="filters.owner" @change="load">
+          <option value="">全部</option>
+          <option v-for="o in ownerOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
         </select>
       </label>
       <button @click="load">筛选</button>
@@ -340,7 +361,7 @@ onMounted(() => { void load(); void loadOptions() })
     >
       <div class="m7-card-head">
         <span class="chip">{{ row.type }}</span>
-        <span v-if="row.ref_no" class="m7-ref">编号 {{ row.ref_no }}</span>
+        <span class="m7-ref">编号 {{ displayCode(row) }}</span>
         <span v-if="row.prio" class="m7-prio">{{ row.prio }}</span>
         <span v-if="row.meeting_board" class="chip">会议看板</span>
       </div>
@@ -352,7 +373,7 @@ onMounted(() => { void load(); void loadOptions() })
       </div>
       <div class="m2-actions">
         <button @click="viewRow(row)">查看</button>
-        <button v-if="canEditTodo() && normalizeType(row) === '手工'" @click="openEdit(row)">编辑</button>
+        <button v-if="canEditTodo()" @click="openEdit(row)">编辑</button>
       </div>
     </div>
 

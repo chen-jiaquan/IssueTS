@@ -29,3 +29,8 @@
 .legend i.lv-mid { background: #fff4d6; }
 .legend i.lv-high { background: #ffe0b2; }
 .legend i.lv-over { background: #ffd6d6; }
+.plan-edit { max-height: 82vh; display: flex; flex-direction: column; }
+.plan-edit-scroll { max-height: 62vh; margin-top: 12rpx; }
+.form-field { margin-bottom: 12rpx; }
+.form-label { font-size: 24rpx; color: #374151; margin-bottom: 6rpx; }
+.form-switch { display: flex; align-items: center; justify-content: space-between; }

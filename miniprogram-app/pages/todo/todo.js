@@ -53,6 +53,7 @@ Page({
     projects: [ALL],
     ownerIndex: 0,
     projectIndex: 0,
+    code: '',
     message: '',
     optionMessage: '',
     hasToken: false,
@@ -134,6 +135,10 @@ Page({
     this.setData({ projectIndex: Number(e.detail.value) })
     this.loadTodos()
   },
+  onCode(e) {
+    this.setData({ code: e.detail.value })
+    this.loadTodos()
+  },
   selectedOwner() {
     const item = this.data.owners[this.data.ownerIndex]
     return item && item.code ? item.code : ''
@@ -150,6 +155,8 @@ Page({
     const query = {}
     if (owner) { query.owner = owner; query.owner_code = owner }
     if (project) query.project = project
+    const code = String(this.data.code || '').trim()
+    if (code) query.code = code
     request('/todos/aggregate', { query }).then((data) => {
       const list = Array.isArray(data) ? data : []
       this.applyRows(list)
@@ -160,10 +167,14 @@ Page({
   },
   applyRows(list) {
     // 与 web 一致：已完成的手工待办不在聚合列表中展示
-    const rows = list.filter((row) => !(typeOf(row) === '手工' && !!row.done))
+    const rows = list
+      .filter((row) => !(typeOf(row) === '手工' && !!row.done))
+      .map((row) => Object.assign({}, row, {
+        displayCode: row.ref_code || row.ref_no || row.ref || row.id || '—',
+      }))
     const expanded = this.data.expanded
     this.setData({
-      todos: list,
+      todos: rows,
       totalCount: rows.length,
       visibleTodos: expanded ? rows : rows.slice(0, PAGE_SIZE),
       expanded,
@@ -182,12 +193,12 @@ Page({
     if (type === '问题') {
       const seq = row.seq || row.ref_no || row.id
       if (!seq) { wx.showToast({ title: '该待办缺少问题编号', icon: 'none' }); return }
-      app.globalData.focus = { kind: 'issue', id: seq }
+      app.globalData.focus = { kind: 'issue', id: seq, mode: 'view' }
       wx.switchTab({ url: '/pages/issues/issues' })
     } else if (type === '计划') {
       const id = row.plan_id || row.ref || row.id
       if (!id) { wx.showToast({ title: '该待办缺少计划编号', icon: 'none' }); return }
-      app.globalData.focus = { kind: 'plan', id }
+      app.globalData.focus = { kind: 'plan', id, mode: 'view' }
       wx.switchTab({ url: '/pages/plan/plan' })
     } else {
       const projects = projectsOf(row).join('、')
@@ -270,7 +281,22 @@ Page({
   openEdit(e) {
     if (!this.data.canEditTodo) { wx.showToast({ title: '无待办编辑权限', icon: 'none' }); return }
     const row = e.currentTarget.dataset.row
-    if (!row || typeOf(row) !== '手工') { wx.showToast({ title: '仅手工待办可编辑', icon: 'none' }); return }
+    if (!row) return
+    const type = typeOf(row)
+    if (type === '问题') {
+      const seq = row.seq || row.ref_no || row.ref || row.id
+      if (!seq) { wx.showToast({ title: '该待办缺少问题编号', icon: 'none' }); return }
+      app.globalData.focus = { kind: 'issue', id: seq, mode: 'edit' }
+      wx.switchTab({ url: '/pages/issues/issues' })
+      return
+    }
+    if (type === '计划') {
+      const id = row.plan_id || row.ref || row.id
+      if (!id) { wx.showToast({ title: '该待办缺少计划编号', icon: 'none' }); return }
+      app.globalData.focus = { kind: 'plan', id, mode: 'edit' }
+      wx.switchTab({ url: '/pages/plan/plan' })
+      return
+    }
     const id = row.id || row.ref
     const found = this.data.manualTodos.find((t) => String(t.id) === String(id)) || row
     this.setData({ formOpen: true, formMode: 'edit', editingId: id || null })

@@ -80,4 +80,62 @@
       </view>
     </view>
   </view>
+
+  <view wx:if="{{planEditOpen}}" class="modal-mask" bindtap="closePlanEdit">
+    <view class="modal plan-edit" catchtap="noop">
+      <view class="title">编辑计划</view>
+      <view wx:if="{{planEditLoading}}" class="sub">{{planEditMessage}}</view>
+      <scroll-view wx:else scroll-y class="plan-edit-scroll">
+        <view class="form-field">
+          <view class="form-label">任务名称 *</view>
+          <input class="input" value="{{planEditForm.title}}" data-key="title" bindinput="onPlanEditInput" placeholder="请输入任务名称" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">编号</view>
+          <input class="input" value="{{planEditForm.seq_no}}" data-key="seq_no" bindinput="onPlanEditInput" placeholder="WBS 编号" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">负责人</view>
+          <input class="input" value="{{planEditForm.owner}}" data-key="owner" bindinput="onPlanEditInput" placeholder="负责人姓名" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">状态</view>
+          <input class="input" value="{{planEditForm.status}}" data-key="status" bindinput="onPlanEditInput" placeholder="未开始" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">开始日期</view>
+          <input class="input" value="{{planEditForm.start_date}}" data-key="start_date" bindinput="onPlanEditInput" placeholder="YYYY-MM-DD" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">结束日期</view>
+          <input class="input" value="{{planEditForm.end_date}}" data-key="end_date" bindinput="onPlanEditInput" placeholder="YYYY-MM-DD" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">工时</view>
+          <input class="input" type="digit" value="{{planEditForm.hours}}" data-key="hours" bindinput="onPlanEditInput" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">人天</view>
+          <input class="input" type="digit" value="{{planEditForm.man_days}}" data-key="man_days" bindinput="onPlanEditInput" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">完成率（%）</view>
+          <input class="input" type="digit" value="{{planEditForm.completion_rate}}" data-key="completion_rate" bindinput="onPlanEditInput" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">备注</view>
+          <textarea class="input" value="{{planEditForm.note}}" data-key="note" bindinput="onPlanEditInput" placeholder="备注" />
+        </view>
+        <view class="form-field form-switch">
+          <view class="form-label">会议看板</view>
+          <switch checked="{{planEditForm.meeting_board}}" data-key="meeting_board" bindchange="onPlanEditToggle" />
+        </view>
+      </scroll-view>
+      <view wx:if="{{planEditMessage && !planEditLoading}}" class="sub">{{planEditMessage}}</view>
+      <view class="row" style="margin-top:16rpx">
+        <button class="btn btn-secondary" bindtap="closePlanEdit">取消</button>
+        <button wx:if="{{!planEditLoading}}" class="btn" bindtap="savePlanEdit">保存</button>
+      </view>
+    </view>
+  </view>
 </view>

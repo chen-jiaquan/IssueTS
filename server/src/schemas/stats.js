@@ -76,6 +76,7 @@ export const aggregateTodoQuery = [
   query('owner_code').optional().isString().trim().isLength({ max: 32 }),
   query('type').optional().isIn(['问题', '计划', '手工']),
   query('project').optional().isString().trim().notEmpty(),
+  query('code').optional().isString().trim().isLength({ max: 64 }),
 ]
 
 export const idParam = param('id').isString().trim().notEmpty()

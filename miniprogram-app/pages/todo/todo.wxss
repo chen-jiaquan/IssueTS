@@ -1,4 +1,5 @@
 .picker { border: 1rpx solid #d1d5db; border-radius: 8rpx; padding: 16rpx; background: #fff; font-size: 26rpx; flex: 1; min-width: 200rpx; }
+.input { flex: 1; min-width: 200rpx; }
 .btn-mini { padding: 8rpx 24rpx; font-size: 24rpx; margin-top: 12rpx; margin-right: 12rpx; }
 .chips { display: flex; flex-wrap: wrap; gap: 8rpx; }
 .chip { flex: 0 0 auto; background: #f3f4f6; color: #374151; border-radius: 20rpx; padding: 8rpx 18rpx; font-size: 24rpx; }

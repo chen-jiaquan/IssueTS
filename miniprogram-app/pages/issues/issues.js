@@ -118,8 +118,9 @@ Page({
     const focus = app.globalData.focus
     if (focus && focus.kind === 'issue') {
       app.globalData.focus = null
+      const focusMode = focus.mode === 'edit' && this.data.canEdit ? 'edit' : 'view'
       this.setData({ focusSeq: focus.id, q: '', code: '', projectIndex: 0, formOpen: false })
-      this.loadIssues(focus.id)
+      this.loadIssues(focus.id, focusMode)
     } else {
       this.loadIssues()
     }
@@ -181,7 +182,7 @@ Page({
     const item = this.data.projects[this.data.projectIndex]
     return item && item.code ? item.code : ''
   },
-  loadIssues(focusSeq) {
+  loadIssues(focusSeq, focusMode) {
     if (!getToken()) { this.setData({ message: '请先登录' }); return }
     this.setData({ message: '加载中…' })
     const query = { q: this.data.q, code: this.data.code, page: 1, pageSize: 20 }
@@ -195,7 +196,10 @@ Page({
         total: (data && data.total) || 0,
         message: '已加载',
       })
-      if (focusSeq && list.length) this.openView({ currentTarget: { dataset: { seq: list[0].seq } } })
+      if (focusSeq && list.length) {
+        if (focusMode === 'edit') this.loadForm(list[0].seq, 'edit')
+        else this.openView({ currentTarget: { dataset: { seq: list[0].seq } } })
+      }
     }).catch((err) => {
       this.setData({ message: `加载失败：${err.message}` })
     })
