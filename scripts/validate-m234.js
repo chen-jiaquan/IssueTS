@@ -54,7 +54,7 @@ if (failures.length === 0) {
     failures.push('API 未对接 M3 真实路径')
   }
   // 2026-12-20 计划菜单按用户要求精简为仅人员负载矩阵，移除 WBS 树/版本管理断言。
-  for (const token of ['loadMatrix', 'owner_assistant', 'granularity']) {
+  for (const token of ['loadMatrix', 'owner_assistant', 'granularity', 'applyDefaultRange', 'cellClass', 'colTotals', 'colCapacity', 'lv-over']) {
     if (!plan.includes(token)) failures.push(`PlanPanel 缺少：${token}`)
   }
 

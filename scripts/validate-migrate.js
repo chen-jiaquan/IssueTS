@@ -101,6 +101,12 @@ if (failures.length === 0) {
     failures.push('聚合待办未回退显示后端 title 字段')
   }
   // 计划菜单精简后不再提供版本对比/变更入口（后端契约保留）。
+  if (!plan.includes('applyDefaultRange') || !plan.includes('api.listPlans(projectParam.value')) {
+    failures.push('PlanPanel 未按所选项目计划自动带出起止日期')
+  }
+  if (!plan.includes('cellClass') || !plan.includes('lv-over') || !plan.includes('colCapacity')) {
+    failures.push('PlanPanel 未对齐 web 负载配色与产能列头')
+  }
   if (!archives.includes('calForm.holidays = Array.isArray(data?.holidays)')) {
     failures.push('政府日历拉取结果未回填表单')
   }
