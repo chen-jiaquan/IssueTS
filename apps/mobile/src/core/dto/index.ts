@@ -84,9 +84,19 @@ export interface LoadMatrixCell {
 }
 export interface LoadMatrix {
   project: string | null
+  from?: string
+  to?: string
+  granularity?: string
+  dimension?: string
   persons: string[]
+  personCodes?: Record<string, string | null>
   cols: string[]
   matrix: Record<string, Record<string, LoadMatrixCell>>
+  rowTotals?: Record<string, number>
+  colTotals?: Record<string, number>
+  grandTotal?: number
+  colCapacity?: Record<string, number>
+  colCapacityDays?: Record<string, number>
 }
 
 export interface HomeSummary {

@@ -2,10 +2,18 @@
   <view wx:if="{{!hasToken}}" class="msg">尚未登录，请到「我的」页登录。</view>
   <view class="card">
     <view class="title">人员负载</view>
+    <view class="sub">项目（可多选，切换后自动带出计划日期）</view>
+    <view class="project-chips">
+      <view class="project-chip {{selectedProjects.length === 0 ? 'active' : ''}}" bindtap="clearProjects">全部项目</view>
+      <view
+        wx:for="{{projects}}"
+        wx:key="code"
+        class="project-chip {{item.checked ? 'active' : ''}}"
+        data-code="{{item.code}}"
+        bindtap="toggleProject"
+      >{{item.label}}</view>
+    </view>
     <view class="row">
-      <picker mode="selector" range="{{projects}}" range-key="label" value="{{projectIndex}}" bindchange="onProject">
-        <view class="picker">{{projects[projectIndex].label}}</view>
-      </picker>
       <input class="input" placeholder="开始 YYYY-MM-DD" value="{{from}}" bindinput="onFrom" style="flex:1" />
       <input class="input" placeholder="结束 YYYY-MM-DD" value="{{to}}" bindinput="onTo" style="flex:1" />
     </view>
@@ -18,7 +26,8 @@
       </picker>
       <button class="btn" bindtap="loadMatrix">查询</button>
     </view>
-    <view class="sub" style="margin-top:12rpx">{{projectMessage}}</view>
+    <view class="sub" style="margin-top:12rpx">当前项目：{{projectText}}</view>
+    <view class="sub" style="margin-top:8rpx">{{projectMessage}}</view>
     <view class="sub" style="margin-top:8rpx">{{message}}</view>
   </view>
 
@@ -28,13 +37,30 @@
       <view class="matrix-table">
         <view class="matrix-row matrix-head">
           <view class="matrix-cell matrix-person">人员</view>
-          <view wx:for="{{cols}}" wx:key="*this" class="matrix-cell">{{item}}</view>
+          <view wx:for="{{displayCols}}" wx:key="key" class="matrix-cell">
+            <view>{{item.label}}</view>
+            <view wx:if="{{item.sub}}" class="col-sub">{{item.sub}}</view>
+          </view>
+          <view class="matrix-cell matrix-sum">合计</view>
         </view>
         <view wx:for="{{rows}}" wx:for-item="row" wx:key="person" class="matrix-row">
           <view class="matrix-cell matrix-person">{{row.person}}</view>
-          <view wx:for="{{row.cells}}" wx:for-item="cell" wx:key="col" class="matrix-cell">{{cell.hours}}h / {{cell.rate}}%</view>
+          <view wx:for="{{row.cells}}" wx:for-item="cell" wx:key="col" class="matrix-cell {{cell.cls}}">{{cell.text}}</view>
+          <view class="matrix-cell matrix-sum">{{row.total}}</view>
+        </view>
+        <view class="matrix-row matrix-foot">
+          <view class="matrix-cell matrix-person">合计</view>
+          <view wx:for="{{displayCols}}" wx:key="key" class="matrix-cell matrix-sum">{{item.total}}</view>
+          <view class="matrix-cell matrix-sum">{{grandTotal}}</view>
         </view>
       </view>
     </scroll-view>
+    <view wx:if="{{rows.length}}" class="legend">
+      <view><i class="lv-low"></i>低于 80%</view>
+      <view><i class="lv-mid"></i>80-100%</view>
+      <view><i class="lv-high"></i>超 100-150%</view>
+      <view><i class="lv-over"></i>严重超 150%</view>
+      <view><i class="lv-none"></i>无排工</view>
+    </view>
   </view>
 </view>
