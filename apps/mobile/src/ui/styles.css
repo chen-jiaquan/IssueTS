@@ -49,7 +49,18 @@ button { cursor: pointer; }
 .m2-item small { opacity: .65; }
 .m2-empty { opacity: .6; padding: 8px; font-size: 12px; }
 .m2-detail { border: 1px solid var(--border, #ccc); border-radius: 6px; padding: 8px; margin-top: 8px; }
-.m2-detail label { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; font-size: 12px; }
+.m2-detail label { display: flex; flex-direction: column; align-items: stretch; gap: 2px; margin: 4px 0; font-size: 12px; }
+.m2-detail label > input,
+.m2-detail label > select,
+.m2-detail label > textarea {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 8px;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 6px;
+  background: var(--surface, #fff);
+}
+.m2-detail label > textarea { min-height: 64px; resize: vertical; }
 .m2-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
 .m2-logs ul { margin: 4px 0; padding-left: 18px; font-size: 12px; }
 .m2-msg { min-height: 18px; color: var(--green, #2a7); }
