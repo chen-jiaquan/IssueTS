@@ -1,7 +1,7 @@
 <view class="container">
   <view class="card">
     <view class="title">全部功能入口</view>
-    <view class="sub">与手机 H5 的 9 个一级入口一致：首页 / 待办 / 问题 / 计划 / 统计 / 档案 / 系统 / 登录 / 我的。</view>
+    <view class="sub">与手机 H5 当前保留的 7 个一级入口一致：首页 / 待办 / 问题 / 计划 / 统计 / 登录 / 我的。档案与系统管理暂不提供给手机端。</view>
   </view>
   <view class="card">
     <view class="grid">

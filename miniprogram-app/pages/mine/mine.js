@@ -14,8 +14,6 @@ Page({
     wx.navigateTo({ url: '/pages/login/login' })
   },
   goStats() { wx.navigateTo({ url: '/pages/stats/stats' }) },
-  goArchives() { wx.navigateTo({ url: '/pages/archives/archives' }) },
-  goSecurity() { wx.navigateTo({ url: '/pages/security/security' }) },
   goMore() { wx.navigateTo({ url: '/pages/more/more' }) },
   onApiBase(e) { this.setData({ apiBase: e.detail.value }) },
   saveApiBase() {

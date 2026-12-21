@@ -45,6 +45,9 @@ Page({
     granularities: GRANULARITIES,
     dimensions: DIMENSIONS,
     projects: [],
+    projectDrafts: [],
+    allDraftChecked: true,
+    projectPickerOpen: false,
     selectedProjects: [],
     projectText: '全部项目',
     projectMessage: '',
@@ -90,6 +93,8 @@ Page({
     }))
     this.setData({
       projects,
+      projectDrafts: projects.map((item) => ({ ...item })),
+      allDraftChecked: !selected.length,
       selectedProjects: selected,
       projectText: this.projectLabelOf(selected),
       projectMessage: list.length ? `已加载 ${list.length} 个项目，默认 ${this.projectLabelOf(selected)}` : '当前账号无可见项目',
@@ -106,22 +111,40 @@ Page({
     const projects = this.data.projects.map((item) => ({ ...item, checked: codes.includes(item.code) }))
     this.setData({
       projects,
+      projectDrafts: projects.map((item) => ({ ...item })),
+      allDraftChecked: !codes.length,
       selectedProjects: codes,
       projectText: this.projectLabelOf(codes),
     })
   },
-  toggleProject(e) {
+  openProjectPicker() {
+    const drafts = this.data.projects.map((item) => ({ ...item }))
+    this.setData({
+      projectDrafts: drafts,
+      allDraftChecked: !drafts.some((item) => item.checked),
+      projectPickerOpen: true,
+    })
+  },
+  toggleProjectDraft(e) {
     const code = e.currentTarget.dataset.code
     if (!code) return
-    const next = [...this.data.selectedProjects]
-    const index = next.indexOf(code)
-    if (index >= 0) next.splice(index, 1)
-    else next.push(code)
-    this.setSelectedProjects(next)
-    this.applyDefaultRange().then(() => this.loadMatrix())
+    const drafts = this.data.projectDrafts.map((item) => (
+      item.code === code ? { ...item, checked: !item.checked } : { ...item }
+    ))
+    this.setData({ projectDrafts: drafts, allDraftChecked: !drafts.some((item) => item.checked) })
   },
-  clearProjects() {
-    this.setSelectedProjects([])
+  toggleAllDraft() {
+    const drafts = this.data.projectDrafts.map((item) => ({ ...item, checked: false }))
+    this.setData({ projectDrafts: drafts, allDraftChecked: true })
+  },
+  cancelProjectPicker() { this.setData({ projectPickerOpen: false }) },
+  noop() {},
+  confirmProjectPicker() {
+    const codes = this.data.allDraftChecked
+      ? []
+      : this.data.projectDrafts.filter((item) => item.checked).map((item) => item.code)
+    this.setData({ projectPickerOpen: false })
+    this.setSelectedProjects(codes)
     this.applyDefaultRange().then(() => this.loadMatrix())
   },
   applyDefaultRange() {

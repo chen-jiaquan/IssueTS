@@ -12,13 +12,11 @@
   </view>
   <view class="card">
     <view class="title">全部功能入口</view>
-    <view class="sub">与手机 H5 的 9 个一级入口一致；底部标签栏承载 5 个高频入口。</view>
+    <view class="sub">与手机 H5 当前保留的 7 个一级入口一致；底部标签栏承载 5 个高频入口。档案与系统管理暂不提供。</view>
     <view class="row" style="margin-top:16rpx">
       <button class="btn" bindtap="goStats">统计</button>
-      <button class="btn" bindtap="goArchives">档案</button>
-      <button class="btn" bindtap="goSecurity">系统</button>
       <button class="btn" bindtap="goLogin">登录</button>
-      <button class="btn btn-secondary" bindtap="goMore">更多（9 项）</button>
+      <button class="btn btn-secondary" bindtap="goMore">更多（7 项）</button>
     </view>
   </view>
   <view class="card">

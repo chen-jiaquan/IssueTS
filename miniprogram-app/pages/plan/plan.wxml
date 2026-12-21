@@ -2,18 +2,10 @@
   <view wx:if="{{!hasToken}}" class="msg">尚未登录，请到「我的」页登录。</view>
   <view class="card">
     <view class="title">人员负载</view>
-    <view class="sub">项目（可多选，切换后自动带出计划日期）</view>
-    <view class="project-chips">
-      <view class="project-chip {{selectedProjects.length === 0 ? 'active' : ''}}" bindtap="clearProjects">全部项目</view>
-      <view
-        wx:for="{{projects}}"
-        wx:key="code"
-        class="project-chip {{item.checked ? 'active' : ''}}"
-        data-code="{{item.code}}"
-        bindtap="toggleProject"
-      >{{item.label}}</view>
-    </view>
     <view class="row">
+      <view class="picker project-picker" bindtap="openProjectPicker">项目：{{projectText}}</view>
+    </view>
+    <view class="row" style="margin-top:12rpx">
       <input class="input" placeholder="开始 YYYY-MM-DD" value="{{from}}" bindinput="onFrom" style="flex:1" />
       <input class="input" placeholder="结束 YYYY-MM-DD" value="{{to}}" bindinput="onTo" style="flex:1" />
     </view>
@@ -61,6 +53,31 @@
       <view><i class="lv-high"></i>超 100-150%</view>
       <view><i class="lv-over"></i>严重超 150%</view>
       <view><i class="lv-none"></i>无排工</view>
+    </view>
+  </view>
+
+  <view wx:if="{{projectPickerOpen}}" class="modal-mask" bindtap="cancelProjectPicker">
+    <view class="modal" catchtap="noop">
+      <view class="title">项目（多选）</view>
+      <view class="sub">选择后自动带出所选项目计划的最早/最晚日期</view>
+      <scroll-view scroll-y class="project-list">
+        <view class="project-option {{allDraftChecked ? 'active' : ''}}" bindtap="toggleAllDraft">
+          <text>全部项目</text><text class="project-check">{{allDraftChecked ? '✓' : ''}}</text>
+        </view>
+        <view
+          wx:for="{{projectDrafts}}"
+          wx:key="code"
+          class="project-option {{item.checked ? 'active' : ''}}"
+          data-code="{{item.code}}"
+          bindtap="toggleProjectDraft"
+        >
+          <text>{{item.label}}</text><text class="project-check">{{item.checked ? '✓' : ''}}</text>
+        </view>
+      </scroll-view>
+      <view class="row" style="margin-top:16rpx">
+        <button class="btn btn-secondary" bindtap="cancelProjectPicker">取消</button>
+        <button class="btn" bindtap="confirmProjectPicker">确定</button>
+      </view>
     </view>
   </view>
 </view>

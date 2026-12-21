@@ -54,8 +54,17 @@ if (failures.length === 0) {
     failures.push('API 未对接 M3 真实路径')
   }
   // 2026-12-20 计划菜单按用户要求精简为仅人员负载矩阵，移除 WBS 树/版本管理断言。
-  for (const token of ['loadMatrix', 'owner_assistant', 'granularity', 'applyDefaultRange', 'cellClass', 'colTotals', 'colCapacity', 'lv-over']) {
+  for (const token of ['loadMatrix', 'owner_assistant', 'granularity', 'applyDefaultRange', 'cellClass', 'colTotals', 'colCapacity', 'lv-over', 'multiple', 'onProjectSelect']) {
     if (!plan.includes(token)) failures.push(`PlanPanel 缺少：${token}`)
+  }
+  const miniMore = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'more', 'more.js'), 'utf8')
+  const miniMine = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'mine', 'mine.js'), 'utf8')
+  const miniPlan = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'plan', 'plan.js'), 'utf8')
+  if (!miniPlan.includes('openProjectPicker') || !miniPlan.includes('confirmProjectPicker')) {
+    failures.push('小程序项目过滤未改为多选 picker')
+  }
+  if (miniMore.includes('pages/archives') || miniMore.includes('pages/security') || miniMine.includes('goArchives') || miniMine.includes('goSecurity')) {
+    failures.push('小程序仍暴露档案/系统菜单入口')
   }
 
   // M4 方法 + 透视列合计（导出 API 与权限保留在 core，移动端 2026-12-20 起不再提供入口）。
@@ -68,8 +77,12 @@ if (failures.length === 0) {
   for (const token of ['PivotResult', 'HomeAlert']) {
     if (!dto.includes(`interface ${token}`)) failures.push(`DTO 缺少类型：${token}`)
   }
-  for (const token of ['colTotals', 'homeAlerts', 'drillDown', 'STAT_DIMS', 'STAT_TIME_FIELDS', 'STAT_GRANULARITIES']) {
+  // 统计菜单按用户要求精简为 web 的负责人统计报表与对应过滤条件。
+  for (const token of ['colTotals', 'drillDown', 'STAT_TIME_FIELDS', 'STAT_GRANULARITIES', "dim: 'owner'", 'personField', 'dateFrom', 'dateTo']) {
     if (!stats.includes(token)) failures.push(`StatsPanel 缺少：${token}`)
+  }
+  for (const removed of ['homeAlerts', 'STAT_DIMS', 'alertJump', 'loadSummary']) {
+    if (stats.includes(removed)) failures.push(`StatsPanel 仍保留非负责人统计内容：${removed}`)
   }
   if (stats.includes('exportStats')) failures.push('StatsPanel 仍保留移动端导出入口')
   for (const token of ['STAT_DIMS', 'STAT_TIME_FIELDS', 'STAT_GRANULARITIES']) {

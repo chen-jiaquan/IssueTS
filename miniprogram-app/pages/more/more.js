@@ -4,8 +4,6 @@ const ENTRIES = [
   { label: '问题', path: '/pages/issues/issues', tab: '1' },
   { label: '计划', path: '/pages/plan/plan', tab: '1' },
   { label: '统计', path: '/pages/stats/stats', tab: '' },
-  { label: '档案', path: '/pages/archives/archives', tab: '' },
-  { label: '系统', path: '/pages/security/security', tab: '' },
   { label: '登录', path: '/pages/login/login', tab: '' },
   { label: '我的', path: '/pages/mine/mine', tab: '1' },
 ]

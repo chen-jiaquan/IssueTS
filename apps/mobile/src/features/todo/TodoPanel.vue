@@ -9,6 +9,7 @@ import { platform } from '../../platform'
 import type { AggregatedTodo } from '../../core/dto'
 
 type Tab = '全部' | '问题' | '计划' | '手工'
+type PersonOption = { value: string; label: string }
 
 const emit = defineEmits<{ (e: 'navigate', payload: MobileNavigationRequest): void }>()
 
@@ -27,8 +28,11 @@ function fail(prefix: string, e: unknown): void {
 
 const loading = ref(false)
 const filters = reactive({ owner: '', project: '' })
-const ownerOptions = ref<{ value: string; label: string }[]>([])
-const projectOptions = ref<{ value: string; label: string }[]>([])
+const ownerOptions = ref<PersonOption[]>([])
+const projectOptions = ref<PersonOption[]>([])
+const personnelMeta = ref<Array<{ code?: string; name?: string; projects?: string[]; company_name?: string; enabled?: boolean }>>([])
+const projectMeta = ref<Array<{ code: string; name?: string; company_name?: string }>>([])
+const profile = ref<{ role_code?: string; role?: string; perms?: string[]; button_permissions?: Record<string, boolean> } | null>(null)
 const expanded = ref(false)
 const manualDetail = ref<AggregatedTodo | null>(null)
 const rows = ref<AggregatedTodo[]>([])
@@ -39,13 +43,81 @@ const editOpen = ref(false)
 const editingId = ref<string | number | null>(null)
 const editForm = reactive({
   text: '',
-  projects: '',
+  projects: [] as string[],
+  owner_code: '',
   owner: '',
+  start_date: '',
+  type: '手工',
   due: '',
   prio: 'M' as NonNullable<AggregatedTodo['prio']>,
   done: false,
   meeting_board: false,
+  completed_at: '',
 })
+
+function hasPerm(code: string): boolean {
+  const user = profile.value
+  if (user?.role_code === 'R01' || user?.role === '管理员') return true
+  const perms = user?.perms || []
+  const raw = user?.button_permissions as unknown
+  const buttons = Array.isArray(raw)
+    ? raw.map(String)
+    : Object.keys(raw || {}).filter((k) => !!(raw as Record<string, boolean>)[k])
+  return perms.includes(code) || buttons.includes(code)
+}
+const canEditTodo = () => hasPerm('DASH_TODO')
+
+function trimText(v: unknown): string { return String(v ?? '').trim() }
+function lowerText(v: unknown): string { return trimText(v).toLowerCase() }
+function allPersonnel(): PersonOption[] {
+  const map = new Map<string, PersonOption>()
+  for (const p of personnelMeta.value) {
+    const code = trimText(p.code)
+    const name = trimText(p.name)
+    if (!code || !name || p.enabled === false || map.has(lowerText(code))) continue
+    map.set(lowerText(code), { value: code, label: name })
+  }
+  return [...map.values()]
+}
+function personnelFor(project?: string): PersonOption[] {
+  const options = allPersonnel()
+  if (!project) return options
+  const company = trimText(projectMeta.value.find((p) => p.code === project)?.company_name)
+  return options.filter((o) => {
+    const person = personnelMeta.value.find((p) => lowerText(p.code) === lowerText(o.value))
+    const codes = Array.isArray(person?.projects) ? person.projects : []
+    return codes.includes('ALL') || codes.includes(project) || (!!company && trimText(person?.company_name) === company)
+  })
+}
+function withHistory(options: PersonOption[], value: unknown, fallback: unknown): PersonOption[] {
+  const code = trimText(value)
+  if (!code || options.some((o) => o.value === code)) return options
+  return [{ value: code, label: trimText(fallback) || code }, ...options]
+}
+function ownerName(code: string, fallback = ''): string {
+  return allPersonnel().find((o) => o.value === code)?.label || trimText(fallback) || code
+}
+function ownerCodeOf(name: string, project?: string): string {
+  const target = trimText(name)
+  if (!target) return ''
+  return personnelFor(project).find((o) => o.label === target || o.value === target)?.value || ''
+}
+const editOwnerOptions = computed(() => withHistory(
+  personnelFor(editForm.projects[0]), editForm.owner_code, editForm.owner,
+))
+function toggleEditProject(code: string): void {
+  const index = editForm.projects.indexOf(code)
+  if (index >= 0) editForm.projects.splice(index, 1)
+  else editForm.projects.push(code)
+  if (!editForm.owner_code && editForm.owner) {
+    editForm.owner_code = ownerCodeOf(editForm.owner, editForm.projects[0])
+  }
+}
+function onEditOwnerChange(e: Event): void {
+  const code = (e.target as HTMLSelectElement).value
+  editForm.owner_code = code
+  editForm.owner = code ? ownerName(code, editForm.owner) : ''
+}
 
 function field(row: AggregatedTodo, key: string): string {
   const v = row[key]
@@ -94,20 +166,21 @@ function toggleExpand(): void { expanded.value = !expanded.value }
 
 async function loadOptions(): Promise<void> {
   try {
-    const [persons, projects] = await Promise.all([
+    const [persons, projects, me] = await Promise.all([
       extendedApi.listArchive('personnel').catch(() => []),
       api.listProjects().catch(() => []),
+      api.me().catch(() => null),
     ])
-    ownerOptions.value = [{ value: '', label: '全部' }].concat(
-      (Array.isArray(persons) ? persons : [])
-        .filter((p) => (p as unknown as { enabled?: boolean }).enabled !== false)
-        .map((p) => {
-          const row = p as unknown as { code?: string; name?: string }
-          return { value: String(row.code || ''), label: String(row.name || row.code || '') }
-        }),
-    )
+    personnelMeta.value = (Array.isArray(persons) ? persons : []).map((p) => p as unknown as {
+      code?: string; name?: string; projects?: string[]; company_name?: string; enabled?: boolean
+    })
+    projectMeta.value = (Array.isArray(projects) ? projects : []).map((p) => ({
+      code: p.code, name: p.name, company_name: p.company_name,
+    }))
+    profile.value = me
+    ownerOptions.value = [{ value: '', label: '全部' }].concat(allPersonnel())
     projectOptions.value = [{ value: '', label: '全部' }].concat(
-      (Array.isArray(projects) ? projects : []).map((p) => ({ value: p.code, label: p.name || p.code })),
+      projectMeta.value.map((p) => ({ value: p.code, label: p.name || p.code })),
     )
   } catch (e) {
     fail('筛选项加载', e)
@@ -153,21 +226,33 @@ function viewRow(row: AggregatedTodo): void {
   note(`已跳转到${type === '问题' ? '问题' : '计划'}页签${payload.id !== undefined ? `（${payload.id}）` : ''}`)
 }
 
-// 新增手工待办：复用编辑表单，editingId 为 null 表示新增。
+// 新增手工待办：字段与 web HomeView 对话框一致，editingId 为 null 表示新增。
 function openCreate(): void {
+  if (!canEditTodo()) {
+    note('当前账号无待办编辑权限')
+    return
+  }
   editingId.value = null
   editForm.text = ''
-  editForm.projects = filters.project || ''
-  editForm.owner = filters.owner || ''
+  editForm.projects = filters.project ? [filters.project] : []
+  editForm.owner_code = ownerCodeOf(filters.owner, filters.project)
+  editForm.owner = editForm.owner_code ? ownerName(editForm.owner_code) : ''
+  editForm.start_date = ''
+  editForm.type = '手工'
   editForm.due = today()
   editForm.prio = 'M'
   editForm.done = false
   editForm.meeting_board = false
+  editForm.completed_at = ''
   editOpen.value = true
 }
 
-// 编辑手工待办
+// 编辑手工待办：编码列优先，姓名仅作展示兼容旧数据。
 function openEdit(row: AggregatedTodo): void {
+  if (!canEditTodo()) {
+    note('当前账号无待办编辑权限')
+    return
+  }
   if (normalizeType(row) !== '手工') {
     note('仅手工待办可在此编辑')
     return
@@ -175,13 +260,18 @@ function openEdit(row: AggregatedTodo): void {
   const id = manualTodoId(row)
   const found = manualTodos.value.find((t) => String(t.id) === String(id)) ?? row
   editingId.value = manualTodoId(found) ?? null
+  const projects = projectsOf(found)
   editForm.text = field(found, 'text')
-  editForm.projects = projectsOf(found).join('、')
-  editForm.owner = field(found, 'owner')
+  editForm.projects = projects
+  editForm.owner_code = String(found.owner_code || ownerCodeOf(field(found, 'owner'), projects[0]))
+  editForm.owner = field(found, 'owner') || (editForm.owner_code ? ownerName(editForm.owner_code) : '')
+  editForm.start_date = String(found.start_date || '').slice(0, 10)
+  editForm.type = field(found, 'type') || '手工'
   editForm.due = dueOf(found)
   editForm.prio = found.prio ?? 'M'
   editForm.done = !!found.done
   editForm.meeting_board = !!found.meeting_board
+  editForm.completed_at = String(found.completed_at || '').slice(0, 10)
   editOpen.value = true
 }
 async function saveEdit(): Promise<void> {
@@ -189,17 +279,20 @@ async function saveEdit(): Promise<void> {
     note('待办内容必填')
     return
   }
-  if (!editForm.due) {
-    note('截止日期必填，否则聚合待办不展示该记录')
+  if (editingId.value === null && !editForm.projects.length) {
+    note('项目必填（编辑时留空表示全员可见）')
     return
   }
   try {
+    const code = editForm.owner_code
     const body = {
-      type: '手工',
+      type: editForm.type || '手工',
       text: editForm.text.trim(),
-      projects: editForm.projects.split(/[,，、]/).map((s) => s.trim()).filter(Boolean),
-      owner: editForm.owner.trim() || undefined,
-      due: editForm.due || undefined,
+      projects: editForm.projects,
+      owner_code: code,
+      owner: code ? ownerName(code, editForm.owner) : editForm.owner.trim() || undefined,
+      start_date: editForm.start_date || null,
+      due: editForm.due || null,
       prio: editForm.prio,
       done: editForm.done,
       meeting_board: editForm.meeting_board,
@@ -218,6 +311,10 @@ async function saveEdit(): Promise<void> {
   }
 }
 async function removeRow(row: AggregatedTodo): Promise<void> {
+  if (!canEditTodo()) {
+    note('当前账号无待办编辑权限')
+    return
+  }
   if (normalizeType(row) !== '手工') {
     note('仅手工待办可在此删除')
     return
@@ -260,7 +357,7 @@ onMounted(() => { void load(); void loadOptions() })
       </label>
       <button @click="load">筛选</button>
       <button @click="load">刷新</button>
-      <button @click="openCreate">新增手工待办</button>
+      <button v-if="canEditTodo()" @click="openCreate">新增手工待办</button>
     </div>
 
     <!-- 页签带计数，横向滚动 -->
@@ -298,8 +395,8 @@ onMounted(() => { void load(); void loadOptions() })
       </div>
       <div class="m2-actions">
         <button @click="viewRow(row)">查看</button>
-        <button v-if="normalizeType(row) === '手工'" @click="openEdit(row)">编辑</button>
-        <button v-if="normalizeType(row) === '手工'" @click="removeRow(row)">删除</button>
+        <button v-if="canEditTodo() && normalizeType(row) === '手工'" @click="openEdit(row)">编辑</button>
+        <button v-if="canEditTodo() && normalizeType(row) === '手工'" @click="removeRow(row)">删除</button>
       </div>
     </div>
 
@@ -312,13 +409,35 @@ onMounted(() => { void load(); void loadOptions() })
       <div class="m2-actions"><button @click="manualDetail = null">关闭</button></div>
     </div>
 
-    <!-- 手工待办编辑弹窗（手机端内联卡片） -->
+    <!-- 手工待办编辑表单：字段与 web HomeView 对话框一致 -->
     <div v-if="editOpen" class="m2-detail m7-edit">
-      <div class="panel-title">编辑手工待办</div>
-      <label>内容<input v-model="editForm.text" maxlength="512" placeholder="请输入待办内容" /></label>
-      <label>项目<input v-model="editForm.projects" placeholder="多个项目用逗号分隔，留空为全员" /></label>
-      <label>负责人<input v-model="editForm.owner" placeholder="选填" /></label>
-      <label>截止日期<input v-model="editForm.due" type="date" required /></label>
+      <div class="panel-title">{{ editingId === null ? '新增手工待办' : '编辑手工待办' }}</div>
+      <label>内容 *<input v-model="editForm.text" maxlength="512" placeholder="请输入待办内容" /></label>
+      <label>项目{{ editingId === null ? ' *' : '（可多选，留空为全员）' }}
+        <span class="m7-chips">
+          <button
+            v-for="p in projectOptions.filter((p) => p.value)"
+            :key="p.value"
+            type="button"
+            class="m7-chip"
+            :class="{ 'm7-chip--active': editForm.projects.includes(p.value) }"
+            @click="toggleEditProject(p.value)"
+          >{{ p.label }}</button>
+        </span>
+      </label>
+      <label>负责人
+        <select :value="editForm.owner_code" @change="onEditOwnerChange">
+          <option value="">未分配</option>
+          <option v-for="o in editOwnerOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+        </select>
+      </label>
+      <label>开始日期<input v-model="editForm.start_date" type="date" /></label>
+      <label>待办类型
+        <select v-model="editForm.type">
+          <option v-for="t in ['问题', '计划', '手工']" :key="t" :value="t">{{ t }}</option>
+        </select>
+      </label>
+      <label>截止日期<input v-model="editForm.due" type="date" /></label>
       <label>优先级
         <select v-model="editForm.prio">
           <option v-for="p in PRIOS" :key="p" :value="p">{{ p }}</option>
@@ -326,6 +445,7 @@ onMounted(() => { void load(); void loadOptions() })
       </label>
       <label class="m7-check"><input v-model="editForm.done" type="checkbox" /> 已完成</label>
       <label class="m7-check"><input v-model="editForm.meeting_board" type="checkbox" /> 会议看板</label>
+      <p v-if="editForm.completed_at" class="panel-note">实际完成：{{ editForm.completed_at }}</p>
       <div class="m2-actions">
         <button @click="saveEdit">保存</button>
         <button @click="editOpen = false">取消</button>
@@ -357,5 +477,8 @@ onMounted(() => { void load(); void loadOptions() })
 .m7-edit { margin-top: 12px; }
 .m7-edit label { font-size: 12px; }
 .m7-check { flex-direction: row !important; align-items: center; gap: 6px !important; }
+.m7-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.m7-chip { flex: 0 0 auto; border: 1px solid var(--border, #e5e7eb); border-radius: 14px; background: var(--surface, #fff); color: var(--muted, #6b7280); padding: 4px 10px; font-size: 12px; }
+.m7-chip--active { background: var(--accent, #2563eb); border-color: var(--accent, #2563eb); color: #fff; }
 .m7-card :deep(.chip), .m7-edit :deep(.chip) { font-size: 12px; }
 </style>

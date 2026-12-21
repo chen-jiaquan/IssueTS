@@ -69,9 +69,12 @@ if (failures.length === 0) {
   }
   if (!vite.includes('strictPort: true')) failures.push('vite.config.js 未启用 strictPort，端口漂移会导致浏览器连到旧服务')
 
-  // App 接入 9 个一级入口。
-  for (const key of ['home', 'todo', 'issue', 'plan', 'stats', 'archives', 'security', 'login', 'mine']) {
+  // 手机端当前保留 7 个一级入口；档案/系统暂不提供菜单。
+  for (const key of ['home', 'todo', 'issue', 'plan', 'stats', 'login', 'mine']) {
     if (!app.includes(`key: '${key}'`)) failures.push(`App 缺少入口：${key}`)
+  }
+  for (const key of ['archives', 'security']) {
+    if (app.includes(`key: '${key}'`)) failures.push(`App 仍暴露手机端暂不提供的入口：${key}`)
   }
   if (!app.includes('app__tabs--scroll')) failures.push('App Tab 栏未做窄屏横向滚动适配')
   if (!navigation.includes('mobileNavigationKey') || !navigation.includes('token: number')) {
@@ -113,7 +116,13 @@ if (failures.length === 0) {
   if (!security.includes('listAlertRules({ module: alertModule.value })')) {
     failures.push('预警规则模块筛选未传入后端')
   }
-  if (!stats.includes("emit('navigate'")) failures.push('StatsPanel 预警未发出 navigate 请求')
+  // 统计菜单只保留负责人统计报表；预警跳转已随之移除。
+  if (!stats.includes("dim: 'owner'") || !stats.includes('personField') || !stats.includes('stageOptions')) {
+    failures.push('StatsPanel 未对齐 web 负责人统计报表与过滤条件')
+  }
+  if (stats.includes("emit('navigate'") || stats.includes('alerts.value')) {
+    failures.push('StatsPanel 仍保留预警区块')
+  }
   if (!mine.includes('onMounted') || !mine.includes('退出登录')) failures.push('MinePanel 未加载用户或缺少退出登录')
   for (const [name, src] of [['HomePanel', home], ['TodoPanel', todo], ['ArchivesPanel', archives], ['SecurityPanel', security]]) {
     if (src.includes('min-width: max-content')) {
@@ -125,7 +134,7 @@ if (failures.length === 0) {
   for (const token of ['listProjects', 'homeAlerts', 'listNotices', 'listAggregatedTodos', 'toggleMeetingFlag']) {
     if (!home.includes(token)) failures.push(`HomePanel 缺少：${token}`)
   }
-  for (const token of ['listAggregatedTodos', 'createTodo', 'updateTodo', 'due']) {
+  for (const token of ['listAggregatedTodos', 'createTodo', 'updateTodo', 'deleteTodo', 'owner_code', 'start_date', 'meeting_board', 'DASH_TODO']) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少：${token}`)
   }
   const archiveTabs = ['projects', 'products', 'personnel', 'dict-items', 'custom-fields', 'notice-types', 'todo-prios', 'required-fields', 'plan-calendar']
@@ -171,9 +180,9 @@ console.log('全量迁移验证矩阵（网页端 → 手机端）')
 console.log('----------------------------------------')
 console.log('H5 构建与类型检查：' + (fs.existsSync(distIndex) ? 'PASS' : 'PENDING'))
 console.log('扩展 API 客户端：' + (failures.some((f) => f.includes('extended API') || f.includes('index.ts')) ? 'FAIL' : 'PASS'))
-console.log('App 9 入口 + 窄屏适配：' + (failures.some((f) => f.includes('App ')) ? 'FAIL' : 'PASS'))
+console.log('App 7 入口 + 窄屏适配：' + (failures.some((f) => f.includes('App ')) ? 'FAIL' : 'PASS'))
 console.log('首页工作台 / 待办聚合：' + (failures.some((f) => f.includes('HomePanel') || f.includes('TodoPanel')) ? 'FAIL' : 'PASS'))
-console.log('档案 9 页签 / 系统 8 页签：' + (failures.some((f) => f.includes('Panel 缺少页签')) ? 'FAIL' : 'PASS'))
+console.log('档案/系统面板代码保留（菜单不暴露）：' + (failures.some((f) => f.includes('Panel 缺少页签')) ? 'FAIL' : 'PASS'))
 console.log('移动端裁剪（无导入导出 / 无系统监控备份许可）：' + (failures.some((f) => f.includes('仍保留')) ? 'FAIL' : 'PASS'))
 console.log('三配色主题选择：' + (failures.some((f) => f.includes('ThemeSwitcher') || f.includes('主题')) ? 'FAIL' : 'PASS'))
 console.log('问题/计划增强功能：' + (failures.some((f) => f.includes('增强功能')) ? 'FAIL' : 'PASS'))

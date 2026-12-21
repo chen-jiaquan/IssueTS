@@ -1,1 +1,11 @@
-.picker { border: 1rpx solid #d1d5db; border-radius: 8rpx; padding: 16rpx; margin-bottom: 12rpx; background: #fff; font-size: 28rpx; }
+.picker { border: 1rpx solid #d1d5db; border-radius: 8rpx; padding: 16rpx; background: #fff; font-size: 26rpx; flex: 1; min-width: 200rpx; }
+.chips { display: flex; flex-wrap: wrap; gap: 8rpx; }
+.chip { flex: 0 0 auto; background: #f3f4f6; color: #374151; border-radius: 20rpx; padding: 8rpx 18rpx; font-size: 24rpx; }
+.chip--active { background: #2563eb; color: #fff; }
+.matrix-scroll { width: 100%; }
+.matrix-table { display: inline-block; min-width: 100%; }
+.matrix-row { display: flex; }
+.matrix-cell { flex: 0 0 auto; min-width: 120rpx; padding: 12rpx 16rpx; border: 1rpx solid #e5e7eb; font-size: 24rpx; text-align: center; background: #fff; }
+.matrix-row-head { position: sticky; left: 0; z-index: 2; text-align: left; background: #f9fafb; }
+.matrix-head .matrix-cell { background: #f3f4f6; font-weight: 600; }
+.matrix-foot .matrix-cell { background: #f9fafb; font-weight: 600; }

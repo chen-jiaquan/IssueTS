@@ -98,16 +98,9 @@ async function onProjectChange(): Promise<void> {
   await applyDefaultRange()
   await loadMatrix()
 }
-function toggleProject(code: string): void {
-  const next = [...selectedProjects.value]
-  const i = next.indexOf(code)
-  if (i >= 0) next.splice(i, 1)
-  else next.push(code)
-  selectedProjects.value = next
-  void onProjectChange()
-}
-function clearProjects(): void {
-  selectedProjects.value = []
+function onProjectSelect(): void {
+  const values = selectedProjects.value.filter(Boolean)
+  selectedProjects.value = values
   void onProjectChange()
 }
 
@@ -126,20 +119,13 @@ onMounted(async () => {
       <span class="chip">GET /api/project-plans</span>
     </p>
     <div class="m2-filters">
-      <div class="m3-project-filter">
-        <span class="m3-filter-label">项目（多选）</span>
-        <div class="m3-chips">
-          <button type="button" class="m3-chip" :class="{ active: !selectedProjects.length }" @click="clearProjects">全部项目</button>
-          <button
-            v-for="p in projects"
-            :key="p.code"
-            type="button"
-            class="m3-chip"
-            :class="{ active: selectedProjects.includes(p.code) }"
-            @click="toggleProject(p.code)"
-          >{{ p.name || p.code }}</button>
-        </div>
-      </div>
+      <label class="m3-project-filter">
+        <span>项目（多选）</span>
+        <select v-model="selectedProjects" multiple @change="onProjectSelect">
+          <option value="">全部项目</option>
+          <option v-for="p in projects" :key="p.code" :value="p.code">{{ p.name || p.code }}</option>
+        </select>
+      </label>
       <input v-model="params.from" type="date" placeholder="开始日期" @change="loadMatrix" />
       <input v-model="params.to" type="date" placeholder="结束日期" @change="loadMatrix" />
       <select v-model="params.granularity" @change="loadMatrix">
@@ -196,11 +182,8 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.m3-project-filter { flex: 1 1 100%; }
-.m3-filter-label { display: block; font-size: 12px; color: var(--text-muted, #6b7280); }
-.m3-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
-.m3-chip { padding: 4px 10px; border: 1px solid var(--border, #e5e7eb); border-radius: 999px; background: transparent; font-size: 12px; }
-.m3-chip.active { background: var(--primary, #2563eb); border-color: var(--primary, #2563eb); color: #fff; }
+.m3-project-filter { display: flex; flex: 1 1 160px; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; color: var(--text-muted, #6b7280); }
+.m3-project-filter select { width: 100%; min-height: 76px; }
 .m3-load-matrix { border-collapse: separate; border-spacing: 0; min-width: max-content; font-size: 12px; }
 .m3-load-matrix th, .m3-load-matrix td { border-right: 1px solid var(--border, #e5e7eb); border-bottom: 1px solid var(--border, #e5e7eb); padding: 6px 8px; text-align: center; white-space: nowrap; }
 .m3-load-matrix thead th, .m3-load-matrix tfoot td { background: #e8f4ff; color: #3c5a75; font-weight: 600; }
