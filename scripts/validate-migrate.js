@@ -95,6 +95,11 @@ if (failures.length === 0) {
   if (!issue.includes("target.mode === 'edit'") || !issue.includes("wantEdit ? 'edit' : 'view'")) {
     failures.push('IssuePanel 未支持从待办直达编辑态')
   }
+  if (!issue.includes("f.key === 'meeting_board' || f.type === 'boolean' ? 'boolean'")
+    || !issue.includes("options: type === 'boolean' ? [] : fieldOptions(f, source)")
+    || !issue.includes("v-else-if=\"f.type === 'boolean'\" v-model=\"editValues[f.key]\" type=\"checkbox\"")) {
+    failures.push('IssuePanel 会议看板未强制用开关（boolean 字段不应生成下拉选项）')
+  }
   if (!plan.includes('openPlanEdit') || !plan.includes('api.updatePlan') || !plan.includes("target.mode !== 'edit'")) {
     failures.push('PlanPanel 未支持从待办直达计划编辑态')
   }
@@ -167,6 +172,12 @@ if (failures.length === 0) {
   const miniIssuesJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'issues', 'issues.js'), 'utf8')
   if (!miniIssuesJs.includes('focus.mode') || !miniIssuesJs.includes("loadForm(list[0].seq, 'edit')")) {
     failures.push('小程序问题页未支持从待办直达编辑态')
+  }
+  const miniIssuesWxml = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'issues', 'issues.wxml'), 'utf8')
+  if (!miniIssuesJs.includes("field.key === 'meeting_board' || field.type === 'boolean'")
+    || !miniIssuesJs.includes("const options = isBoolean ? [] : this.fieldOptions(field, row)")
+    || !miniIssuesWxml.includes("wx:elif=\"{{item.type === 'boolean'}}\"") || !miniIssuesWxml.includes('<switch')) {
+    failures.push('小程序问题页会议看板未强制用开关（boolean 字段不应生成下拉选项）')
   }
   const miniPlanJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'plan', 'plan.js'), 'utf8')
   if (!miniPlanJs.includes('openPlanEdit') || !miniPlanJs.includes("/project-plans/${form.id}")) {

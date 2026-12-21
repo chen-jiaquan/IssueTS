@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 待办聚合清单（手机端）：负责人与项目筛选，逾期高亮。
 // 窄屏适配：卡片布局；已完成的手工待办不展示。
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { api, extendedApi, type IssueFieldConfig } from '../../core/api'
 import type { MobileNavigationRequest } from '../../core/navigation'
 import { manualTodoId, todoTargetId } from '../../core/navigation'
@@ -26,6 +26,25 @@ function fail(prefix: string, e: unknown): void {
 
 const loading = ref(false)
 const filters = reactive({ project: '', code: '', owner: '' })
+let codeTimer: ReturnType<typeof setTimeout> | null = null
+function clearCodeTimer(): void {
+  if (codeTimer) {
+    clearTimeout(codeTimer)
+    codeTimer = null
+  }
+}
+function loadNow(): void {
+  clearCodeTimer()
+  void load()
+}
+function onCodeInput(): void {
+  clearCodeTimer()
+  message.value = filters.code.trim() ? '按编号过滤中…' : '已清空编号过滤'
+  codeTimer = setTimeout(() => {
+    codeTimer = null
+    void load()
+  }, 300)
+}
 const ownerOptions = ref<PersonOption[]>([])
 const projectOptions = ref<PersonOption[]>([])
 const personnelMeta = ref<Array<{ code?: string; name?: string; projects?: string[]; company_name?: string; enabled?: boolean }>>([])
@@ -37,6 +56,7 @@ const rows = ref<AggregatedTodo[]>([])
 const manualTodos = ref<AggregatedTodo[]>([])
 
 const editOpen = ref(false)
+const editPanel = ref<HTMLElement | null>(null)
 const editingId = ref<string | number | null>(null)
 const editForm = reactive({
   text: '',
@@ -249,6 +269,11 @@ function viewRow(row: AggregatedTodo): void {
   note(`已跳转到${type === '问题' ? '问题' : '计划'}页签${payload.id !== undefined ? `（${payload.id}）` : ''}`)
 }
 
+function revealEditForm(label: string): void {
+  note(label)
+  void nextTick(() => editPanel.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+}
+
 // 新增手工待办：字段与 web HomeView 对话框一致，editingId 为 null 表示新增。
 function openCreate(): void {
   if (!canEditTodo()) {
@@ -268,6 +293,7 @@ function openCreate(): void {
   editForm.meeting_board = false
   editForm.completed_at = ''
   editOpen.value = true
+  revealEditForm('已打开新增手工待办表单')
 }
 
 // 编辑入口：问题/计划跳到对应页签的编辑态，手工待办打开本地表单。
@@ -309,6 +335,7 @@ function openEdit(row: AggregatedTodo): void {
   editForm.meeting_board = !!found.meeting_board
   editForm.completed_at = String(found.completed_at || '').slice(0, 10)
   editOpen.value = true
+  revealEditForm('已打开手工待办编辑表单')
 }
 async function saveEdit(): Promise<void> {
   if (!editForm.text.trim()) {
@@ -358,8 +385,7 @@ onMounted(() => { void load(); void loadOptions() })
     <!-- 项目 / 编号 / 负责人 筛选 -->
     <div class="m7-filters m2-filters">
       <label>项目
-        <select v-model="filters.project" @change="load">
-          <option value="">全部</option>
+        <select v-model="filters.project" @change="loadNow">
           <option v-for="p in projectOptions" :key="p.value" :value="p.value">{{ p.label }}</option>
         </select>
       </label>
@@ -367,8 +393,7 @@ onMounted(() => { void load(); void loadOptions() })
         <input v-model="filters.code" placeholder="业务编码 / 编号" @keyup.enter="load" />
       </label>
       <label>负责人
-        <select v-model="filters.owner" @change="load">
-          <option value="">全部</option>
+        <select v-model="filters.owner" @change="loadNow">
           <option v-for="o in ownerOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
         </select>
       </label>

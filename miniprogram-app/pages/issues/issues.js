@@ -248,20 +248,23 @@ Page({
         const code = (row && row[codeKey]) || (row ? resolvePersonCode(raw, project, personnel, configProjects) : '')
         value = code || value
       }
-      if (field.type === 'boolean') value = !!value
+      // 与 web 对齐：meeting_board 及 boolean 字段固定用开关，不生成下拉选项，
+      // 避免 withHistory 把 true/false 转成伪历史项而渲染成下拉框。
+      const isBoolean = field.key === 'meeting_board' || field.type === 'boolean'
+      if (isBoolean) value = !!value
       if (!row) {
         if (field.key === 'project') value = project
         if (field.key === 'priority') value = 'M'
         if (field.key === 'status') value = '未开始'
       }
       form[field.key] = value
-      const options = this.fieldOptions(field, row)
+      const options = isBoolean ? [] : this.fieldOptions(field, row)
       const optionIndex = options.findIndex((item) => String(item.value) === String(value))
       const matched = optionIndex >= 0 ? options[optionIndex] : null
       return {
         key: field.key,
         label: field.label || field.key,
-        type: field.type || 'text',
+        type: isBoolean ? 'boolean' : (field.type || 'text'),
         required: !!field.required,
         custom: !!field.custom,
         value,

@@ -174,6 +174,9 @@ function buildFields(source: Record<string, unknown>): FieldView[] {
     ...cfg.customFields.filter((f) => f.module !== 'plan').map((f) => ({ ...f, custom: true })),
   ]
   return allFields.map((f) => {
+    // 与 web 对齐：meeting_board 及 boolean 字段固定用开关，不生成下拉选项，
+    // 避免 withHistory 把 true/false 转成伪历史项而渲染成下拉框。
+    const type = f.key === 'meeting_board' || f.type === 'boolean' ? 'boolean' : (f.type || 'text')
     const raw = f.custom ? customFields[f.key] : source[f.key]
     let value: unknown = raw === undefined || raw === null ? '' : raw
     if (PERSON_KEYS.includes(f.key)) {
@@ -181,16 +184,16 @@ function buildFields(source: Record<string, unknown>): FieldView[] {
       const code = trimText(source[codeKey]) || personnelCodeOf(raw, source.project, cfg.personnel, activeProjects())
       value = code || value
     }
-    if (f.type === 'boolean') value = !!value
+    if (type === 'boolean') value = !!value
     else if (dateKeys.has(f.key)) value = fmtDate(value)
     return {
       key: f.key,
       label: f.label || f.key,
-      type: f.type || 'text',
+      type,
       required: !!f.required,
       custom: !!f.custom,
       value,
-      options: fieldOptions(f, source),
+      options: type === 'boolean' ? [] : fieldOptions(f, source),
     }
   })
 }
