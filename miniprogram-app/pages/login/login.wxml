@@ -16,9 +16,9 @@
         <view class="picker">{{project || '请选择项目（管理员可不选）'}}</view>
       </picker>
     </view>
-    <view wx:if="{{optionsMessage}}" class="sub" style="margin-top:12rpx">{{optionsMessage}}</view>
+    <view wx:if="{{optionsMessage}}" class="sub {{optionsError ? 'msg-error' : ''}}" style="margin-top:12rpx">{{optionsMessage}}</view>
     <button class="btn btn-block" loading="{{loading}}" bindtap="doLogin" style="margin-top:24rpx">登录</button>
-    <view wx:if="{{message}}" class="sub" style="margin-top:16rpx">{{message}}</view>
+    <view wx:if="{{message}}" class="sub {{messageError ? 'msg-error' : ''}}" style="margin-top:16rpx">{{message}}</view>
   </view>
   <view class="card">
     <view class="title">API 基址</view>

@@ -2,6 +2,11 @@ const { request, saveAuth } = require('../../utils/api')
 const app = getApp()
 
 const ALL = ''
+const CREDENTIALS_HINT = '用户名或密码错误，请重新输入'
+
+function isCredentialsError(err) {
+  return String(err && err.message || '').includes('用户名或密码错误')
+}
 
 // 兼容尚未重启的后端：账号大小写不一致导致“用户名或密码错误”时，用小写回退一次；
 // 密码仍由服务端严格校验，成功后回写规范化账号，避免后续登录再次失败。
@@ -31,8 +36,9 @@ Page({
     projectIndex: 0,
     optionsLoading: false,
     optionsMessage: '',
+    optionsError: false,
     apiBase: app.globalData.apiBase,
-    loading: false, message: '',
+    loading: false, message: '', messageError: false,
   },
   onLoad() {
     const base = wx.getStorageSync('api_base')
@@ -52,11 +58,11 @@ Page({
       this.setData({
         company: '', project: '',
         companyOptions: [], projectOptions: [], filteredProjects: [],
-        companyIndex: 0, projectIndex: 0, optionsMessage: '',
+        companyIndex: 0, projectIndex: 0, optionsMessage: '', optionsError: false,
       })
       return
     }
-    this.setData({ optionsLoading: true, optionsMessage: '可选项目加载中…' })
+    this.setData({ optionsLoading: true, optionsMessage: '可选项目加载中…', optionsError: false })
     requestWithCaseFallback('/auth/login-projects', username, password).then(({ data, username: resolved }) => {
       if (resolved !== username) this.setData({ username: resolved })
       const list = Array.isArray(data) ? data : []
@@ -89,17 +95,20 @@ Page({
         companyIndex,
         projectIndex,
         optionsLoading: false,
+        optionsError: false,
         optionsMessage: list.length
           ? `已匹配 ${companyOptions.length} 家公司 / ${list.length} 个项目，已默认带出首项`
           : '该账号暂无可选项目',
       })
     }).catch((err) => {
+      const badCredentials = isCredentialsError(err)
       this.setData({
         company: '', project: '',
         companyOptions: [], projectOptions: [], filteredProjects: [],
         companyIndex: 0, projectIndex: 0,
         optionsLoading: false,
-        optionsMessage: `可选项目加载失败：${err.message}`,
+        optionsError: badCredentials,
+        optionsMessage: badCredentials ? CREDENTIALS_HINT : `可选项目加载失败：${err.message}`,
       })
     })
   },
@@ -145,8 +154,8 @@ Page({
   },
   doLogin() {
     const { username, password, project, company } = this.data
-    if (!username.trim() || !password) { this.setData({ message: '请填写用户名和密码' }); return }
-    this.setData({ loading: true, message: '' })
+    if (!username.trim() || !password) { this.setData({ message: '请填写用户名和密码', messageError: false }); return }
+    this.setData({ loading: true, message: '', messageError: false, optionsMessage: '', optionsError: false })
     requestWithCaseFallback('/auth/login', username.trim(), password, {
       project: project.trim() || null,
       company: company.trim() || null,
@@ -155,12 +164,19 @@ Page({
       saveAuth(data || {})
       app.globalData.loginCompany = company.trim() || ''
       wx.setStorageSync('login_company', app.globalData.loginCompany)
-      this.setData({ loading: false, username: resolved, message: '登录成功' })
+      this.setData({ loading: false, username: resolved, message: '登录成功', messageError: false })
       wx.showToast({ title: '登录成功', icon: 'success' })
       setTimeout(() => wx.switchTab({ url: '/pages/index/index' }), 500)
     }).catch((err) => {
-      this.setData({ loading: false, message: `登录失败：${err.message}` })
-      if (err.message.includes('其他位置登录')) {
+      const badCredentials = isCredentialsError(err)
+      this.setData({
+        loading: false,
+        message: badCredentials ? CREDENTIALS_HINT : `登录失败：${err.message}`,
+        messageError: badCredentials,
+      })
+      if (badCredentials) {
+        wx.showToast({ title: CREDENTIALS_HINT, icon: 'none' })
+      } else if (err.message.includes('其他位置登录')) {
         wx.showModal({
           title: '会话冲突',
           content: '该账号已在其他位置登录，是否强制下线后重试？',
@@ -183,7 +199,13 @@ Page({
       this.setData({ loading: false, username: resolved, message: '强制下线并登录成功' })
       setTimeout(() => wx.switchTab({ url: '/pages/index/index' }), 500)
     }).catch((err) => {
-      this.setData({ loading: false, message: `重试失败：${err.message}` })
+      const badCredentials = isCredentialsError(err)
+      this.setData({
+        loading: false,
+        message: badCredentials ? CREDENTIALS_HINT : `重试失败：${err.message}`,
+        messageError: badCredentials,
+      })
+      if (badCredentials) wx.showToast({ title: CREDENTIALS_HINT, icon: 'none' })
     })
   },
 })

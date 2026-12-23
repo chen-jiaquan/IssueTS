@@ -31,6 +31,11 @@ const filteredLoginProjects = computed(() =>
     ? loginProjectOptions.value.filter((p) => String(p.company_name || '').trim() === login.company)
     : loginProjectOptions.value)
 const loginOptionsMessage = ref('')
+const loginOptionsError = ref(false)
+const CREDENTIALS_HINT = '用户名或密码错误，请重新输入'
+function isCredentialsError(err: unknown): boolean {
+  return String((err as Error)?.message || '').includes('用户名或密码错误')
+}
 let lastOptionsKey = ''
 let optionsTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -59,6 +64,7 @@ async function loadLoginProjects(): Promise<void> {
     login.project = ''
     loginProjectOptions.value = []
     loginOptionsMessage.value = ''
+    loginOptionsError.value = false
     return
   }
   const key = `${username}\u0000${password}`
@@ -89,14 +95,17 @@ async function loadLoginProjects(): Promise<void> {
     }
     login.company = company
     login.project = project
+    loginOptionsError.value = false
     loginOptionsMessage.value = all.length
       ? `已匹配 ${companyNames.length} 家公司 / ${all.length} 个项目，已默认带出首项`
       : '该账号暂无可选项目'
   } catch (err) {
+    const badCredentials = isCredentialsError(err)
     login.company = ''
     login.project = ''
     loginProjectOptions.value = []
-    loginOptionsMessage.value = `可选项目加载失败：${(err as Error).message}`
+    loginOptionsError.value = badCredentials
+    loginOptionsMessage.value = badCredentials ? CREDENTIALS_HINT : `可选项目加载失败：${(err as Error).message}`
   }
 }
 watch(() => [login.username, login.password], () => {
@@ -126,9 +135,12 @@ async function refreshOptions() {
 void refreshOptions
 onMounted(() => { void refreshOptions() })
 
+const messageError = ref(false)
 function handleError(err: unknown, retry?: () => Promise<void>) {
   const e = err as ApiError
-  message.value = e?.message || '操作失败'
+  const badCredentials = isCredentialsError(err)
+  messageError.value = badCredentials
+  message.value = badCredentials ? CREDENTIALS_HINT : (e?.message || '操作失败')
   if (e?.isSessionConflict) {
     // 409：提示“强制下线并登录”，由用户确认后以 forceLogout=true 重试。
     if (retry) {
@@ -148,6 +160,9 @@ const pendingRetry = ref<(() => Promise<void>) | null>(null)
 async function doLogin(forceLogout = false) {
   busy.value = true
   message.value = ''
+  messageError.value = false
+  loginOptionsMessage.value = ''
+  loginOptionsError.value = false
   sessionConflict.value = false
   try {
     const { data: result, username: resolved } = await withCaseFallback(login.username, login.password,
@@ -244,7 +259,7 @@ async function doApply() {
         <option value="">{{ credentialsReady ? '请选择项目（管理员可不选）' : '输入编码/姓名和密码后选择项目' }}</option>
         <option v-for="p in filteredLoginProjects" :key="p.code" :value="p.code">{{ p.code }} {{ p.name }}</option>
       </select>
-      <p v-if="loginOptionsMessage" class="panel-note">{{ loginOptionsMessage }}</p>
+      <p v-if="loginOptionsMessage" class="panel-note" :class="{ 'm2-msg-error': loginOptionsError }">{{ loginOptionsMessage }}</p>
       <button :disabled="busy" @click="doLogin(false)">登录</button>
     </div>
 
@@ -275,7 +290,7 @@ async function doApply() {
       <button :disabled="busy" @click="doApply">提交项目申请</button>
     </div>
 
-    <p v-if="message" class="panel-note">{{ message }}</p>
+    <p v-if="message" class="panel-note" :class="{ 'm2-msg-error': messageError }">{{ message }}</p>
     <p v-if="sessionConflict && pendingRetry" class="panel-note"><button @click="forceLogoutAndLogin">强制下线并登录</button></p>
 
     <div v-if="needChangePwd" class="form">
@@ -296,4 +311,5 @@ async function doApply() {
 .form button { padding: 10px; background: var(--accent, #2563eb); color: #fff; border: none; border-radius: 6px; font-size: 14px; }
 .panel-note button { padding: 6px 10px; background: var(--red, #dc2626); color: #fff; border: none; border-radius: 6px; }
 .panel-title { font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+.m2-msg-error { color: var(--red, #dc2626); font-weight: 600; }
 </style>

@@ -109,7 +109,9 @@ async function submit() {
   } catch (err) {
     const detail = err.body?.details
     if (detail?.code !== 'SESSION_CONFLICT') {
-      ElMessage.error(err.message || '登录失败')
+      ElMessage.error(String(err?.message || '').includes('用户名或密码错误')
+        ? '用户名或密码错误，请重新输入'
+        : (err.message || '登录失败'))
     } else {
       const lines = (detail.sessions || []).map((s) =>
         `项目：${s.project || 'ALL'}，登录时间：${new Date(s.login_at).toLocaleString('zh-CN', { hour12: false })}`)
