@@ -50,6 +50,7 @@ Page({
     const password = this.data.password || ''
     if (!username || !password) {
       this.setData({
+        company: '', project: '',
         companyOptions: [], projectOptions: [], filteredProjects: [],
         companyIndex: 0, projectIndex: 0, optionsMessage: '',
       })
@@ -59,19 +60,22 @@ Page({
     requestWithCaseFallback('/auth/login-projects', username, password).then(({ data, username: resolved }) => {
       if (resolved !== username) this.setData({ username: resolved })
       const list = Array.isArray(data) ? data : []
+      // 与 web 一致：公司按项目列表顺序去重，项目按所选公司过滤；
+      // 多个公司/项目时默认自动带出排在最前的项，已选且仍有效则保留。
       const companyOptions = [...new Set(list.map((p) => String(p.company_name || '').trim()).filter(Boolean))]
       let company = String(this.data.company || '')
       let project = String(this.data.project || '')
-      if (company && !companyOptions.includes(company)) company = ''
-      const filtered = company ? list.filter((p) => String(p.company_name || '').trim() === company) : list
       if (!company && project) {
         const selected = list.find((p) => String(p.code || '') === project)
         if (selected && String(selected.company_name || '').trim()) {
           company = String(selected.company_name).trim()
         }
       }
+      if (!company || !companyOptions.includes(company)) company = companyOptions[0] || ''
       const filteredAfter = company ? list.filter((p) => String(p.company_name || '').trim() === company) : list
-      if (project && !filteredAfter.some((p) => String(p.code || '') === project)) project = ''
+      if (!project || !filteredAfter.some((p) => String(p.code || '') === project)) {
+        project = filteredAfter.length ? String(filteredAfter[0].code || '') : ''
+      }
       const companyIndex = Math.max(0, companyOptions.indexOf(company))
       const projectIndex = Math.max(0, filteredAfter.findIndex((p) => String(p.code || '') === project))
       this.setData({
@@ -85,10 +89,13 @@ Page({
         companyIndex,
         projectIndex,
         optionsLoading: false,
-        optionsMessage: list.length ? `已匹配 ${companyOptions.length} 家公司 / ${list.length} 个项目` : '该账号暂无可选项目',
+        optionsMessage: list.length
+          ? `已匹配 ${companyOptions.length} 家公司 / ${list.length} 个项目，已默认带出首项`
+          : '该账号暂无可选项目',
       })
     }).catch((err) => {
       this.setData({
+        company: '', project: '',
         companyOptions: [], projectOptions: [], filteredProjects: [],
         companyIndex: 0, projectIndex: 0,
         optionsLoading: false,
@@ -112,7 +119,7 @@ Page({
       : this.data.projectOptions)
       .map((p) => Object.assign({}, p, { label: `${p.code || ''} ${p.name || p.code || ''}`.trim() }))
     const project = this.data.project && filtered.some((p) => String(p.code || '') === this.data.project)
-      ? this.data.project : ''
+      ? this.data.project : (filtered.length ? String(filtered[0].code || '') : '')
     this.setData({
       company, companyIndex: index, filteredProjects: filtered, project,
       projectIndex: Math.max(0, filtered.findIndex((p) => String(p.code || '') === project)),

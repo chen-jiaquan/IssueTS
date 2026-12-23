@@ -43,12 +43,16 @@ if (failures.length === 0) {
     if (!login.includes(token)) failures.push(`LoginPanel 缺少：${token}`)
   }
   // 登录页项目/公司按人员匹配下拉（对齐 web LoginView），并兼容用户编码大小写。
-  for (const token of ['loadLoginProjects', 'loginCompanyOptions', 'filteredLoginProjects', 'credentialsReady', 'withCaseFallback', 'api.loginProjects({ username: name, password })']) {
+  for (const token of ['loadLoginProjects', 'loginCompanyOptions', 'filteredLoginProjects', 'credentialsReady', 'withCaseFallback', 'api.loginProjects({ username: name, password })', 'companyNames[0]', 'filtered[0].code', '已默认带出首项']) {
     if (!login.includes(token)) failures.push(`LoginPanel 缺少：${token}`)
   }
   const miniLogin = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'login', 'login.js'), 'utf8')
-  for (const token of ['requestWithCaseFallback', "'/auth/login-projects'", 'companyOptions', 'filteredProjects', 'optionsMessage']) {
+  for (const token of ['requestWithCaseFallback', "'/auth/login-projects'", 'companyOptions', 'filteredProjects', 'optionsMessage', 'companyOptions[0]', 'filteredAfter[0].code', 'filtered[0].code', '已默认带出首项']) {
     if (!miniLogin.includes(token)) failures.push(`小程序登录页缺少：${token}`)
+  }
+  const webLogin = fs.readFileSync(path.join(root, 'web', 'src', 'views', 'LoginView.vue'), 'utf8')
+  for (const token of ['companyNames[0]', 'filteredProjectOptions.value[0].code', 'list[0].code']) {
+    if (!webLogin.includes(token)) failures.push(`web LoginView 缺少默认带出首项：${token}`)
   }
   if (!auth.includes('40301')) failures.push('auth 缺少强制改密错误码')
 }

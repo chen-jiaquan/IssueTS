@@ -55,6 +55,8 @@ async function loadLoginProjects(): Promise<void> {
   const username = login.username.trim()
   const password = login.password
   if (!username || !password) {
+    login.company = ''
+    login.project = ''
     loginProjectOptions.value = []
     loginOptionsMessage.value = ''
     return
@@ -69,17 +71,30 @@ async function loadLoginProjects(): Promise<void> {
       login.username = resolved
       lastOptionsKey = `${resolved}\u0000${password}`
     }
-    loginProjectOptions.value = Array.isArray(list) ? list : []
-    if (login.company && !loginCompanyOptions.value.includes(login.company)) login.company = ''
-    if (!login.company && login.project) {
-      const selected = loginProjectOptions.value.find((p) => p.code === login.project)
-      if (selected?.company_name) login.company = String(selected.company_name).trim()
+    // 与 web 一致：公司按项目列表顺序去重，项目按所选公司过滤；
+    // 多个公司/项目时默认自动带出排在最前的项，已选且仍有效则保留。
+    const all = Array.isArray(list) ? list : []
+    const companyNames = [...new Set(all.map((p) => String(p.company_name || '').trim()).filter(Boolean))]
+    loginProjectOptions.value = all
+    let company = String(login.company || '')
+    let project = String(login.project || '')
+    if (!company && project) {
+      const selected = all.find((p) => String(p.code || '') === project)
+      if (selected?.company_name) company = String(selected.company_name).trim()
     }
-    if (login.project && !loginProjectOptions.value.some((p) => p.code === login.project)) login.project = ''
-    loginOptionsMessage.value = loginProjectOptions.value.length
-      ? `已匹配 ${loginCompanyOptions.value.length} 家公司 / ${loginProjectOptions.value.length} 个项目`
+    if (!company || !companyNames.includes(company)) company = companyNames[0] || ''
+    const filtered = company ? all.filter((p) => String(p.company_name || '').trim() === company) : all
+    if (!project || !filtered.some((p) => String(p.code || '') === project)) {
+      project = filtered.length ? String(filtered[0].code || '') : ''
+    }
+    login.company = company
+    login.project = project
+    loginOptionsMessage.value = all.length
+      ? `已匹配 ${companyNames.length} 家公司 / ${all.length} 个项目，已默认带出首项`
       : '该账号暂无可选项目'
   } catch (err) {
+    login.company = ''
+    login.project = ''
     loginProjectOptions.value = []
     loginOptionsMessage.value = `可选项目加载失败：${(err as Error).message}`
   }
@@ -89,7 +104,9 @@ watch(() => [login.username, login.password], () => {
   optionsTimer = setTimeout(() => { void loadLoginProjects() }, 300)
 })
 watch(() => login.company, () => {
-  if (login.project && !filteredLoginProjects.value.some((p) => p.code === login.project)) login.project = ''
+  const list = filteredLoginProjects.value
+  if (login.project && list.some((p) => p.code === login.project)) return
+  login.project = list.length ? String(list[0].code || '') : ''
 })
 function onLoginProjectChange(): void {
   if (!login.company && login.project) {

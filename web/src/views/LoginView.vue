@@ -41,6 +41,8 @@ onMounted(async () => {
 async function loadProjectOptions() {
   if (!form.username || !form.password) {
     projectOptions.value = []
+    form.company = ''
+    form.project = ''
     return
   }
   const key = `${form.username}\u0000${form.password}`
@@ -48,15 +50,21 @@ async function loadProjectOptions() {
   lastOptionsKey = key
   try {
     const list = await loginProjects(form.username, form.password)
+    // 公司按项目列表顺序去重，项目按公司过滤；多个公司/项目时默认带出排在最前的项。
+    const companyNames = [...new Set(list.map((p) => String(p.company_name || '').trim()).filter(Boolean))]
     projectOptions.value = list
-    if (form.company && !companyOptions.value.includes(form.company)) form.company = ''
     if (!form.company && form.project) {
       const selected = list.find((p) => p.code === form.project)
-      if (selected?.company_name) form.company = selected.company_name
+      if (selected?.company_name) form.company = String(selected.company_name).trim()
     }
-    if (form.project && !filteredProjectOptions.value.some((p) => p.code === form.project)) form.project = ''
+    if (!form.company || !companyOptions.value.includes(form.company)) form.company = companyNames[0] || ''
+    if (!form.project || !filteredProjectOptions.value.some((p) => p.code === form.project)) {
+      form.project = filteredProjectOptions.value.length ? String(filteredProjectOptions.value[0].code || '') : ''
+    }
   } catch {
     projectOptions.value = []
+    form.company = ''
+    form.project = ''
   }
 }
 watch(() => [form.username, form.password], () => {
@@ -64,7 +72,9 @@ watch(() => [form.username, form.password], () => {
   optionsTimer = setTimeout(loadProjectOptions, 300)
 })
 watch(() => form.company, () => {
-  if (form.project && !filteredProjectOptions.value.some((p) => p.code === form.project)) form.project = ''
+  const list = filteredProjectOptions.value
+  if (form.project && list.some((p) => p.code === form.project)) return
+  form.project = list.length ? String(list[0].code || '') : ''
 })
 
 // 演示账号一键填充：仅开发环境提供；生产构建移除，避免公开管理员口令。
