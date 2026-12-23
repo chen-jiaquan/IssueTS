@@ -17,3 +17,9 @@
 .form-field { margin-bottom: 12rpx; }
 .form-label { font-size: 24rpx; color: #374151; margin-bottom: 8rpx; }
 textarea.input { min-height: 120rpx; }
+.track-list { border: 1rpx solid #d1d5db; border-radius: 8rpx; padding: 12rpx; margin-bottom: 12rpx; background: #f9fafb; }
+.track-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8rpx; font-size: 24rpx; line-height: 1.5; padding: 6rpx 0; }
+.track-row + .track-row { border-top: 1rpx dashed #e5e7eb; }
+.track-date { color: #2563eb; font-weight: 600; }
+.track-by { color: #6b7280; }
+.track-row .btn-mini { margin-left: auto; padding: 4rpx 16rpx; font-size: 22rpx; }

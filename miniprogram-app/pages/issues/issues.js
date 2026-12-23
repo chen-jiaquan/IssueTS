@@ -11,6 +11,8 @@ const PRIORITY_OPTIONS = [
 const STATUS_OPTIONS = ['未开始', '进行中', '已解决', '暂停', '关闭'].map((v) => ({ value: v, label: v }))
 const DEFAULT_STATUSES = ['未开始', '进行中']
 const PERSON_KEYS = ['reporter', 'owner', 'developer']
+const PERSON_CODE_KEYS = ['reporter_code', 'owner_code', 'developer_code']
+let filterTimer = null
 
 function filterState(key, values) {
   const options = key === 'status' ? STATUS_OPTIONS : PRIORITY_OPTIONS
@@ -26,7 +28,19 @@ function filterState(key, values) {
   }
 }
 
-const PERSON_CODE_KEYS = ['reporter_code', 'owner_code', 'developer_code']
+function clearFilterTimer() {
+  if (filterTimer) {
+    clearTimeout(filterTimer)
+    filterTimer = null
+  }
+}
+function scheduleFilter(page) {
+  clearFilterTimer()
+  filterTimer = setTimeout(() => {
+    filterTimer = null
+    page.loadIssues()
+  }, 300)
+}
 
 function hasPerm(code) {
   const user = app.globalData.user || {}
@@ -97,6 +111,23 @@ function withHistory(options, current) {
   if (!value || options.some((o) => String(o.value) === value)) return options
   return [{ value, label: value }].concat(options)
 }
+function fmtDate(v) {
+  if (!v) return ''
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v
+  const d = new Date(v)
+  if (Number.isNaN(d.getTime())) return String(v).slice(0, 10)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+function todayStr() { return fmtDate(new Date()) }
+function normalizeTrack(list) {
+  return Array.isArray(list)
+    ? list.filter((t) => t && typeof t === 'object').map((t) => ({
+      date: trimText(t.date),
+      text: trimText(t.text),
+      by: trimText(t.by),
+    })).filter((t) => t.date || t.text || t.by)
+    : []
+}
 
 Page({
   data: {
@@ -129,6 +160,9 @@ Page({
     editingSeq: null,
     formFields: [],
     form: {},
+    formTrack: [],
+    trackDraft: { date: '', text: '', by: '' },
+    trackEditIndex: -1,
     formMessage: '',
   },
   onShow() {
@@ -195,6 +229,7 @@ Page({
   },
   onProject(e) {
     this.setData({ projectIndex: Number(e.detail.value), focusSeq: '' })
+    clearFilterTimer()
     this.loadIssues()
   },
   closeFilterDropdowns() {
@@ -223,21 +258,23 @@ Page({
     const prev = this.data[listKey] || []
     const next = value === null ? [] : (prev.includes(value) ? prev.filter((v) => v !== value) : prev.concat(value))
     this.setData(Object.assign({ focusSeq: '' }, filterState(key, next)))
+    clearFilterTimer()
     this.loadIssues()
   },
   onQ(e) {
     this.setData({ q: e.detail.value, focusSeq: '' })
-    this.loadIssues()
+    scheduleFilter(this)
   },
   onCode(e) {
     this.setData({ code: e.detail.value, focusSeq: '' })
-    this.loadIssues()
+    scheduleFilter(this)
   },
   selectedProject() {
     const item = this.data.projects[this.data.projectIndex]
     return item && item.code ? item.code : ''
   },
   loadIssues(focusSeq, focusMode) {
+    clearFilterTimer()
     if (!getToken()) { this.setData({ message: '请先登录' }); return }
     this.setData({ message: '加载中…' })
     const query = { q: this.data.q, code: this.data.code, page: 1, pageSize: 20 }
@@ -344,6 +381,7 @@ Page({
     })
     form.version = row ? Number(row.version || 0) : 0
     form.custom_fields = row && row.custom_fields ? Object.assign({}, row.custom_fields) : {}
+    form.track = normalizeTrack(row && row.track)
     return { fields, form }
   },
   openCreate() {
@@ -376,11 +414,12 @@ Page({
       editingSeq: null,
       formFields: built.fields,
       form: built.form,
+      formTrack: [],
       formMessage: '',
     })
+    this.resetTrackDraft()
   },
   openView(e) { this.loadForm(e.currentTarget.dataset.seq, 'view') },
-  openEdit(e) { this.loadForm(e.currentTarget.dataset.seq, 'edit') },
   loadForm(seq, mode) {
     if (!seq) return
     this.setData({
@@ -389,8 +428,11 @@ Page({
       editingSeq: seq,
       formFields: [],
       form: {},
+      formTrack: [],
+      trackEditIndex: -1,
       formMessage: '详情加载中…',
     })
+    this.resetTrackDraft()
     if (!getToken()) {
       this.setData({ formMessage: '请先登录后再查看问题' })
       return
@@ -400,6 +442,7 @@ Page({
       this.setData({
         formFields: built.fields,
         form: built.form,
+        formTrack: built.form.track || [],
         formMessage: mode === 'view' ? '只读查看详情' : '可编辑字段后保存',
       })
     }).catch((err) => {
@@ -412,6 +455,48 @@ Page({
   closeForm() {
     this.setData({ formOpen: false, formMode: '', editingSeq: null, formMessage: '' })
   },
+  resetTrackDraft() {
+    const user = app.globalData.user || {}
+    this.setData({
+      trackDraft: { date: todayStr(), text: '', by: trimText(user.person) },
+      trackEditIndex: -1,
+    })
+  },
+  onTrackDate(e) { this.setData({ 'trackDraft.date': e.detail.value }) },
+  onTrackText(e) { this.setData({ 'trackDraft.text': e.detail.value }) },
+  onTrackBy(e) { this.setData({ 'trackDraft.by': e.detail.value }) },
+  addTrackRecord() {
+    const draft = this.data.trackDraft
+    const text = trimText(draft.text)
+    if (!text) { this.setData({ formMessage: '请填写跟踪记录内容' }); return }
+    const rec = { date: draft.date || todayStr(), text, by: trimText(draft.by) }
+    const list = (this.data.formTrack || []).slice()
+    const index = this.data.trackEditIndex
+    if (index >= 0 && index < list.length) list.splice(index, 1, rec)
+    else list.push(rec)
+    this.setData({ formTrack: list, formMessage: '' })
+    this.resetTrackDraft()
+  },
+  editTrackRecord(e) {
+    const i = Number(e.currentTarget.dataset.index)
+    const r = (this.data.formTrack || [])[i]
+    if (!r) return
+    this.setData({
+      trackDraft: { date: r.date || todayStr(), text: r.text || '', by: r.by || '' },
+      trackEditIndex: i,
+    })
+  },
+  removeTrackRecord(e) {
+    const i = Number(e.currentTarget.dataset.index)
+    const list = (this.data.formTrack || []).slice()
+    if (i < 0 || i >= list.length) return
+    list.splice(i, 1)
+    const idx = this.data.trackEditIndex
+    const nextIndex = idx === i ? -1 : (idx > i ? idx - 1 : idx)
+    this.setData({ formTrack: list, trackEditIndex: nextIndex })
+    if (nextIndex === -1) this.resetTrackDraft()
+  },
+  cancelTrackEdit() { this.resetTrackDraft() },
   onFormInput(e) {
     const { key, index } = e.currentTarget.dataset
     const value = e.detail.value
@@ -501,6 +586,7 @@ Page({
       }
     })
     if (Object.keys(custom).length) payload.custom_fields = custom
+    if (this.data.formMode === 'edit') payload.track = normalizeTrack(this.data.formTrack)
     PERSON_KEYS.forEach((key) => {
       const codeKey = `${key}_code`
       const personnel = this.data.personnel || []

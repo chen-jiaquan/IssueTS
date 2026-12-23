@@ -58,7 +58,7 @@ const personnelMeta = ref<Array<{ code?: string; name?: string; projects?: strin
 const projectMeta = ref<Array<{ code: string; name?: string; company_name?: string }>>([])
 const profile = ref<{ role_code?: string; role?: string; perms?: string[]; button_permissions?: Record<string, boolean> } | null>(null)
 const expanded = ref(false)
-const manualDetail = ref<AggregatedTodo | null>(null)
+const detailRowKey = ref<string | null>(null)
 const rows = ref<AggregatedTodo[]>([])
 const manualTodos = ref<AggregatedTodo[]>([])
 
@@ -264,14 +264,17 @@ async function load(): Promise<void> {
   }
 }
 
-// 查看：问题/计划通过自定义事件请求跳转，同时给出提示
-function viewRow(row: AggregatedTodo): void {
+// 查看：在当前卡片内展开明细，编辑入口统一收进明细中；问题/计划另提供跳转查看入口
+function rowKey(row: AggregatedTodo, i: number): string {
+  return String(row.id ?? `${row.type}-${row.ref_no ?? i}`)
+}
+function viewRow(row: AggregatedTodo, i: number): void {
+  const key = rowKey(row, i)
+  detailRowKey.value = detailRowKey.value === key ? null : key
+  note(detailRowKey.value ? '已展开待办明细' : '已收起待办明细')
+}
+function goViewTarget(row: AggregatedTodo): void {
   const type = normalizeType(row)
-  if (type === '手工') {
-    manualDetail.value = row
-    note('已展开手工待办详情')
-    return
-  }
   const kind: MobileNavigationRequest['kind'] = type === '问题' ? 'issue' : 'plan'
   const id = todoTargetId(row, type === '问题' ? '问题' : '计划')
   const payload: MobileNavigationRequest = {
@@ -412,9 +415,7 @@ onMounted(() => { void load(); void loadOptions() })
           <option v-for="o in ownerOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
         </select>
       </label>
-      <button @click="loadNow">筛选</button>
       <button @click="loadNow">刷新</button>
-      <button v-if="canEditTodo()" @click="openCreate">新增手工待办</button>
     </div>
     <div class="m7-type-filter">
       <span class="m7-type-label">待办类型（可多选，不选为全部）</span>
@@ -429,6 +430,9 @@ onMounted(() => { void load(); void loadOptions() })
         >{{ t }}</button>
       </span>
     </div>
+    <div v-if="canEditTodo()" class="m7-create-row">
+      <button @click="openCreate">新增手工待办</button>
+    </div>
 
     <p class="panel-note">逾期高亮：截止日期早于今天且未完成。已完成的手工待办不展示。默认显示前 {{ PAGE_SIZE }} 条，点「详细」展开全部。</p>
     <p v-if="loading" class="m2-empty">加载中…</p>
@@ -436,7 +440,7 @@ onMounted(() => { void load(); void loadOptions() })
 
     <div
       v-for="(row, i) in visibleRows"
-      :key="row.id ?? `${row.type}-${row.ref_no ?? i}`"
+      :key="rowKey(row, i)"
       class="m7-card"
       :class="{ 'm7-card--overdue': isOverdue(row) }"
     >
@@ -453,19 +457,21 @@ onMounted(() => { void load(); void loadOptions() })
         <template v-if="isOverdue(row)"> · 已逾期</template>
       </div>
       <div class="m2-actions">
-        <button @click="viewRow(row)">查看</button>
-        <button v-if="canEditTodo()" @click="openEdit(row)">编辑</button>
+        <button @click="viewRow(row, i)">查看</button>
+      </div>
+      <div v-if="detailRowKey === rowKey(row, i)" class="m7-detail">
+        <div class="m7-detail-line">编号：{{ displayCode(row) }} · 类型：{{ normalizeType(row) }} · 优先级：{{ row.prio || '—' }}</div>
+        <div class="m7-detail-line">项目：{{ projectsOf(row).join('、') || '全员' }} · 负责人：{{ row.owner || '—' }} · 截止：{{ dueOf(row) || '—' }}</div>
+        <div class="m7-detail-line">会议看板：{{ row.meeting_board ? '是' : '否' }} · 状态：{{ row.done ? '已完成' : '未完成' }}</div>
+        <div class="m2-actions">
+          <button v-if="canEditTodo()" @click="openEdit(row)">编辑</button>
+          <button v-if="normalizeType(row) !== '手工'" @click="goViewTarget(row)">跳转到{{ normalizeType(row) }}详情</button>
+          <button @click="viewRow(row, i)">收起明细</button>
+        </div>
       </div>
     </div>
 
     <button v-if="moreLabel" class="m7-more" @click="toggleExpand">{{ expanded ? '收起' : moreLabel }}</button>
-
-    <div v-if="manualDetail" class="m2-detail">
-      <div class="panel-title">手工待办详情</div>
-      <div class="m7-card-main">{{ manualDetail.text || '未命名待办' }}</div>
-      <div class="m7-card-meta">负责人：{{ manualDetail.owner || '—' }} · 项目：{{ projectsOf(manualDetail).join('、') || '全员' }} · 截止：{{ dueOf(manualDetail) || '—' }}</div>
-      <div class="m2-actions"><button @click="manualDetail = null">关闭</button></div>
-    </div>
 
     <!-- 手工待办编辑表单：字段与 web HomeView 对话框一致 -->
     <div v-if="editOpen" ref="editPanel" class="m2-detail m7-edit">
@@ -518,8 +524,13 @@ onMounted(() => { void load(); void loadOptions() })
 .m7-filters label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; flex: 1 1 120px; min-width: 0; }
 .m7-filters input { width: 100%; }
 .m7-filters select { width: 100%; }
-.m7-type-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
-.m7-type-label { font-size: 12px; color: var(--muted, #6b7280); }
+.m7-type-filter { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin: 8px 0; }
+.m7-type-label { font-size: 12px; color: var(--muted, #6b7280); white-space: nowrap; flex: none; }
+.m7-type-filter .m7-chips { flex: 1 1 auto; min-width: 0; }
+.m7-type-filter .m7-chip { flex: 1 1 0; text-align: center; }
+.m7-create-row { margin: 4px 0 8px; }
+.m7-detail { margin-top: 8px; padding: 8px 10px; border-top: 1px dashed var(--border, #e5e7eb); background: var(--surface, #fff); border-radius: 6px; }
+.m7-detail-line { font-size: 12px; color: var(--muted, #6b7280); line-height: 1.6; }
 .m7-more { width: 100%; margin: 4px 0 8px; padding: 8px; font-size: 13px; }
 
 

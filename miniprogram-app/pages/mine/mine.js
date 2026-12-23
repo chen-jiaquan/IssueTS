@@ -1,14 +1,30 @@
 const { request, clearAuth } = require('../../utils/api')
+const { THEME_OPTIONS, readTheme, applyTheme } = require('../../utils/theme')
 const app = getApp()
 
 Page({
-  data: { user: null, message: '', apiBase: '', loginProject: '' },
+  data: {
+    user: null,
+    message: '',
+    apiBase: '',
+    loginProject: '',
+    themeOptions: THEME_OPTIONS,
+    theme: readTheme(),
+  },
   onShow() {
     this.setData({
       user: app.globalData.user,
       apiBase: app.globalData.apiBase,
       loginProject: app.globalData.loginProject || '',
+      theme: app.globalData.theme || readTheme(),
     })
+  },
+  chooseTheme(e) {
+    const key = e.currentTarget.dataset.key
+    const applied = applyTheme(key)
+    const hit = THEME_OPTIONS.find((o) => o.key === applied)
+    app.globalData.theme = applied
+    this.setData({ theme: applied, message: `主题已切换：${hit ? hit.label : applied}` })
   },
   goLogin() {
     wx.navigateTo({ url: '/pages/login/login' })

@@ -11,13 +11,13 @@ import MinePanel from './features/mine/MinePanel.vue'
 import { TARGETS } from './platform'
 import ThemeSwitcher from './ui/ThemeSwitcher.vue'
 
-// 手机端保留 7 个一级入口：工作台 → 待办 → 核心业务（问题/计划/统计）→ 登录/我的。
+// 手机端保留 7 个一级入口：工作台 → 待办 → 计划 → 问题 → 统计 → 登录/我的。
 // 档案与系统管理暂不提供给手机端；对应面板代码保留，后续需要再单独开启。
 const tabs = [
   { key: 'home', label: '首页', comp: HomePanel },
   { key: 'todo', label: '待办', comp: TodoPanel },
-  { key: 'issue', label: '问题', comp: IssuePanel },
   { key: 'plan', label: '计划', comp: PlanPanel },
+  { key: 'issue', label: '问题', comp: IssuePanel },
   { key: 'stats', label: '统计', comp: StatsPanel },
   { key: 'login', label: '登录', comp: LoginPanel },
   { key: 'mine', label: '我的', comp: MinePanel },

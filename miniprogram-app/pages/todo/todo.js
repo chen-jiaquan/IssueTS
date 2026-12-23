@@ -72,6 +72,8 @@ Page({
     visibleTodos: [],
     manualTodos: [],
     expanded: false,
+    detailIndex: -1,
+    detailRow: null,
     moreLabel: '',
     totalCount: 0,
     owners: [ALL],
@@ -228,6 +230,8 @@ Page({
       totalCount: rows.length,
       visibleTodos: expanded ? rows : rows.slice(0, PAGE_SIZE),
       expanded,
+      detailIndex: -1,
+      detailRow: null,
       moreLabel: rows.length > PAGE_SIZE ? `详细（还有 ${rows.length - PAGE_SIZE} 条）` : '',
     })
   },
@@ -237,6 +241,19 @@ Page({
     })
   },
   viewRecord(e) {
+    const row = e.currentTarget.dataset.row
+    const index = Number(e.currentTarget.dataset.index)
+    if (!row) return
+    if (this.data.detailIndex === index) {
+      this.closeDetail()
+      return
+    }
+    this.setData({ detailIndex: index, detailRow: row, message: '已展开待办明细' })
+  },
+  closeDetail() {
+    this.setData({ detailIndex: -1, detailRow: null, message: '已收起待办明细' })
+  },
+  goViewRecord(e) {
     const row = e.currentTarget.dataset.row
     if (!row) return
     const type = typeOf(row)
@@ -250,13 +267,6 @@ Page({
       if (!id) { wx.showToast({ title: '该待办缺少计划编号', icon: 'none' }); return }
       app.globalData.focus = { kind: 'plan', id, mode: 'view' }
       wx.switchTab({ url: '/pages/plan/plan' })
-    } else {
-      const projects = projectsOf(row).join('、')
-      wx.showModal({
-        title: '手工待办',
-        content: `${row.title || row.text || '未命名待办'}\n负责人：${row.owner || '未分配'}\n截止：${fmtDate(row.due || row.due_date) || '—'}\n项目：${projects || '全员'}`,
-        showCancel: false,
-      })
     }
   },
   syncProjectChips(codes) {

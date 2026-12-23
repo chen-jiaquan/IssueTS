@@ -100,8 +100,20 @@ if (failures.length === 0) {
     || !issue.includes("v-else-if=\"f.type === 'boolean'\" v-model=\"editValues[f.key]\" type=\"checkbox\"")) {
     failures.push('IssuePanel 会议看板未强制用开关（boolean 字段不应生成下拉选项）')
   }
+  for (const token of ['normalizeTrack', 'editTrack', 'payload.track = normalizeTrack(editTrack.value)', 'm2-track-list', '填写本次跟踪记录...', '添加跟踪记录', '可在编辑时添加']) {
+    if (!issue.includes(token)) failures.push(`IssuePanel 缺少跟踪记录查看/编辑：${token}`)
+  }
   for (const token of ["DEFAULT_STATUSES = ['未开始', '进行中']", 'toggleMultiDropdown', 'toggleFilterValue', 'query.status = filters.status.join', 'query.priority = filters.priority.join', 'm2-multi-menu']) {
     if (!issue.includes(token)) failures.push(`IssuePanel 状态/优先级多选下拉缺少：${token}`)
+  }
+  if (issue.includes('添加记录') || issue.includes('addTrackRecord(createTrack)')) {
+    failures.push('IssuePanel 登记问题仍显示添加记录按钮或录入区')
+  }
+  if (issue.includes('>筛选<') || !issue.includes('@input="onFilterInput"') || !issue.includes('@change="loadNow"')) {
+    failures.push('IssuePanel 问题列表未去掉筛选按钮或未支持自动查询')
+  }
+  if (issue.includes('@click="openEdit(issue.seq)"') || !issue.includes('@click="startDetailEdit"')) {
+    failures.push('IssuePanel 问题列表行内编辑按钮未移除或详情页编辑入口丢失')
   }
   if (!plan.includes('openPlanEdit') || !plan.includes('api.updatePlan') || !plan.includes("target.mode !== 'edit'")) {
     failures.push('PlanPanel 未支持从待办直达计划编辑态')
@@ -143,6 +155,24 @@ if (failures.length === 0) {
   if (stats.includes("emit('navigate'") || stats.includes('alerts.value')) {
     failures.push('StatsPanel 仍保留预警区块')
   }
+  for (const token of ['<select multiple v-model="params.project"', '<select multiple v-model="params.stage"', '<select multiple v-model="params.status"']) {
+    if (!stats.includes(token)) failures.push(`StatsPanel 统计筛选未改为下拉框：${token}`)
+  }
+  if (stats.includes('stat-chips') || stats.includes('stat-chip ')) failures.push('StatsPanel 仍保留 chip 形式统计筛选')
+  const tabOrder = app.slice(app.indexOf('const tabs ='), app.indexOf('] as const'))
+  if (tabOrder.indexOf("key: 'plan'") < 0 || tabOrder.indexOf("key: 'plan'") > tabOrder.indexOf("key: 'issue'")
+    || tabOrder.indexOf("key: 'issue'") > tabOrder.indexOf("key: 'stats'")) {
+    failures.push('H5 一级导航顺序未调整为 首页/待办/计划/问题/统计/登录/我的')
+  }
+  const miniAppJson = fs.readFileSync(path.join(root, 'miniprogram-app', 'app.json'), 'utf8')
+  const miniMoreJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'more', 'more.js'), 'utf8')
+  const tabBar = miniAppJson.slice(miniAppJson.indexOf('"tabBar"'))
+  if (tabBar.indexOf('pages/plan/plan') < 0 || tabBar.indexOf('pages/plan/plan') > tabBar.indexOf('pages/issues/issues')) {
+    failures.push('小程序底部标签栏顺序未调整为 首页/待办/计划/问题/我的')
+  }
+  if (miniMoreJs.indexOf("label: '计划'") < 0 || miniMoreJs.indexOf("label: '计划'") > miniMoreJs.indexOf("label: '问题'")) {
+    failures.push('小程序更多页入口顺序未调整为计划在前、问题在后')
+  }
   if (!mine.includes('onMounted') || !mine.includes('退出登录')) failures.push('MinePanel 未加载用户或缺少退出登录')
   for (const [name, src] of [['HomePanel', home], ['TodoPanel', todo], ['ArchivesPanel', archives], ['SecurityPanel', security]]) {
     if (src.includes('min-width: max-content')) {
@@ -172,6 +202,31 @@ if (failures.length === 0) {
       failures.push(`小程序待办缺少编号筛选/待办类型多选/业务编号/编辑入口：${token}`)
     }
   }
+  const miniTodoWxml = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.wxml'), 'utf8')
+  const miniTodoWxss = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.wxss'), 'utf8')
+  if (todo.includes('>筛选<') || todo.includes('manualDetail') || !todo.includes('detailRowKey') || !todo.includes('class="m7-detail"')) {
+    failures.push('TodoPanel 仍保留筛选按钮或行内编辑/独立明细，未收敛到查看明细')
+  }
+  const todoCards = todo.slice(todo.indexOf('v-for="(row, i) in visibleRows"'))
+  if (todoCards.slice(0, todoCards.indexOf('class="m7-detail"')).includes('@click="openEdit(row)"')) {
+    failures.push('TodoPanel 列表卡片行内仍显示编辑按钮')
+  }
+  if (todo.indexOf('>新增手工待办<') < todo.indexOf('class="m7-type-filter"')
+    || !todo.includes('.m7-type-filter { display: flex; flex-wrap: nowrap;')) {
+    failures.push('TodoPanel 待办类型未并排一行或新增手工待办未位于类型下方')
+  }
+  if (miniTodoWxml.includes('>筛选<')
+    || miniTodoWxml.indexOf('bindtap="openEdit"') < miniTodoWxml.indexOf('class="todo-detail"')
+    || !miniTodoWxml.includes('bindtap="viewRecord"') || !miniTodoWxml.includes('class="todo-detail"')) {
+    failures.push('小程序待办仍保留筛选按钮/行内编辑，或编辑入口未收进查看明细')
+  }
+  if (miniTodoWxml.indexOf('bindtap="openCreate"') < miniTodoWxml.indexOf('class="filter-types"')
+    || !miniTodoWxss.includes('.filter-types { display: flex; flex-wrap: nowrap;')) {
+    failures.push('小程序待办类型未并排一行或新增手工待办未位于类型下方')
+  }
+  if (!miniTodoJs.includes('detailIndex: -1') || !miniTodoJs.includes('viewRecord(e)') || !miniTodoJs.includes('closeDetail()')) {
+    failures.push('小程序待办缺少查看明细展开/收起逻辑')
+  }
   const miniIssuesJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'issues', 'issues.js'), 'utf8')
   if (!miniIssuesJs.includes('focus.mode') || !miniIssuesJs.includes("loadForm(list[0].seq, 'edit')")) {
     failures.push('小程序问题页未支持从待办直达编辑态')
@@ -182,6 +237,20 @@ if (failures.length === 0) {
     || !miniIssuesWxml.includes("wx:elif=\"{{item.type === 'boolean'}}\"") || !miniIssuesWxml.includes('<switch')) {
     failures.push('小程序问题页会议看板未强制用开关（boolean 字段不应生成下拉选项）')
   }
+  for (const token of ['formTrack', 'trackDraft', 'addTrackRecord', "if (this.data.formMode === 'edit') payload.track = normalizeTrack(this.data.formTrack)"]) {
+    if (!miniIssuesJs.includes(token)) failures.push(`小程序问题页缺少跟踪记录读写：${token}`)
+  }
+  if (!miniIssuesWxml.includes('跟踪记录（{{formTrack.length}}）') || !miniIssuesWxml.includes('填写本次跟踪记录...')
+    || !miniIssuesWxml.includes('bindtap="addTrackRecord"') || !miniIssuesWxml.includes('添加跟踪记录')
+    || !miniIssuesWxml.includes('wx:if="{{formMode === \'edit\'}}"') || miniIssuesWxml.includes('添加记录')) {
+    failures.push('小程序问题表单未按编辑态展示/编辑跟踪记录')
+  }
+  if (miniIssuesWxml.includes('>查询<') || !miniIssuesJs.includes('scheduleFilter')) {
+    failures.push('小程序问题列表未去掉查询按钮或未改为自动查询')
+  }
+  if (!miniIssuesJs.includes('query.status =') || !miniIssuesJs.includes('query.priority =')) {
+    failures.push('小程序问题页缺少状态/优先级查询参数透传')
+  }
   if (!miniIssuesJs.includes("DEFAULT_STATUSES = ['未开始', '进行中']")
     || !miniIssuesJs.includes('query.status = statuses.join')
     || !miniIssuesJs.includes('query.priority = priorities.join')) {
@@ -191,6 +260,9 @@ if (failures.length === 0) {
   const priorityMulti = miniIssuesWxml.includes('togglePriorityDropdown') && miniIssuesWxml.includes('onPriorityFilter')
   if (!statusMulti || !priorityMulti) {
     failures.push('小程序问题页状态/优先级未展示多选下拉')
+  }
+  if (miniIssuesWxml.includes('bindtap="openEdit"') || !miniIssuesWxml.includes('bindtap="switchToEdit"')) {
+    failures.push('小程序问题列表行内编辑按钮未移除或查看弹层编辑入口丢失')
   }
   const miniPlanJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'plan', 'plan.js'), 'utf8')
   if (!miniPlanJs.includes('openPlanEdit') || !miniPlanJs.includes("/project-plans/${form.id}")) {
@@ -236,6 +308,18 @@ if (failures.length === 0) {
     if (!css.includes(`:root[data-theme='${key}']`)) failures.push(`styles.css 缺少主题变量：${key}`)
   }
   if (!html.includes("localStorage.getItem('theme')")) failures.push('index.html 首屏未应用本地主题')
+  const miniThemeJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'utils', 'theme.js'), 'utf8')
+  const miniMineJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'mine', 'mine.js'), 'utf8')
+  const miniMineWxml = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'mine', 'mine.wxml'), 'utf8')
+  for (const label of ['深空蓝', '云白', '暖砂']) {
+    if (!miniThemeJs.includes(label)) failures.push(`小程序主题缺少：${label}`)
+  }
+  if (!miniThemeJs.includes("wx.getStorageSync('theme')") || !miniThemeJs.includes('wx.setNavigationBarColor')) {
+    failures.push('小程序主题缺少本地持久化或导航栏配色应用')
+  }
+  if (!miniMineJs.includes('chooseTheme') || !miniMineWxml.includes('bindtap="chooseTheme"')) {
+    failures.push('小程序「我的」页缺少主题配色切换按钮')
+  }
 }
 
 const distIndex = path.join(mobileRoot, 'dist', 'index.html')

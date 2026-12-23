@@ -43,13 +43,7 @@ function colLabel(col: string): string {
   return col.slice(5)
 }
 
-function toggle(list: string[], value: string): void {
-  const index = list.indexOf(value)
-  if (index >= 0) list.splice(index, 1)
-  else list.push(value)
-}
-function toggleProject(value: string): void {
-  toggle(params.project, value)
+function onProjectSelect(): void {
   const allowed = stageOptions.value.map((o) => o.value)
   params.stage = params.stage.filter((s) => allowed.includes(s))
   void loadPivot()
@@ -124,23 +118,22 @@ onMounted(() => { void loadMeta().then(() => loadPivot()) })
       <button @click="loadPivot">刷新</button>
     </div>
 
-    <div class="stat-filter">
-      <span class="stat-filter-label">项目（多选，留空为全部）</span>
-      <div class="stat-chips">
-        <button v-for="p in projectOptions" :key="p.value" type="button" class="stat-chip" :class="{ active: params.project.includes(p.value) }" @click="toggleProject(p.value)">{{ p.label }}</button>
-      </div>
-    </div>
-    <div class="stat-filter">
-      <span class="stat-filter-label">阶段（跟随项目过滤）</span>
-      <div class="stat-chips">
-        <button v-for="s in stageOptions" :key="s.value" type="button" class="stat-chip" :class="{ active: params.stage.includes(s.value) }" @click="toggle(params.stage, s.value); loadPivot()">{{ s.label }}</button>
-      </div>
-    </div>
-    <div class="stat-filter">
-      <span class="stat-filter-label">状态（默认未开始 / 进行中）</span>
-      <div class="stat-chips">
-        <button v-for="s in statusOptions" :key="s.value" type="button" class="stat-chip" :class="{ active: params.status.includes(s.value) }" @click="toggle(params.status, s.value); loadPivot()">{{ s.label }}</button>
-      </div>
+    <div class="m2-filters stat-filters">
+      <label class="stat-select">项目（多选，留空为全部）
+        <select multiple v-model="params.project" @change="onProjectSelect">
+          <option v-for="p in projectOptions" :key="p.value" :value="p.value">{{ p.label }}</option>
+        </select>
+      </label>
+      <label class="stat-select">阶段（跟随项目过滤）
+        <select multiple v-model="params.stage" @change="loadPivot">
+          <option v-for="s in stageOptions" :key="s.value" :value="s.value">{{ s.label }}</option>
+        </select>
+      </label>
+      <label class="stat-select">状态（默认未开始 / 进行中）
+        <select multiple v-model="params.status" @change="loadPivot">
+          <option v-for="s in statusOptions" :key="s.value" :value="s.value">{{ s.label }}</option>
+        </select>
+      </label>
     </div>
 
     <div class="m3-section">
@@ -177,9 +170,7 @@ onMounted(() => { void loadMeta().then(() => loadPivot()) })
 </template>
 
 <style scoped>
-.stat-filter { margin: 8px 0; }
-.stat-filter-label { display: block; font-size: 12px; color: var(--muted, #6b7280); margin-bottom: 4px; }
-.stat-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.stat-chip { flex: 0 0 auto; border: 1px solid var(--border, #e5e7eb); border-radius: 14px; background: var(--surface, #fff); color: var(--muted, #6b7280); padding: 4px 10px; font-size: 12px; }
-.stat-chip.active { background: var(--accent, #2563eb); border-color: var(--accent, #2563eb); color: #fff; }
+.stat-filters { align-items: stretch; }
+.stat-select { display: flex; flex: 1 1 160px; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; color: var(--muted, #6b7280); }
+.stat-select select { min-height: 76px; width: 100%; }
 </style>

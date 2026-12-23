@@ -2,13 +2,6 @@
   <view wx:if="{{!hasToken}}" class="msg">尚未登录，请先到「登录」页登录。</view>
   <view class="card">
     <view class="title">问题列表</view>
-    <view class="row">
-      <picker mode="selector" range="{{projects}}" range-key="label" value="{{projectIndex}}" bindchange="onProject">
-        <view class="picker">{{projects[projectIndex].label}}</view>
-      </picker>
-      <button class="btn" bindtap="loadIssues">查询</button>
-      <button wx:if="{{canCreate}}" class="btn" bindtap="openCreate">登记问题</button>
-    </view>
     <view class="filter-field">
       <view class="filter-label">描述 / 方案</view>
       <input class="input filter-input" placeholder="输入描述或方案关键字" value="{{q}}" bindinput="onQ" />
@@ -18,6 +11,9 @@
       <input class="input filter-input" placeholder="输入单据编码或编号" value="{{code}}" bindinput="onCode" />
     </view>
     <view class="row filter-pickers">
+      <picker mode="selector" range="{{projects}}" range-key="label" value="{{projectIndex}}" bindchange="onProject">
+        <view class="picker">{{projects[projectIndex].label}}</view>
+      </picker>
       <view class="filter-multi">
         <view class="picker" bindtap="toggleStatusDropdown">状态：{{statusLabel}}</view>
         <view wx:if="{{statusDropdownOpen}}" class="multi-menu">
@@ -38,6 +34,9 @@
       </view>
     </view>
     <view wx:if="{{statusDropdownOpen || priorityDropdownOpen}}" class="dropdown-mask" bindtap="closeFilterDropdowns"></view>
+    <view class="row" wx:if="{{canCreate}}">
+      <button class="btn" bindtap="openCreate">登记问题</button>
+    </view>
     <view class="sub" style="margin-top:12rpx">{{projectMessage}}</view>
     <view class="sub" style="margin-top:8rpx">共 {{total}} 条 · {{message}}</view>
   </view>
@@ -49,7 +48,6 @@
       <view class="list-meta"><text class="tag">{{item.status}}</text>{{item.owner || '未分配'}} · 日志 {{item.logs_count || 0}}</view>
       <view class="row" style="margin-top:12rpx">
         <button class="btn btn-mini" data-seq="{{item.seq}}" bindtap="openView">查看</button>
-        <button wx:if="{{canEdit}}" class="btn btn-secondary btn-mini" data-seq="{{item.seq}}" bindtap="openEdit">编辑</button>
       </view>
     </view>
   </view>
@@ -65,6 +63,30 @@
         <switch wx:elif="{{item.type === 'boolean'}}" checked="{{item.value}}" data-key="{{item.key}}" data-index="{{index}}" bindchange="onFormSwitch" disabled="{{formMode === 'view'}}" />
         <textarea wx:elif="{{item.key === 'desc' || item.key === 'solution' || item.type === 'textarea'}}" class="input" value="{{item.value}}" data-key="{{item.key}}" data-index="{{index}}" bindinput="onFormInput" disabled="{{formMode === 'view'}}" placeholder=" " />
         <input wx:else class="input" value="{{item.value}}" data-key="{{item.key}}" data-index="{{index}}" bindinput="onFormInput" disabled="{{formMode === 'view'}}" placeholder=" " />
+      </view>
+      <view class="form-field">
+        <view class="form-label">跟踪记录（{{formTrack.length}}）</view>
+        <view wx:if="{{formTrack.length}}" class="track-list">
+          <view wx:for="{{formTrack}}" wx:for-item="tr" wx:for-index="ti" wx:key="ti" class="track-row">
+            <text class="track-date">{{tr.date}}</text>
+            <text class="track-text">{{tr.text}}</text>
+            <text wx:if="{{tr.by}}" class="track-by">— {{tr.by}}</text>
+            <block wx:if="{{formMode === 'edit'}}">
+              <button class="btn btn-mini" data-index="{{ti}}" bindtap="editTrackRecord">修改</button>
+              <button class="btn btn-secondary btn-mini" data-index="{{ti}}" bindtap="removeTrackRecord">删除</button>
+            </block>
+          </view>
+        </view>
+        <view wx:else class="sub">{{formMode === 'edit' ? '暂无跟踪记录，可在下方添加' : '暂无跟踪记录'}}</view>
+        <block wx:if="{{formMode === 'edit'}}">
+          <input class="input" value="{{trackDraft.date}}" placeholder="日期 YYYY-MM-DD" bindinput="onTrackDate" />
+          <input class="input" value="{{trackDraft.text}}" placeholder="填写本次跟踪记录..." bindinput="onTrackText" />
+          <input class="input" value="{{trackDraft.by}}" placeholder="记录人" bindinput="onTrackBy" />
+          <view class="row" style="margin-top:8rpx">
+            <button class="btn" bindtap="addTrackRecord">{{trackEditIndex >= 0 ? '保存修改' : '添加跟踪记录'}}</button>
+            <button wx:if="{{trackEditIndex >= 0}}" class="btn btn-secondary" bindtap="cancelTrackEdit">取消修改</button>
+          </view>
+        </block>
       </view>
       <view class="row" style="margin-top:16rpx">
         <button wx:if="{{formMode !== 'view'}}" class="btn" bindtap="saveForm">保存</button>

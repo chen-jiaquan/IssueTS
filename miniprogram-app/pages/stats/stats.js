@@ -16,12 +16,24 @@ const GRANULARITIES = [
   { key: 'week', label: '周' },
   { key: 'month', label: '月' },
 ]
+const FILTER_TITLES = {
+  project: '项目（多选，留空为全部）',
+  stage: '阶段（跟随项目过滤）',
+  status: '状态（默认未开始 / 进行中）',
+}
 
 function colLabel(col, granularity) {
   if (col === '（空）') return col
   if (granularity === 'month') return `${col}月`
   if (granularity === 'week') return `${String(col).slice(5)}周`
   return String(col).slice(5)
+}
+
+function labelText(options, selected, allLabel) {
+  if (!selected.length) return allLabel
+  const labels = options.filter((o) => selected.includes(o.value)).map((o) => o.label)
+  if (!labels.length) return allLabel
+  return labels.length > 2 ? `${labels[0]}、${labels[1]} 等 ${labels.length} 项` : labels.join('、')
 }
 
 Page({
@@ -33,13 +45,19 @@ Page({
     timeIndex: 0,
     granularityIndex: 2,
     projects: [],
-    projectChips: [],
     selectedProjects: [],
     stageDicts: [],
-    stageChips: [],
     selectedStages: [],
-    statusChips: [],
+    statuses: [],
     selectedStatuses: ['未开始', '进行中'],
+    projectText: '全部项目',
+    stageText: '全部阶段',
+    statusText: '全部状态',
+    filterPickerOpen: false,
+    filterKind: '',
+    filterTitle: '',
+    filterDrafts: [],
+    filterAllChecked: true,
     dateFrom: '',
     dateTo: '',
     colTotals: [],
@@ -63,29 +81,85 @@ Page({
       const selectedProjects = loginProject && projects.some((p) => p.code === loginProject) ? [loginProject] : []
       this.setData({
         projects: projects.map((p) => ({ code: p.code, label: p.name || p.code })),
-        projectChips: projects.map((p) => ({
-          code: p.code, label: p.name || p.code, active: selectedProjects.includes(p.code),
-        })),
         selectedProjects,
         stageDicts: stages,
-        statusChips: statuses.map((d) => ({ value: d.value, label: d.label || d.value, active: this.data.selectedStatuses.includes(d.value) })),
+        statuses: statuses.map((d) => ({ value: d.value, label: d.label || d.value })),
       })
-      this.refreshStageChips(stages)
+      this.refreshStageOptions()
       this.loadPivot()
     }).catch((err) => {
       this.setData({ message: `过滤项加载失败：${err.message}` })
       this.loadPivot()
     })
   },
-  refreshStageChips(stages) {
-    const source = stages || this.data.stageDicts || []
+  allowedStages() {
     const selected = this.data.selectedProjects
-    const allowed = source.filter((d) => !d.project_code || (selected.length && selected.includes(d.project_code)))
+    return (this.data.stageDicts || []).filter((d) => !d.project_code || (selected.length && selected.includes(d.project_code)))
+  },
+  refreshStageOptions() {
+    const allowed = this.allowedStages()
     const current = this.data.selectedStages.filter((v) => allowed.some((d) => d.value === v))
+    this.setData({ selectedStages: current })
+    this.updateTexts()
+  },
+  updateTexts() {
+    const projectOptions = this.data.projects.map((p) => ({ value: p.code, label: p.label }))
+    const stageOptions = this.allowedStages().map((d) => ({ value: d.value, label: d.label || d.value }))
     this.setData({
-      stageChips: allowed.map((d) => ({ value: d.value, label: d.label || d.value, active: current.includes(d.value) })),
-      selectedStages: current,
+      projectText: labelText(projectOptions, this.data.selectedProjects, '全部项目'),
+      stageText: labelText(stageOptions, this.data.selectedStages, '全部阶段'),
+      statusText: labelText(this.data.statuses, this.data.selectedStatuses, '全部状态'),
     })
+  },
+  filterOptionsOf(kind) {
+    if (kind === 'project') return this.data.projects.map((p) => ({ value: p.code, label: p.label }))
+    if (kind === 'stage') return this.allowedStages().map((d) => ({ value: d.value, label: d.label || d.value }))
+    if (kind === 'status') return (this.data.statuses || []).slice()
+    return []
+  },
+  selectedOf(kind) {
+    if (kind === 'project') return this.data.selectedProjects
+    if (kind === 'stage') return this.data.selectedStages
+    if (kind === 'status') return this.data.selectedStatuses
+    return []
+  },
+  openFilterPicker(e) {
+    const kind = e.currentTarget.dataset.kind
+    const options = this.filterOptionsOf(kind)
+    const selected = this.selectedOf(kind)
+    const drafts = options.map((o) => ({ value: o.value, label: o.label, checked: selected.includes(o.value) }))
+    this.setData({
+      filterKind: kind,
+      filterTitle: FILTER_TITLES[kind] || '筛选',
+      filterDrafts: drafts,
+      filterAllChecked: !drafts.some((d) => d.checked),
+      filterPickerOpen: true,
+    })
+  },
+  toggleFilterDraft(e) {
+    const value = e.currentTarget.dataset.value
+    const drafts = this.data.filterDrafts.map((d) => (d.value === value ? { ...d, checked: !d.checked } : { ...d }))
+    this.setData({ filterDrafts: drafts, filterAllChecked: !drafts.some((d) => d.checked) })
+  },
+  toggleAllFilterDraft() {
+    const drafts = this.data.filterDrafts.map((d) => ({ ...d, checked: false }))
+    this.setData({ filterDrafts: drafts, filterAllChecked: true })
+  },
+  cancelFilterPicker() { this.setData({ filterPickerOpen: false }) },
+  noop() {},
+  confirmFilterPicker() {
+    const kind = this.data.filterKind
+    const selected = this.data.filterAllChecked
+      ? []
+      : this.data.filterDrafts.filter((d) => d.checked).map((d) => d.value)
+    const patch = { filterPickerOpen: false }
+    if (kind === 'project') patch.selectedProjects = selected
+    else if (kind === 'stage') patch.selectedStages = selected
+    else if (kind === 'status') patch.selectedStatuses = selected
+    this.setData(patch)
+    if (kind === 'project') this.refreshStageOptions()
+    else this.updateTexts()
+    this.loadPivot()
   },
   onPersonField(e) {
     this.setData({ personFieldIndex: Number(e.detail.value) })
@@ -97,43 +171,6 @@ Page({
   },
   onGranularity(e) {
     this.setData({ granularityIndex: Number(e.detail.value) })
-    this.loadPivot()
-  },
-  toggleProject(e) {
-    const code = e.currentTarget.dataset.code
-    const selected = this.data.selectedProjects.slice()
-    const index = selected.indexOf(code)
-    if (index >= 0) selected.splice(index, 1)
-    else selected.push(code)
-    this.setData({
-      selectedProjects: selected,
-      projectChips: this.data.projectChips.map((item) => Object.assign({}, item, { active: selected.includes(item.code) })),
-    })
-    this.refreshStageChips()
-    this.loadPivot()
-  },
-  toggleStage(e) {
-    const value = e.currentTarget.dataset.value
-    const selected = this.data.selectedStages.slice()
-    const index = selected.indexOf(value)
-    if (index >= 0) selected.splice(index, 1)
-    else selected.push(value)
-    this.setData({
-      selectedStages: selected,
-      stageChips: this.data.stageChips.map((item) => Object.assign({}, item, { active: selected.includes(item.value) })),
-    })
-    this.loadPivot()
-  },
-  toggleStatus(e) {
-    const value = e.currentTarget.dataset.value
-    const selected = this.data.selectedStatuses.slice()
-    const index = selected.indexOf(value)
-    if (index >= 0) selected.splice(index, 1)
-    else selected.push(value)
-    this.setData({
-      selectedStatuses: selected,
-      statusChips: this.data.statusChips.map((item) => Object.assign({}, item, { active: selected.includes(item.value) })),
-    })
     this.loadPivot()
   },
   onDateFrom(e) { this.setData({ dateFrom: e.detail.value }); this.loadPivot() },

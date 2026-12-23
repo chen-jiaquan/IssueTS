@@ -45,6 +45,12 @@ export interface Plan {
   custom_fields: Record<string, unknown>
 }
 
+export interface TrackRecord {
+  date?: string
+  text?: string
+  by?: string
+}
+
 export interface Issue {
   seq: number
   code: string
@@ -66,7 +72,7 @@ export interface Issue {
   developer: string
   developer_code: string
   solution: string
-  track: string
+  track: TrackRecord[]
   pending_test: string
   resolved_at: string
   customer_test: string

@@ -5,7 +5,7 @@ import type { IssueFieldConfig, PersonnelRecord } from '../../core/api'
 import { mobileNavigationKey, type MobileNavigationTarget } from '../../core/navigation'
 import { ISSUE_WRITABLE_FIELDS, PRIORITY_CODES, STATUS_CODES } from '../../core/constants'
 import { platform } from '../../platform'
-import type { Issue, IssueDetail, IssueList, DictRecord, Project, CurrentUser } from '../../core/dto'
+import type { Issue, IssueDetail, IssueList, DictRecord, Project, CurrentUser, TrackRecord } from '../../core/dto'
 
 // M2 问题跟踪闭环：列表筛选 → 详情 → 编辑 → 图片 → 日志 → 订阅。
 // 字段沿用 ISSUE_WRITABLE_FIELDS（含 version 乐观锁、image_url、custom_fields）；权限由服务端裁决。
@@ -32,21 +32,43 @@ function toggleMultiDropdown(key: 'status' | 'priority'): void {
 function toggleFilterValue(key: 'status' | 'priority', value: string): void {
   const list = filters[key]
   filters[key] = list.includes(value) ? list.filter((v) => v !== value) : list.concat(value)
-  loadIssues()
+  loadNow()
 }
 function clearFilterValues(key: 'status' | 'priority'): void {
   filters[key] = []
-  loadIssues()
+  loadNow()
 }
 function matchesMulti(value: unknown, selected: string[]): boolean {
   if (!selected.length) return true
   return selected.includes(String(value ?? ''))
 }
+let filterTimer: ReturnType<typeof setTimeout> | null = null
+function clearFilterTimer(): void {
+  if (filterTimer) {
+    clearTimeout(filterTimer)
+    filterTimer = null
+  }
+}
+function onFilterInput(): void {
+  clearFilterTimer()
+  note('按条件过滤中…')
+  filterTimer = setTimeout(() => {
+    filterTimer = null
+    void loadIssues()
+  }, 300)
+}
+function loadNow(): void {
+  clearFilterTimer()
+  void loadIssues()
+}
 const editing = reactive<Partial<Issue>>({})
 const editValues = editing as unknown as Record<string, unknown>
 const selected = ref<number[]>([])
 const batchPatch = reactive<Partial<Issue>>({ status: '', priority: '' })
-const track = ref<DictRecord[]>([])
+const track = ref<TrackRecord[]>([])
+const editTrack = ref<TrackRecord[]>([])
+const trackDraft = reactive<TrackRecord>({ date: '', text: '', by: '' })
+const trackEditIndex = ref(-1)
 const projects = ref<Project[]>([])
 const profile = ref<CurrentUser | null>(null)
 const fieldConfig = ref<IssueFieldConfig>({ fields: [], dicts: {}, personnel: [], projects: [], customFields: [] })
@@ -97,6 +119,56 @@ function fmtDate(v: unknown): string {
   if (Number.isNaN(d.getTime())) return String(v).slice(0, 10)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
+
+function todayStr(): string { return fmtDate(new Date()) }
+function normalizeTrack(list: unknown): TrackRecord[] {
+  return Array.isArray(list)
+    ? list.filter((t) => t && typeof t === 'object')
+      .map((t) => {
+        const item = t as Record<string, unknown>
+        return {
+          date: trimText(item.date),
+          text: trimText(item.text),
+          by: trimText(item.by),
+        }
+      })
+      .filter((t) => !!t.date || !!t.text || !!t.by)
+    : []
+}
+function resetTrackDraft(): void {
+  trackDraft.date = todayStr()
+  trackDraft.text = ''
+  trackDraft.by = trimText(profile.value?.person)
+  trackEditIndex.value = -1
+}
+function addTrackRecord(list: TrackRecord[]): void {
+  const text = trimText(trackDraft.text)
+  if (!text) { note('请填写跟踪记录内容'); return }
+  const rec: TrackRecord = { date: trackDraft.date || todayStr(), text, by: trimText(trackDraft.by) }
+  if (trackEditIndex.value >= 0 && trackEditIndex.value < list.length) {
+    list.splice(trackEditIndex.value, 1, rec)
+    note('跟踪记录已修改')
+  } else {
+    list.push(rec)
+  }
+  resetTrackDraft()
+}
+function editTrackRecord(list: TrackRecord[], i: number): void {
+  const r = list[i]
+  if (!r) return
+  trackDraft.date = r.date || todayStr()
+  trackDraft.text = r.text || ''
+  trackDraft.by = r.by || ''
+  trackEditIndex.value = i
+}
+function removeTrackRecord(list: TrackRecord[], i: number): void {
+  if (i < 0 || i >= list.length) return
+  list.splice(i, 1)
+  if (trackEditIndex.value === i) resetTrackDraft()
+  else if (trackEditIndex.value > i) trackEditIndex.value--
+}
+function cancelTrackEdit(): void { resetTrackDraft() }
+
 function allPersonnelOptions(personnel: PersonnelRecord[]): Array<{ value: string; label: string }> {
   const map = new Map<string, { value: string; label: string }>()
   for (const p of personnel || []) {
@@ -309,6 +381,7 @@ function openCreate(): void {
   newValues.reporter = reporterCode
   newValues.reporter_code = reporterCode
   newValues.reported_at = fmtDate(new Date())
+  resetTrackDraft()
   createFields.value = buildFields(newValues as Record<string, unknown>)
   createOpen.value = true
 }
@@ -399,12 +472,15 @@ async function copyIssue() {
 async function loadTrack() {
   if (!detail.value) return
   try {
-    track.value = await extendedApi.issueTrack(detail.value.seq)
-    note(`跟踪记录 ${track.value.length} 条`)
+    const list = normalizeTrack(await extendedApi.issueTrack(detail.value.seq))
+    track.value = list
+    editTrack.value = list.map((t) => ({ ...t }))
+    note(`跟踪记录 ${list.length} 条`)
   } catch (e) { note(`跟踪记录失败：${(e as Error).message}`) }
 }
 
 async function loadIssues() {
+  clearFilterTimer()
   loading.value = true
   try {
     const query: Record<string, unknown> = { page: list.value.page, pageSize: list.value.pageSize }
@@ -436,6 +512,8 @@ async function openDetail(seq: number, mode: 'view' | 'edit' = 'view') {
   editMode.value = mode === 'edit'
   logs.value = []
   track.value = []
+  editTrack.value = []
+  resetTrackDraft()
   formFields.value = []
   Object.assign(editing, { desc: '', status: '', priority: '', owner: '', version: 0, image_url: '' })
   note(detailNotice.value)
@@ -448,21 +526,19 @@ async function openDetail(seq: number, mode: 'view' | 'edit' = 'view') {
   try {
     const data = await api.getIssue(seq)
     detail.value = data
-    // 详情内已含 logs 聚合；issueLogs 单独接口作为按需刷新入口。
+    // 详情内已含 logs 与 track 聚合；issueLogs/issueTrack 单独接口作为按需刷新入口。
     logs.value = data.logs || []
+    track.value = normalizeTrack(data.track)
+    editTrack.value = track.value.map((t) => ({ ...t }))
     Object.assign(editing, data)
     formFields.value = buildFields(data as unknown as Record<string, unknown>)
-    detailNotice.value = `问题 #${seq} 详情已加载，日志 ${logs.value.length} 条`
+    detailNotice.value = `问题 #${seq} 详情已加载，日志 ${logs.value.length} 条 · 跟踪 ${track.value.length} 条`
   } catch (e) {
     detailNotice.value = `详情加载失败：${(e as Error).message}`
   } finally {
     detailLoading.value = false
     note(detailNotice.value)
   }
-}
-
-async function openEdit(seq: number) {
-  await openDetail(seq, 'edit')
 }
 
 function closeDetail(): void {
@@ -472,6 +548,10 @@ function closeDetail(): void {
   detailLoading.value = false
   detailNotice.value = ''
   editMode.value = false
+}
+function startDetailEdit(): void {
+  editMode.value = true
+  resetTrackDraft()
 }
 
 // 接收 App 广播的定位目标：待办/首页点“查看”后自动打开对应问题详情。
@@ -508,7 +588,9 @@ async function saveEdit() {
     const seq = detail.value.seq
     const payload = payloadFrom(formFields.value, editValues)
     payload.version = Number(editing.version || 0)
+    payload.track = normalizeTrack(editTrack.value)
     const result = await api.updateIssue(seq, payload as Partial<Issue>)
+    track.value = payload.track.map((t) => ({ ...t }))
     note(`保存成功，变更字段：${result.changed.join('、') || '无'}`)
     await loadIssues()
   } catch (e) {
@@ -562,13 +644,13 @@ void USE_MOCK
     <div class="m2-filters">
       <label class="m2-text-filter" title="按问题描述或解决方案关键字过滤">
         <span>描述 / 方案</span>
-        <input v-model="filters.q" placeholder="输入描述或方案关键字" @keyup.enter="loadIssues" />
+        <input v-model="filters.q" placeholder="输入描述或方案关键字" @input="onFilterInput" @keyup.enter="loadNow" />
       </label>
       <label class="m2-text-filter" title="按问题单据编码或流水号过滤">
         <span>单据编码</span>
-        <input v-model="filters.code" placeholder="输入单据编码或编号" @keyup.enter="loadIssues" />
+        <input v-model="filters.code" placeholder="输入单据编码或编号" @input="onFilterInput" @keyup.enter="loadNow" />
       </label>
-      <select v-model="filters.project">
+      <select v-model="filters.project" @change="loadNow">
         <option value="">全部项目</option>
         <option v-for="p in projects" :key="p.code" :value="p.code">{{ p.name || p.code }}</option>
       </select>
@@ -612,7 +694,6 @@ void USE_MOCK
           <small>{{ issue.status }} · {{ issue.owner || '未分配' }} · 日志 {{ (issue as unknown as { logs_count?: number }).logs_count ?? 0 }}</small>
         </button>
         <button class="m2-act" @click="openDetail(issue.seq)">查看</button>
-        <button v-if="canEdit()" class="m2-act" @click="openEdit(issue.seq)">编辑</button>
       </li>
       <li v-if="!list.list.length" class="m2-empty">暂无问题（USE_MOCK={{ USE_MOCK }}，真实数据需登录并配置后端）</li>
     </ul>
@@ -630,7 +711,7 @@ void USE_MOCK
         <input v-else v-model="editValues[f.key]" :disabled="!editMode || detailLoading || !detail" />
       </label>
       <div class="m2-actions">
-        <button v-if="!editMode && canEdit() && detail" @click="editMode = true">编辑</button>
+        <button v-if="!editMode && canEdit() && detail" @click="startDetailEdit">编辑</button>
         <button v-if="editMode && detail" :disabled="detailLoading" @click="saveEdit">保存编辑</button>
         <button :disabled="detailLoading || !detail" @click="upload">上传图片</button>
         <button :disabled="detailLoading || !detail" @click="subscribe">订阅进展</button>
@@ -649,9 +730,27 @@ void USE_MOCK
           </li>
         </ul>
       </div>
-      <div v-if="track.length" class="m2-logs">
-        <div class="panel-title">跟踪记录（{{ track.length }}）</div>
-        <ul><li v-for="(t, i) in track" :key="i">{{ JSON.stringify(t) }}</li></ul>
+      <div class="m2-logs">
+        <div class="panel-title">跟踪记录（{{ (editMode ? editTrack : track).length }}）</div>
+        <div v-if="(editMode ? editTrack : track).length" class="m2-track-list">
+          <div v-for="(t, i) in (editMode ? editTrack : track)" :key="i" class="m2-track-row">
+            <span class="m2-track-date">{{ t.date }}</span>
+            <span class="m2-track-text">{{ t.text }}</span>
+            <span v-if="t.by" class="m2-track-by">— {{ t.by }}</span>
+            <span v-if="editMode" class="m2-track-actions">
+              <button type="button" @click="editTrackRecord(editTrack, i)">修改</button>
+              <button type="button" @click="removeTrackRecord(editTrack, i)">删除</button>
+            </span>
+          </div>
+        </div>
+        <p v-else class="panel-note">{{ editMode ? '暂无跟踪记录，可在下方添加' : '暂无跟踪记录' }}</p>
+        <div v-if="editMode" class="m2-track-add">
+          <input v-model="trackDraft.date" type="date" aria-label="跟踪日期" />
+          <input v-model="trackDraft.text" placeholder="填写本次跟踪记录..." @keyup.enter="addTrackRecord(editTrack)" />
+          <input v-model="trackDraft.by" placeholder="记录人" />
+          <button type="button" @click="addTrackRecord(editTrack)">{{ trackEditIndex >= 0 ? '保存修改' : '添加跟踪记录' }}</button>
+          <button v-if="trackEditIndex >= 0" type="button" @click="cancelTrackEdit">取消修改</button>
+        </div>
       </div>
     </div>
     <div v-if="createOpen" class="m2-detail">
@@ -666,6 +765,10 @@ void USE_MOCK
         <textarea v-else-if="f.key === 'desc' || f.key === 'solution' || f.type === 'textarea'" v-model="newValues[f.key]" />
         <input v-else v-model="newValues[f.key]" />
       </label>
+      <div class="m2-logs">
+        <div class="panel-title">跟踪记录（0）</div>
+        <p class="panel-note">暂无跟踪记录，可在编辑时添加</p>
+      </div>
       <div class="m2-actions">
         <button @click="submitCreate">提交登记</button>
         <button @click="createOpen = false">取消</button>
@@ -686,4 +789,15 @@ void USE_MOCK
 .m2-multi-clear { width: 100%; margin-top: 4px; padding: 5px 4px; border-top: 1px solid var(--border, #e5e7eb); border-radius: 0; font-size: 12px; color: var(--accent, #2563eb); background: transparent; }
 .m2-form-status { margin: 4px 0; color: var(--text-muted, #6b7280); }
 .m2-detail-busy { opacity: 0.85; }
+.m2-track-list { border: 1px solid var(--border, #e5e7eb); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: var(--surface, #fff); }
+.m2-track-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 0; font-size: 12px; line-height: 1.5; }
+.m2-track-row + .m2-track-row { border-top: 1px dashed var(--border, #e5e7eb); }
+.m2-track-date { font-weight: 600; color: var(--accent, #2563eb); }
+.m2-track-by { color: var(--muted, #6b7280); }
+.m2-track-actions { margin-left: auto; display: inline-flex; gap: 4px; }
+.m2-track-actions button { padding: 2px 8px; font-size: 12px; }
+.m2-track-add { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.m2-track-add input { flex: 1 1 140px; min-width: 0; }
+.m2-track-add input[type='date'] { flex: 0 0 150px; }
+.m2-track-add button { padding: 4px 10px; font-size: 12px; }
 </style>

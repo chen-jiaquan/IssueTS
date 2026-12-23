@@ -11,6 +11,19 @@
     </view>
   </view>
   <view class="card">
+    <view class="title">主题（界面配色）</view>
+    <view class="sub">与手机 H5 一致的三套配色，仅在本机生效，切换后立即应用</view>
+    <view class="row" style="margin-top:12rpx">
+      <button
+        wx:for="{{themeOptions}}"
+        wx:key="key"
+        class="btn theme-btn {{theme === item.key ? '' : 'btn-secondary'}}"
+        data-key="{{item.key}}"
+        bindtap="chooseTheme"
+      >{{item.label}}{{theme === item.key ? ' ✓' : ''}}</button>
+    </view>
+  </view>
+  <view class="card">
     <view class="title">全部功能入口</view>
     <view class="sub">与手机 H5 当前保留的 7 个一级入口一致；底部标签栏承载 5 个高频入口。档案与系统管理暂不提供。</view>
     <view class="row" style="margin-top:16rpx">

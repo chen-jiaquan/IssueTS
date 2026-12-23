@@ -12,14 +12,15 @@
       <picker mode="selector" range="{{owners}}" range-key="label" value="{{ownerIndex}}" bindchange="onOwner">
         <view class="picker">负责人：{{owners[ownerIndex].label}}</view>
       </picker>
-      <button class="btn" bindtap="loadTodos">筛选</button>
-      <button wx:if="{{canEditTodo}}" class="btn" bindtap="openCreate">新增手工待办</button>
     </view>
     <view class="filter-types" style="margin-top:12rpx">
       <view class="form-label">待办类型（可多选，不选为全部）</view>
       <view class="chips">
         <button wx:for="{{typeChips}}" wx:key="value" class="chip {{item.active ? 'chip--active' : ''}}" data-value="{{item.value}}" bindtap="onFilterType">{{item.label}}</button>
       </view>
+    </view>
+    <view wx:if="{{canEditTodo}}" class="row" style="margin-top:12rpx">
+      <button class="btn" bindtap="openCreate">新增手工待办</button>
     </view>
     <view class="sub" style="margin-top:12rpx">{{optionMessage}}</view>
     <view class="sub" style="margin-top:12rpx">共 {{totalCount}} 条 · {{message}}</view>
@@ -31,8 +32,17 @@
       <view class="list-title">编号 {{item.displayCode}} {{item.title || item.text || '未命名待办'}}</view>
       <view class="list-meta"><text class="tag">{{item.type || '手工'}}</text>{{item.owner || '未分配'}} · 截止 {{item.due_date || item.due || '—'}}<text wx:if="{{item.meeting_board}}"> · 会议看板</text></view>
       <view class="row" style="margin-top:12rpx">
-        <button class="btn btn-mini" data-row="{{item}}" bindtap="viewRecord">查看</button>
-        <button wx:if="{{canEditTodo}}" class="btn btn-secondary btn-mini" data-row="{{item}}" bindtap="openEdit">编辑</button>
+        <button class="btn btn-mini" data-row="{{item}}" data-index="{{index}}" bindtap="viewRecord">查看</button>
+      </view>
+      <view wx:if="{{detailIndex === index}}" class="todo-detail">
+        <view class="sub">编号：{{item.displayCode}} · 类型：{{item.type || '手工'}} · 优先级：{{item.prio || '—'}}</view>
+        <view class="sub">负责人：{{item.owner || '未分配'}} · 截止：{{item.due_date || item.due || '—'}}</view>
+        <view class="sub">会议看板：{{item.meeting_board ? '是' : '否'}} · 状态：{{item.done ? '已完成' : '未完成'}}</view>
+        <view class="row" style="margin-top:12rpx">
+          <button wx:if="{{canEditTodo}}" class="btn btn-mini" data-row="{{item}}" bindtap="openEdit">编辑</button>
+          <button wx:if="{{item.type === '问题' || item.type === '计划'}}" class="btn btn-secondary btn-mini" data-row="{{item}}" bindtap="goViewRecord">跳转到{{item.type}}详情</button>
+          <button class="btn btn-secondary btn-mini" bindtap="closeDetail">收起明细</button>
+        </view>
       </view>
     </view>
     <button wx:if="{{moreLabel}}" class="btn btn-secondary btn-block" bindtap="toggleExpand" style="margin-top:12rpx">{{expanded ? '收起' : moreLabel}}</button>

@@ -14,17 +14,11 @@
       </picker>
     </view>
     <view class="sub" style="margin-top:12rpx">项目（多选，留空为全部）</view>
-    <view class="chips">
-      <button wx:for="{{projectChips}}" wx:key="code" class="chip {{item.active ? 'chip--active' : ''}}" data-code="{{item.code}}" bindtap="toggleProject">{{item.label}}</button>
-    </view>
+    <view class="picker filter-picker" data-kind="project" bindtap="openFilterPicker">{{projectText}}</view>
     <view class="sub" style="margin-top:12rpx">阶段（跟随项目过滤）</view>
-    <view class="chips">
-      <button wx:for="{{stageChips}}" wx:key="value" class="chip {{item.active ? 'chip--active' : ''}}" data-value="{{item.value}}" bindtap="toggleStage">{{item.label}}</button>
-    </view>
+    <view class="picker filter-picker" data-kind="stage" bindtap="openFilterPicker">{{stageText}}</view>
     <view class="sub" style="margin-top:12rpx">状态（默认未开始 / 进行中）</view>
-    <view class="chips">
-      <button wx:for="{{statusChips}}" wx:key="value" class="chip {{item.active ? 'chip--active' : ''}}" data-value="{{item.value}}" bindtap="toggleStatus">{{item.label}}</button>
-    </view>
+    <view class="picker filter-picker" data-kind="status" bindtap="openFilterPicker">{{statusText}}</view>
     <view class="row" style="margin-top:12rpx">
       <picker mode="date" value="{{dateFrom}}" bindchange="onDateFrom">
         <view class="picker">{{dateFrom || '开始日期'}}</view>
@@ -59,5 +53,29 @@
       </view>
     </scroll-view>
     <view class="sub" style="margin-top:12rpx">总计：{{grandTotal}}</view>
+  </view>
+
+  <view wx:if="{{filterPickerOpen}}" class="modal-mask" bindtap="cancelFilterPicker">
+    <view class="modal" catchtap="noop">
+      <view class="title">{{filterTitle}}</view>
+      <scroll-view scroll-y class="filter-list">
+        <view class="filter-option {{filterAllChecked ? 'active' : ''}}" bindtap="toggleAllFilterDraft">
+          <text>全部（留空）</text><text class="filter-check">{{filterAllChecked ? '✓' : ''}}</text>
+        </view>
+        <view
+          wx:for="{{filterDrafts}}"
+          wx:key="value"
+          class="filter-option {{item.checked ? 'active' : ''}}"
+          data-value="{{item.value}}"
+          bindtap="toggleFilterDraft"
+        >
+          <text>{{item.label}}</text><text class="filter-check">{{item.checked ? '✓' : ''}}</text>
+        </view>
+      </scroll-view>
+      <view class="row" style="margin-top:16rpx">
+        <button class="btn btn-secondary" bindtap="cancelFilterPicker">取消</button>
+        <button class="btn" bindtap="confirmFilterPicker">确定</button>
+      </view>
+    </view>
   </view>
 </view>

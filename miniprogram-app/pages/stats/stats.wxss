@@ -1,7 +1,11 @@
 .picker { border: 1rpx solid #d1d5db; border-radius: 8rpx; padding: 16rpx; background: #fff; font-size: 26rpx; flex: 1; min-width: 200rpx; }
-.chips { display: flex; flex-wrap: wrap; gap: 8rpx; }
-.chip { flex: 0 0 auto; background: #f3f4f6; color: #374151; border-radius: 20rpx; padding: 8rpx 18rpx; font-size: 24rpx; }
-.chip--active { background: #2563eb; color: #fff; }
+.filter-picker { width: 100%; flex: none; }
+.modal-mask { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.45); z-index: 100; display: flex; align-items: center; justify-content: center; padding: 24rpx; }
+.modal { width: 100%; max-height: 76vh; overflow: hidden; background: #fff; border-radius: 12rpx; padding: 24rpx; box-sizing: border-box; }
+.filter-list { max-height: 52vh; margin-top: 8rpx; }
+.filter-option { display: flex; justify-content: space-between; align-items: center; padding: 16rpx 12rpx; border-radius: 8rpx; font-size: 26rpx; margin-bottom: 8rpx; background: #f3f4f6; color: #374151; }
+.filter-option.active { background: #2563eb; color: #fff; }
+.filter-check { font-weight: 600; }
 .matrix-scroll { width: 100%; }
 .matrix-table { display: inline-block; min-width: 100%; }
 .matrix-row { display: flex; }

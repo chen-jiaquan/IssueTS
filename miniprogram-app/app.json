@@ -25,8 +25,8 @@
     "list": [
       { "pagePath": "pages/index/index", "text": "首页" },
       { "pagePath": "pages/todo/todo", "text": "待办" },
-      { "pagePath": "pages/issues/issues", "text": "问题" },
       { "pagePath": "pages/plan/plan", "text": "计划" },
+      { "pagePath": "pages/issues/issues", "text": "问题" },
       { "pagePath": "pages/mine/mine", "text": "我的" }
     ]
   },
