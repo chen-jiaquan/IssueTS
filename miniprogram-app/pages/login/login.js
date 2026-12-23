@@ -3,6 +3,24 @@ const app = getApp()
 
 const ALL = ''
 
+// 兼容尚未重启的后端：账号大小写不一致导致“用户名或密码错误”时，用小写回退一次；
+// 密码仍由服务端严格校验，成功后回写规范化账号，避免后续登录再次失败。
+function requestWithCaseFallback(path, username, password, extra = {}) {
+  const trimmed = String(username || '').trim()
+  const lower = trimmed.toLowerCase()
+  const call = (name) => request(path, {
+    method: 'POST',
+    auth: false,
+    data: Object.assign({ username: name, password }, extra),
+  }).then((data) => ({ data, username: name }))
+  return call(trimmed).catch((err) => {
+    if (lower !== trimmed && String(err.message || '').includes('用户名或密码错误')) {
+      return call(lower)
+    }
+    throw err
+  })
+}
+
 Page({
   data: {
     username: '', password: '', company: '', project: '',
@@ -38,11 +56,8 @@ Page({
       return
     }
     this.setData({ optionsLoading: true, optionsMessage: '可选项目加载中…' })
-    request('/auth/login-projects', {
-      method: 'POST',
-      auth: false,
-      data: { username, password },
-    }).then((data) => {
+    requestWithCaseFallback('/auth/login-projects', username, password).then(({ data, username: resolved }) => {
+      if (resolved !== username) this.setData({ username: resolved })
       const list = Array.isArray(data) ? data : []
       const companyOptions = [...new Set(list.map((p) => String(p.company_name || '').trim()).filter(Boolean))]
       let company = String(this.data.company || '')
@@ -125,20 +140,15 @@ Page({
     const { username, password, project, company } = this.data
     if (!username.trim() || !password) { this.setData({ message: '请填写用户名和密码' }); return }
     this.setData({ loading: true, message: '' })
-    request('/auth/login', {
-      method: 'POST',
-      auth: false,
-      data: {
-        username: username.trim(), password,
-        project: project.trim() || null,
-        company: company.trim() || null,
-        forceLogout: false,
-      },
-    }).then((data) => {
+    requestWithCaseFallback('/auth/login', username.trim(), password, {
+      project: project.trim() || null,
+      company: company.trim() || null,
+      forceLogout: false,
+    }).then(({ data, username: resolved }) => {
       saveAuth(data || {})
       app.globalData.loginCompany = company.trim() || ''
       wx.setStorageSync('login_company', app.globalData.loginCompany)
-      this.setData({ loading: false, message: '登录成功' })
+      this.setData({ loading: false, username: resolved, message: '登录成功' })
       wx.showToast({ title: '登录成功', icon: 'success' })
       setTimeout(() => wx.switchTab({ url: '/pages/index/index' }), 500)
     }).catch((err) => {
@@ -155,20 +165,15 @@ Page({
   forceLogin() {
     const { username, password, project, company } = this.data
     this.setData({ loading: true })
-    request('/auth/login', {
-      method: 'POST',
-      auth: false,
-      data: {
-        username: username.trim(), password,
-        project: project.trim() || null,
-        company: company.trim() || null,
-        forceLogout: true,
-      },
-    }).then((data) => {
+    requestWithCaseFallback('/auth/login', username.trim(), password, {
+      project: project.trim() || null,
+      company: company.trim() || null,
+      forceLogout: true,
+    }).then(({ data, username: resolved }) => {
       saveAuth(data || {})
       app.globalData.loginCompany = company.trim() || ''
       wx.setStorageSync('login_company', app.globalData.loginCompany)
-      this.setData({ loading: false, message: '强制下线并登录成功' })
+      this.setData({ loading: false, username: resolved, message: '强制下线并登录成功' })
       setTimeout(() => wx.switchTab({ url: '/pages/index/index' }), 500)
     }).catch((err) => {
       this.setData({ loading: false, message: `重试失败：${err.message}` })

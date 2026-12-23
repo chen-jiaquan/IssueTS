@@ -34,6 +34,23 @@ const loginOptionsMessage = ref('')
 let lastOptionsKey = ''
 let optionsTimer: ReturnType<typeof setTimeout> | null = null
 
+// 兼容尚未重启的后端：账号大小写不一致导致“用户名或密码错误”时，用小写回退一次；
+// 密码仍由服务端严格校验，成功后回写规范化账号，避免后续登录再次失败。
+async function withCaseFallback<T>(
+  username: string, password: string, call: (name: string) => Promise<T>,
+): Promise<{ data: T; username: string }> {
+  const trimmed = username.trim()
+  const lower = trimmed.toLowerCase()
+  try {
+    return { data: await call(trimmed), username: trimmed }
+  } catch (err) {
+    if (lower !== trimmed && String((err as Error)?.message || '').includes('用户名或密码错误')) {
+      return { data: await call(lower), username: lower }
+    }
+    throw err
+  }
+}
+
 async function loadLoginProjects(): Promise<void> {
   const username = login.username.trim()
   const password = login.password
@@ -46,7 +63,12 @@ async function loadLoginProjects(): Promise<void> {
   if (key === lastOptionsKey) return
   lastOptionsKey = key
   try {
-    const list = await api.loginProjects({ username, password })
+    const { data: list, username: resolved } = await withCaseFallback(username, password,
+      (name) => api.loginProjects({ username: name, password }))
+    if (resolved !== username) {
+      login.username = resolved
+      lastOptionsKey = `${resolved}\u0000${password}`
+    }
     loginProjectOptions.value = Array.isArray(list) ? list : []
     if (login.company && !loginCompanyOptions.value.includes(login.company)) login.company = ''
     if (!login.company && login.project) {
@@ -111,7 +133,9 @@ async function doLogin(forceLogout = false) {
   message.value = ''
   sessionConflict.value = false
   try {
-    const result = await api.login({ ...login, forceLogout })
+    const { data: result, username: resolved } = await withCaseFallback(login.username, login.password,
+      (name) => api.login({ ...login, username: name, forceLogout }))
+    login.username = resolved
     tokens.save(result.accessToken)
     tokens.saveLoginProject(result.loginProject)
     tokens.saveLoginCompany(login.company || null)

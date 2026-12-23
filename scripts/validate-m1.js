@@ -42,9 +42,13 @@ if (failures.length === 0) {
   for (const token of ['forceLogoutAndLogin', '强制下线并登录', 'needChangePwd', 'cancelChangePassword', 'doRegister', 'doApply', 'registrationOptions', 'options.roles']) {
     if (!login.includes(token)) failures.push(`LoginPanel 缺少：${token}`)
   }
-  // 登录页项目/公司按人员匹配下拉（对齐 web LoginView）。
-  for (const token of ['loadLoginProjects', 'loginCompanyOptions', 'filteredLoginProjects', 'credentialsReady', 'api.loginProjects({ username, password })']) {
+  // 登录页项目/公司按人员匹配下拉（对齐 web LoginView），并兼容用户编码大小写。
+  for (const token of ['loadLoginProjects', 'loginCompanyOptions', 'filteredLoginProjects', 'credentialsReady', 'withCaseFallback', 'api.loginProjects({ username: name, password })']) {
     if (!login.includes(token)) failures.push(`LoginPanel 缺少：${token}`)
+  }
+  const miniLogin = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'login', 'login.js'), 'utf8')
+  for (const token of ['requestWithCaseFallback', "'/auth/login-projects'", 'companyOptions', 'filteredProjects', 'optionsMessage']) {
+    if (!miniLogin.includes(token)) failures.push(`小程序登录页缺少：${token}`)
   }
   if (!auth.includes('40301')) failures.push('auth 缺少强制改密错误码')
 }

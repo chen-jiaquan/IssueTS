@@ -248,8 +248,13 @@ function createDb() {
     if (s.startsWith('SELECT u.id, u.username') && s.includes('FROM users u LEFT JOIN roles')
       && s.includes('btrim(u.person)')) {
       const key = String(params[0] ?? '').trim()
-      const rows = state.users.filter((u) => u.username === key || String(u.person ?? '').trim() === key)
-        .sort((a, b) => Number(b.username === key) - Number(a.username === key) || a.id - b.id)
+      const lowerKey = key.toLowerCase()
+      const rows = state.users.filter((u) =>
+        String(u.username ?? '').toLowerCase() === lowerKey
+        || String(u.person ?? '').trim().toLowerCase() === lowerKey)
+        .sort((a, b) => Number(b.username === key) - Number(a.username === key)
+          || Number(String(b.person ?? '').trim() === key) - Number(String(a.person ?? '').trim() === key)
+          || a.id - b.id)
       return rowsOf(rows.map((u) => ({
         ...userRow(u), role_name: state.roles.find((r) => r.code === u.role_code)?.name ?? null,
         password_hash: u.password_hash,
@@ -1184,6 +1189,18 @@ test('登录支持用户编码和人员姓名', async () => {
     method: 'POST', body: { username: '项目负责人', password: 'Wrong@123' },
   })
   assert.equal(wrong.status, 401)
+
+  // 用户编码大小写容错：密码仍严格校验。
+  const upper = await request('/api/auth/login-projects', {
+    method: 'POST', body: { username: 'PM', password: 'Pass@123' },
+  })
+  assert.equal(upper.status, 200, JSON.stringify(upper.data))
+  assert.deepEqual(upper.data.data.map((p) => p.code), ['ACTIVE1'])
+
+  const upperWrongPwd = await request('/api/auth/login-projects', {
+    method: 'POST', body: { username: 'PM', password: 'Wrong@123' },
+  })
+  assert.equal(upperWrongPwd.status, 401)
 })
 
 test('人员姓名对应多个账号时提示使用编码登录', async () => {
