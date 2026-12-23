@@ -100,6 +100,9 @@ if (failures.length === 0) {
     || !issue.includes("v-else-if=\"f.type === 'boolean'\" v-model=\"editValues[f.key]\" type=\"checkbox\"")) {
     failures.push('IssuePanel 会议看板未强制用开关（boolean 字段不应生成下拉选项）')
   }
+  for (const token of ["DEFAULT_STATUSES = ['未开始', '进行中']", 'toggleMultiDropdown', 'toggleFilterValue', 'query.status = filters.status.join', 'query.priority = filters.priority.join', 'm2-multi-menu']) {
+    if (!issue.includes(token)) failures.push(`IssuePanel 状态/优先级多选下拉缺少：${token}`)
+  }
   if (!plan.includes('openPlanEdit') || !plan.includes('api.updatePlan') || !plan.includes("target.mode !== 'edit'")) {
     failures.push('PlanPanel 未支持从待办直达计划编辑态')
   }
@@ -178,6 +181,16 @@ if (failures.length === 0) {
     || !miniIssuesJs.includes("const options = isBoolean ? [] : this.fieldOptions(field, row)")
     || !miniIssuesWxml.includes("wx:elif=\"{{item.type === 'boolean'}}\"") || !miniIssuesWxml.includes('<switch')) {
     failures.push('小程序问题页会议看板未强制用开关（boolean 字段不应生成下拉选项）')
+  }
+  if (!miniIssuesJs.includes("DEFAULT_STATUSES = ['未开始', '进行中']")
+    || !miniIssuesJs.includes('query.status = statuses.join')
+    || !miniIssuesJs.includes('query.priority = priorities.join')) {
+    failures.push('小程序问题页状态未默认未开始/进行中或状态优先级未多选传参')
+  }
+  const statusMulti = miniIssuesWxml.includes('toggleStatusDropdown') && miniIssuesWxml.includes('onStatusFilter')
+  const priorityMulti = miniIssuesWxml.includes('togglePriorityDropdown') && miniIssuesWxml.includes('onPriorityFilter')
+  if (!statusMulti || !priorityMulti) {
+    failures.push('小程序问题页状态/优先级未展示多选下拉')
   }
   const miniPlanJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'plan', 'plan.js'), 'utf8')
   if (!miniPlanJs.includes('openPlanEdit') || !miniPlanJs.includes("/project-plans/${form.id}")) {

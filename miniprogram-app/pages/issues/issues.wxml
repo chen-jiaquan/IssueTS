@@ -17,6 +17,27 @@
       <view class="filter-label">单据编码</view>
       <input class="input filter-input" placeholder="输入单据编码或编号" value="{{code}}" bindinput="onCode" />
     </view>
+    <view class="row filter-pickers">
+      <view class="filter-multi">
+        <view class="picker" bindtap="toggleStatusDropdown">状态：{{statusLabel}}</view>
+        <view wx:if="{{statusDropdownOpen}}" class="multi-menu">
+          <view wx:for="{{statusFilterChips}}" wx:key="value" class="multi-option" data-value="{{item.value}}" bindtap="onStatusFilter">
+            <text class="multi-check">{{item.active ? '✓' : '○'}}</text>{{item.label}}
+          </view>
+          <view class="multi-clear" bindtap="clearStatusFilter">清空（全部状态）</view>
+        </view>
+      </view>
+      <view class="filter-multi">
+        <view class="picker" bindtap="togglePriorityDropdown">优先级：{{priorityLabel}}</view>
+        <view wx:if="{{priorityDropdownOpen}}" class="multi-menu">
+          <view wx:for="{{priorityFilterChips}}" wx:key="value" class="multi-option" data-value="{{item.value}}" bindtap="onPriorityFilter">
+            <text class="multi-check">{{item.active ? '✓' : '○'}}</text>{{item.value}} {{item.label}}
+          </view>
+          <view class="multi-clear" bindtap="clearPriorityFilter">清空（全部优先级）</view>
+        </view>
+      </view>
+    </view>
+    <view wx:if="{{statusDropdownOpen || priorityDropdownOpen}}" class="dropdown-mask" bindtap="closeFilterDropdowns"></view>
     <view class="sub" style="margin-top:12rpx">{{projectMessage}}</view>
     <view class="sub" style="margin-top:8rpx">共 {{total}} 条 · {{message}}</view>
   </view>

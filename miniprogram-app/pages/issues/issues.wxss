@@ -2,6 +2,15 @@
 .filter-field { margin-top: 12rpx; }
 .filter-label { font-size: 24rpx; color: #6b7280; margin-bottom: 8rpx; }
 .filter-input { font-size: 28rpx; }
+.filter-pickers { margin-top: 12rpx; gap: 8rpx; flex-wrap: nowrap; }
+.filter-pickers picker, .filter-multi { flex: 1 1 0; min-width: 0; }
+.filter-pickers .picker { padding: 12rpx 8rpx; font-size: 24rpx; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.filter-multi { position: relative; z-index: 60; }
+.dropdown-mask { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 40; }
+.multi-menu { position: absolute; top: calc(100% + 8rpx); left: 0; min-width: 260rpx; padding: 8rpx; background: #fff; border: 1rpx solid #d1d5db; border-radius: 8rpx; box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.12); z-index: 60; }
+.multi-option { display: flex; align-items: center; gap: 8rpx; padding: 12rpx 8rpx; font-size: 24rpx; color: #374151; }
+.multi-check { width: 28rpx; color: #2563eb; font-weight: 600; }
+.multi-clear { margin-top: 6rpx; padding: 10rpx 8rpx; border-top: 1rpx solid #e5e7eb; font-size: 22rpx; color: #2563eb; text-align: center; }
 .btn-mini { padding: 8rpx 24rpx; font-size: 24rpx; }
 .form-mask { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.45); z-index: 100; display: flex; align-items: center; justify-content: center; padding: 24rpx; }
 .form-dialog { width: 100%; max-height: 80vh; overflow-y: auto; margin: 0; }

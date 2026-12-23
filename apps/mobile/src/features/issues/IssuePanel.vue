@@ -18,7 +18,30 @@ const detailNotice = ref('')
 const logs = ref<unknown[]>([])
 const loading = ref(false)
 const message = ref('')
-const filters = reactive({ q: '', code: '', status: '', priority: '', project: '' })
+const DEFAULT_STATUSES = ['未开始', '进行中']
+const PRIORITY_LABELS: Record<string, string> = { C: '关键', H: '高', M: '中', L: '低' }
+const filters = reactive({
+  q: '', code: '', project: '',
+  status: DEFAULT_STATUSES.slice() as string[],
+  priority: [] as string[],
+})
+const multiOpen = ref<'' | 'status' | 'priority'>('')
+function toggleMultiDropdown(key: 'status' | 'priority'): void {
+  multiOpen.value = multiOpen.value === key ? '' : key
+}
+function toggleFilterValue(key: 'status' | 'priority', value: string): void {
+  const list = filters[key]
+  filters[key] = list.includes(value) ? list.filter((v) => v !== value) : list.concat(value)
+  loadIssues()
+}
+function clearFilterValues(key: 'status' | 'priority'): void {
+  filters[key] = []
+  loadIssues()
+}
+function matchesMulti(value: unknown, selected: string[]): boolean {
+  if (!selected.length) return true
+  return selected.includes(String(value ?? ''))
+}
 const editing = reactive<Partial<Issue>>({})
 const editValues = editing as unknown as Record<string, unknown>
 const selected = ref<number[]>([])
@@ -387,10 +410,15 @@ async function loadIssues() {
     const query: Record<string, unknown> = { page: list.value.page, pageSize: list.value.pageSize }
     if (filters.q) query.q = filters.q
     if (filters.code) query.code = filters.code
-    if (filters.status) query.status = filters.status
-    if (filters.priority) query.priority = filters.priority
+    if (filters.status.length) query.status = filters.status.join(',')
+    if (filters.priority.length) query.priority = filters.priority.join(',')
     if (filters.project) query.project = filters.project
-    list.value = await api.listIssues(query)
+    const result = await api.listIssues(query)
+    // 后端已支持逗号分隔多选；本地再按同一口径兜底，兼容未重启的旧后端。
+    const rows = result.list.filter((row) =>
+      matchesMulti(row.status, filters.status) && matchesMulti(row.priority, filters.priority))
+    const filtered = filters.status.length || filters.priority.length
+    list.value = { ...result, list: rows, total: filtered ? rows.length : result.total }
     note(`列表加载 ${list.value.list.length} 条 / 共 ${list.value.total}`)
   } catch (e) {
     note(`加载失败：${(e as Error).message}`)
@@ -450,8 +478,12 @@ function closeDetail(): void {
 const navigation = inject(mobileNavigationKey) ?? ref<MobileNavigationTarget | null>(null)
 watch(navigation, (target) => {
   if (!target || target.kind !== 'issue') return
-  if (target.status !== undefined) filters.status = target.status
-  if (target.priority !== undefined) filters.priority = target.priority
+  if (target.status !== undefined) {
+    filters.status = Array.isArray(target.status) ? target.status.map(String) : [String(target.status)]
+  }
+  if (target.priority !== undefined) {
+    filters.priority = Array.isArray(target.priority) ? target.priority.map(String) : [String(target.priority)]
+  }
   if (target.id === undefined || target.id === null) {
     note('已切换到问题跟踪，请从列表选择问题')
     return
@@ -540,15 +572,28 @@ void USE_MOCK
         <option value="">全部项目</option>
         <option v-for="p in projects" :key="p.code" :value="p.code">{{ p.name || p.code }}</option>
       </select>
-      <select v-model="filters.status">
-        <option value="">全部状态</option>
-        <option v-for="s in STATUS_CODES" :key="s" :value="s">{{ s }}</option>
-      </select>
-      <select v-model="filters.priority">
-        <option value="">全部优先级</option>
-        <option v-for="p in PRIORITY_CODES" :key="p" :value="p">{{ p }}</option>
-      </select>
-      <button :disabled="loading" @click="loadIssues">筛选</button>
+      <div class="m2-multi">
+        <button type="button" class="m2-multi-trigger" @click="toggleMultiDropdown('status')">
+          状态：{{ filters.status.length ? filters.status.join('、') : '全部状态' }}
+        </button>
+        <div v-if="multiOpen === 'status'" class="m2-multi-menu">
+          <label v-for="s in STATUS_CODES" :key="s" class="m2-multi-option">
+            <input type="checkbox" :checked="filters.status.includes(s)" @change="toggleFilterValue('status', s)" /> {{ s }}
+          </label>
+          <button type="button" class="m2-multi-clear" @click="clearFilterValues('status')">清空（全部状态）</button>
+        </div>
+      </div>
+      <div class="m2-multi">
+        <button type="button" class="m2-multi-trigger" @click="toggleMultiDropdown('priority')">
+          优先级：{{ filters.priority.length ? filters.priority.join('、') : '全部优先级' }}
+        </button>
+        <div v-if="multiOpen === 'priority'" class="m2-multi-menu">
+          <label v-for="p in PRIORITY_CODES" :key="p" class="m2-multi-option">
+            <input type="checkbox" :checked="filters.priority.includes(p)" @change="toggleFilterValue('priority', p)" /> {{ p }} {{ PRIORITY_LABELS[p] }}
+          </label>
+          <button type="button" class="m2-multi-clear" @click="clearFilterValues('priority')">清空（全部优先级）</button>
+        </div>
+      </div>
       <button v-if="canCreate()" @click="openCreate">登记问题</button>
     </div>
     <p class="panel-note">共 {{ list.total }} 条 · 可写字段 {{ ISSUE_WRITABLE_FIELDS.length }} 项</p>
@@ -634,6 +679,11 @@ void USE_MOCK
 .m2-act { margin-left: 6px; padding: 4px 8px; font-size: 12px; }
 .m2-text-filter { display: flex; flex: 1 1 220px; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; color: var(--text-muted, #6b7280); }
 .m2-text-filter input { flex: none; width: 100%; min-width: 0; }
+.m2-multi { position: relative; flex: 1 1 120px; min-width: 0; }
+.m2-multi-trigger { width: 100%; text-align: left; padding: 8px 10px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m2-multi-menu { position: absolute; top: calc(100% + 4px); left: 0; min-width: 150px; padding: 8px; border: 1px solid var(--border, #e5e7eb); border-radius: 6px; background: var(--surface, #fff); box-shadow: 0 6px 18px rgba(0, 0, 0, .14); z-index: 20; }
+.m2-multi-option { display: flex; align-items: center; gap: 6px; padding: 5px 4px; font-size: 12px; color: var(--text, #374151); cursor: pointer; white-space: nowrap; }
+.m2-multi-clear { width: 100%; margin-top: 4px; padding: 5px 4px; border-top: 1px solid var(--border, #e5e7eb); border-radius: 0; font-size: 12px; color: var(--accent, #2563eb); background: transparent; }
 .m2-form-status { margin: 4px 0; color: var(--text-muted, #6b7280); }
 .m2-detail-busy { opacity: 0.85; }
 </style>

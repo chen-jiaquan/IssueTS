@@ -46,6 +46,9 @@ if (failures.length === 0) {
   for (const token of ['listIssues', 'openDetail', 'detailOpen', '详情加载中', '请先登录后再查看问题', '详情加载失败', 'saveEdit', 'upload', 'subscribe', 'STATUS_CODES', 'PRIORITY_CODES', 'm2-text-filter', '输入描述或方案关键字', '输入单据编码或编号']) {
     if (!issue.includes(token)) failures.push(`IssuePanel 缺少：${token}`)
   }
+  for (const token of ["DEFAULT_STATUSES = ['未开始', '进行中']", 'toggleMultiDropdown', 'toggleFilterValue', 'query.status = filters.status.join', 'query.priority = filters.priority.join', 'm2-multi-menu']) {
+    if (!issue.includes(token)) failures.push(`IssuePanel 状态/优先级多选下拉缺少：${token}`)
+  }
   for (const token of ['query.code', 'displayCode(row)', 'matchesCode(row', '未找到编号', "mode: 'edit'", '编号 {{ displayCode(row) }}', '@input="onCodeInput"', '@keyup.enter="loadNow"', 'ref="editPanel"', 'revealEditForm', 'scrollIntoView', 'TODO_TYPES', 'toggleFilterType', 'filters.types', 'query.type = filters.types.join', 'matchesType(row, types)', '待办类型（可多选']) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少编号过滤/待办类型多选/业务编号/编辑入口：${token}`)
   }
@@ -81,6 +84,17 @@ if (failures.length === 0) {
   const miniIssuesWxml = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'issues', 'issues.wxml'), 'utf8')
   if (!miniIssuesWxml.includes('输入描述或方案关键字') || !miniIssuesWxml.includes('输入单据编码或编号')) {
     failures.push('小程序问题列表文本过滤提示不完整')
+  }
+  const miniIssuesJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'issues', 'issues.js'), 'utf8')
+  if (!miniIssuesJs.includes("DEFAULT_STATUSES = ['未开始', '进行中']")
+    || !miniIssuesJs.includes('query.status = statuses.join')
+    || !miniIssuesJs.includes('query.priority = priorities.join')) {
+    failures.push('小程序问题页状态未默认未开始/进行中或状态优先级未多选传参')
+  }
+  const statusMulti = miniIssuesWxml.includes('toggleStatusDropdown') && miniIssuesWxml.includes('onStatusFilter')
+  const priorityMulti = miniIssuesWxml.includes('togglePriorityDropdown') && miniIssuesWxml.includes('onPriorityFilter')
+  if (!statusMulti || !priorityMulti) {
+    failures.push('小程序问题页状态/优先级未展示多选下拉')
   }
   if (!miniPlan.includes('openProjectPicker') || !miniPlan.includes('confirmProjectPicker')) {
     failures.push('小程序项目过滤未改为多选 picker')

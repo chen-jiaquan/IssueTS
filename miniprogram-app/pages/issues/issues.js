@@ -9,7 +9,23 @@ const PRIORITY_OPTIONS = [
   { value: 'L', label: '低' },
 ]
 const STATUS_OPTIONS = ['未开始', '进行中', '已解决', '暂停', '关闭'].map((v) => ({ value: v, label: v }))
+const DEFAULT_STATUSES = ['未开始', '进行中']
 const PERSON_KEYS = ['reporter', 'owner', 'developer']
+
+function filterState(key, values) {
+  const options = key === 'status' ? STATUS_OPTIONS : PRIORITY_OPTIONS
+  const prefix = key === 'status' ? 'status' : 'priority'
+  return {
+    [prefix === 'status' ? 'filterStatuses' : 'filterPriorities']: values.slice(),
+    [prefix === 'status' ? 'statusFilterChips' : 'priorityFilterChips']: options.map((o) => Object.assign({}, o, {
+      active: values.includes(o.value),
+    })),
+    [prefix === 'status' ? 'statusLabel' : 'priorityLabel']: values.length
+      ? values.join('、')
+      : (key === 'status' ? '全部状态' : '全部优先级'),
+  }
+}
+
 const PERSON_CODE_KEYS = ['reporter_code', 'owner_code', 'developer_code']
 
 function hasPerm(code) {
@@ -93,6 +109,14 @@ Page({
     hasToken: false,
     projects: [ALL_PROJECT],
     projectIndex: 0,
+    filterStatuses: DEFAULT_STATUSES.slice(),
+    statusFilterChips: STATUS_OPTIONS.map((o) => Object.assign({}, o, { active: DEFAULT_STATUSES.includes(o.value) })),
+    statusLabel: DEFAULT_STATUSES.join('、'),
+    statusDropdownOpen: false,
+    filterPriorities: [],
+    priorityFilterChips: PRIORITY_OPTIONS.map((o) => Object.assign({}, o, { active: false })),
+    priorityLabel: '全部优先级',
+    priorityDropdownOpen: false,
     projectMessage: '',
     canCreate: false,
     canEdit: false,
@@ -119,7 +143,10 @@ Page({
     if (focus && focus.kind === 'issue') {
       app.globalData.focus = null
       const focusMode = focus.mode === 'edit' && this.data.canEdit ? 'edit' : 'view'
-      this.setData({ focusSeq: focus.id, q: '', code: '', projectIndex: 0, formOpen: false })
+      this.setData(Object.assign({
+        focusSeq: focus.id, q: '', code: '', projectIndex: 0,
+        statusDropdownOpen: false, priorityDropdownOpen: false, formOpen: false,
+      }, filterState('status', DEFAULT_STATUSES), filterState('priority', [])))
       this.loadIssues(focus.id, focusMode)
     } else {
       this.loadIssues()
@@ -170,6 +197,34 @@ Page({
     this.setData({ projectIndex: Number(e.detail.value), focusSeq: '' })
     this.loadIssues()
   },
+  closeFilterDropdowns() {
+    this.setData({ statusDropdownOpen: false, priorityDropdownOpen: false })
+  },
+  toggleStatusDropdown() {
+    this.setData({ statusDropdownOpen: !this.data.statusDropdownOpen, priorityDropdownOpen: false })
+  },
+  togglePriorityDropdown() {
+    this.setData({ priorityDropdownOpen: !this.data.priorityDropdownOpen, statusDropdownOpen: false })
+  },
+  onStatusFilter(e) {
+    this.updateMultiFilter('status', String(e.currentTarget.dataset.value || ''))
+  },
+  onPriorityFilter(e) {
+    this.updateMultiFilter('priority', String(e.currentTarget.dataset.value || ''))
+  },
+  clearStatusFilter() {
+    this.updateMultiFilter('status', null)
+  },
+  clearPriorityFilter() {
+    this.updateMultiFilter('priority', null)
+  },
+  updateMultiFilter(key, value) {
+    const listKey = key === 'status' ? 'filterStatuses' : 'filterPriorities'
+    const prev = this.data[listKey] || []
+    const next = value === null ? [] : (prev.includes(value) ? prev.filter((v) => v !== value) : prev.concat(value))
+    this.setData(Object.assign({ focusSeq: '' }, filterState(key, next)))
+    this.loadIssues()
+  },
   onQ(e) {
     this.setData({ q: e.detail.value, focusSeq: '' })
     this.loadIssues()
@@ -188,12 +243,21 @@ Page({
     const query = { q: this.data.q, code: this.data.code, page: 1, pageSize: 20 }
     const project = this.selectedProject()
     if (project) query.project = project
+    // 从待办/首页定位指定问题时不受默认状态/优先级过滤影响，避免已解决/关闭的目标问题查不到。
+    const locating = !!focusSeq
+    const statuses = locating ? [] : (this.data.filterStatuses || [])
+    const priorities = locating ? [] : (this.data.filterPriorities || [])
+    if (statuses.length) query.status = statuses.join(',')
+    if (priorities.length) query.priority = priorities.join(',')
     if (focusSeq) query.seq = focusSeq
     request('/issues', { query }).then((data) => {
-      const list = (data && data.list) || []
+      // 后端已支持逗号分隔多选；本地再按同一口径兜底，兼容未重启的旧后端。
+      const list = ((data && data.list) || []).filter((row) =>
+        (!statuses.length || statuses.includes(String(row.status || '')))
+        && (!priorities.length || priorities.includes(String(row.priority || ''))))
       this.setData({
         list,
-        total: (data && data.total) || 0,
+        total: (statuses.length || priorities.length) ? list.length : ((data && data.total) || 0),
         message: '已加载',
       })
       if (focusSeq && list.length) {
