@@ -15,6 +15,12 @@
       <button class="btn" bindtap="loadTodos">筛选</button>
       <button wx:if="{{canEditTodo}}" class="btn" bindtap="openCreate">新增手工待办</button>
     </view>
+    <view class="filter-types" style="margin-top:12rpx">
+      <view class="form-label">待办类型（可多选，不选为全部）</view>
+      <view class="chips">
+        <button wx:for="{{typeChips}}" wx:key="value" class="chip {{item.active ? 'chip--active' : ''}}" data-value="{{item.value}}" bindtap="onFilterType">{{item.label}}</button>
+      </view>
+    </view>
     <view class="sub" style="margin-top:12rpx">{{optionMessage}}</view>
     <view class="sub" style="margin-top:12rpx">共 {{totalCount}} 条 · {{message}}</view>
   </view>

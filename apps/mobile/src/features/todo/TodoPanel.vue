@@ -13,6 +13,7 @@ type PersonOption = { value: string; label: string }
 const emit = defineEmits<{ (e: 'navigate', payload: MobileNavigationRequest): void }>()
 
 const PRIOS: NonNullable<AggregatedTodo['prio']>[] = ['C', 'H', 'M', 'L']
+const TODO_TYPES = ['问题', '计划', '手工']
 const PAGE_SIZE = 10
 
 const message = ref('')
@@ -25,7 +26,7 @@ function fail(prefix: string, e: unknown): void {
 }
 
 const loading = ref(false)
-const filters = reactive({ project: '', code: '', owner: '' })
+const filters = reactive({ project: '', code: '', owner: '', types: [] as string[] })
 let codeTimer: ReturnType<typeof setTimeout> | null = null
 function clearCodeTimer(): void {
   if (codeTimer) {
@@ -44,6 +45,12 @@ function onCodeInput(): void {
     codeTimer = null
     void load()
   }, 300)
+}
+function toggleFilterType(type: string): void {
+  filters.types = filters.types.includes(type)
+    ? filters.types.filter((t) => t !== type)
+    : filters.types.concat(type)
+  loadNow()
 }
 const ownerOptions = ref<PersonOption[]>([])
 const projectOptions = ref<PersonOption[]>([])
@@ -180,6 +187,10 @@ function matchesCode(row: AggregatedTodo, code: string): boolean {
   return ['ref_code', 'ref_no', 'ref', 'id']
     .some((key) => field(row, key).toLowerCase().includes(needle))
 }
+function matchesType(row: AggregatedTodo, types: string[]): boolean {
+  if (!types.length) return true
+  return types.includes(normalizeType(row))
+}
 function isOverdue(row: AggregatedTodo): boolean {
   const due = dueOf(row)
   return !!due && due < today() && !row.done
@@ -230,18 +241,22 @@ async function load(): Promise<void> {
     if (filters.project.trim()) query.project = filters.project.trim()
     if (filters.code.trim()) query.code = filters.code.trim()
     if (filters.owner.trim()) query.owner = filters.owner.trim()
+    if (filters.types.length) query.type = filters.types.join(',')
     const [agg, manual] = await Promise.all([
       extendedApi.listAggregatedTodos(query),
       extendedApi.listTodos(),
     ])
     const code = filters.code.trim()
+    const types = filters.types
     const aggRows = Array.isArray(agg) ? agg : []
-    // 后端未重启到支持 code 的版本时也按同一口径本地兜底过滤。
-    rows.value = code ? aggRows.filter((row) => matchesCode(row, code)) : aggRows
+    // 后端未重启到支持 code/type 多选的版本时也按同一口径本地兜底过滤。
+    rows.value = aggRows.filter((row) => matchesType(row, types) && (!code || matchesCode(row, code)))
     manualTodos.value = Array.isArray(manual) ? manual : []
     note(code
       ? (rows.value.length ? `编号 ${code} 命中 ${rows.value.length} 条` : `未找到编号 ${code} 的待办`)
-      : `已加载 ${rows.value.length} 条待办`)
+      : (types.length
+        ? `类型 ${types.join('/')} 命中 ${rows.value.length} 条`
+        : `已加载 ${rows.value.length} 条待办`))
   } catch (e) {
     fail('待办加载', e)
   } finally {
@@ -401,6 +416,19 @@ onMounted(() => { void load(); void loadOptions() })
       <button @click="loadNow">刷新</button>
       <button v-if="canEditTodo()" @click="openCreate">新增手工待办</button>
     </div>
+    <div class="m7-type-filter">
+      <span class="m7-type-label">待办类型（可多选，不选为全部）</span>
+      <span class="m7-chips">
+        <button
+          v-for="t in TODO_TYPES"
+          :key="t"
+          type="button"
+          class="m7-chip"
+          :class="{ 'm7-chip--active': filters.types.includes(t) }"
+          @click="toggleFilterType(t)"
+        >{{ t }}</button>
+      </span>
+    </div>
 
     <p class="panel-note">逾期高亮：截止日期早于今天且未完成。已完成的手工待办不展示。默认显示前 {{ PAGE_SIZE }} 条，点「详细」展开全部。</p>
     <p v-if="loading" class="m2-empty">加载中…</p>
@@ -490,6 +518,8 @@ onMounted(() => { void load(); void loadOptions() })
 .m7-filters label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; flex: 1 1 120px; min-width: 0; }
 .m7-filters input { width: 100%; }
 .m7-filters select { width: 100%; }
+.m7-type-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+.m7-type-label { font-size: 12px; color: var(--muted, #6b7280); }
 .m7-more { width: 100%; margin: 4px 0 8px; padding: 8px; font-size: 13px; }
 
 

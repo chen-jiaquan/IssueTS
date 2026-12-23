@@ -10,7 +10,8 @@ const PRIORITY_OPTIONS = [
   { value: 'M', label: 'M 中' },
   { value: 'L', label: 'L 低' },
 ]
-const TYPE_OPTIONS = ['问题', '计划', '手工'].map((v) => ({ value: v, label: v }))
+const TODO_TYPES = ['问题', '计划', '手工']
+const TYPE_OPTIONS = TODO_TYPES.map((v) => ({ value: v, label: v }))
 
 function hasPerm(code) {
   const user = app.globalData.user || {}
@@ -60,6 +61,10 @@ function matchesCode(row, code) {
   return [row.ref_code, row.ref_no, row.ref, row.id]
     .some((value) => value !== undefined && value !== null && String(value).toLowerCase().includes(needle))
 }
+function matchesType(row, types) {
+  if (!Array.isArray(types) || !types.length) return true
+  return types.includes(typeOf(row))
+}
 
 Page({
   data: {
@@ -73,6 +78,8 @@ Page({
     projects: [ALL],
     ownerIndex: 0,
     projectIndex: 0,
+    filterTypes: [],
+    typeChips: TODO_TYPES.map((v) => ({ value: v, label: v, active: false })),
     code: '',
     message: '',
     optionMessage: '',
@@ -162,6 +169,17 @@ Page({
       this.loadTodos()
     }, 300)
   },
+  onFilterType(e) {
+    const value = String(e.currentTarget.dataset.value || '')
+    const types = this.data.filterTypes.includes(value)
+      ? this.data.filterTypes.filter((t) => t !== value)
+      : this.data.filterTypes.concat(value)
+    const typeChips = this.data.typeChips.map((item) => Object.assign({}, item, {
+      active: types.includes(item.value),
+    }))
+    this.setData({ filterTypes: types, typeChips })
+    this.loadTodos()
+  },
   selectedOwner() {
     const item = this.data.owners[this.data.ownerIndex]
     return item && item.code ? item.code : ''
@@ -176,20 +194,22 @@ Page({
     this.setData({ message: '加载中…' })
     const owner = this.selectedOwner()
     const project = this.selectedProject()
+    const types = this.data.filterTypes || []
     const query = {}
     if (owner) { query.owner = owner; query.owner_code = owner }
     if (project) query.project = project
+    if (types.length) query.type = types.join(',')
     const code = String(this.data.code || '').trim()
     if (code) query.code = code
     request('/todos/aggregate', { query }).then((data) => {
-      // 后端未重启到支持 code 的版本时也按同一口径本地兜底过滤。
+      // 后端未重启到支持 code/type 多选的版本时也按同一口径本地兜底过滤。
       const list = Array.isArray(data) ? data : []
-      const filtered = code ? list.filter((row) => matchesCode(row, code)) : list
+      const filtered = list.filter((row) => matchesType(row, types) && (!code || matchesCode(row, code)))
       this.applyRows(filtered)
       this.setData({
         message: code
           ? (filtered.length ? `编号 ${code} 命中 ${filtered.length} 条` : `未找到编号 ${code} 的待办`)
-          : '已加载',
+          : (types.length ? `类型 ${types.join('/')} 命中 ${filtered.length} 条` : '已加载'),
       })
     }).catch((err) => {
       this.setData({ message: `加载失败：${err.message}` })

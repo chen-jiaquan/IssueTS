@@ -33,6 +33,8 @@ const {
 } = await import('../src/services/projectPlans.js')
 const { assertProjectsVisible } = await import('../src/middleware/scope.js')
 const { assertLoginCompany, assertLoginProject } = await import('../src/services/auth.js')
+const { aggregateTodoQuery } = await import('../src/schemas/stats.js')
+const { validationResult } = await import('express-validator')
 const { denyReadonlyFields } = await import('../src/middleware/rbac.js')
 const { monitorTargets } = await import('../src/services/monitor.js')
 const {
@@ -1586,6 +1588,23 @@ test('首页聚合待办支持按编号模糊筛选', async () => {
   assert.ok(queryCall.sql.includes('ref_no ILIKE $8'))
   assert.ok(queryCall.sql.includes('ref ILIKE $8'))
   assert.ok(queryCall.params.includes('%ISS-2026%'))
+})
+
+test('聚合待办待办类型支持多选过滤并校验值域', async () => {
+  await listAggregatedTodos(['ACTIVE1'], { type: '问题,计划' })
+  const byCsv = db.calls.find((c) => c.sql.startsWith('WITH agg AS ('))
+  assert.ok(byCsv)
+  assert.ok(byCsv.sql.includes('cardinality($3::text[])=0 OR type=ANY($3::text[])'))
+  assert.deepEqual(byCsv.params[2], ['问题', '计划'])
+
+  await listAggregatedTodos(['ACTIVE1'], { type: ['手工', '计划'] })
+  const byArray = db.calls.find((c, i) => i > db.calls.indexOf(byCsv) && c.sql.startsWith('WITH agg AS ('))
+  assert.ok(byArray)
+  assert.deepEqual(byArray.params[2], ['手工', '计划'])
+
+  const badReq = { query: { type: '问题,未知类型' } }
+  await Promise.all(aggregateTodoQuery.map((chain) => chain.run(badReq)))
+  assert.equal(validationResult(badReq).isEmpty(), false)
 })
 
 test('工作台提醒写入时直接绑定数组，不再二次包装', async () => {

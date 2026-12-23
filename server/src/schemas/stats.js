@@ -71,10 +71,18 @@ export const todoListQuery = [
   query('meeting_board').optional().isIn(['true', 'false', '1', '0']),
 ]
 
+export const TODO_TYPES = ['问题', '计划', '手工']
+
 export const aggregateTodoQuery = [
   query('owner').optional().isString().trim().notEmpty(),
   query('owner_code').optional().isString().trim().isLength({ max: 32 }),
-  query('type').optional().isIn(['问题', '计划', '手工']),
+  // 待办类型支持多选：逗号分隔或重复 query 参数（type=问题,计划 / type=问题&type=计划）。
+  query('type').optional().custom((value) => {
+    const raw = Array.isArray(value) ? value : String(value ?? '').split(',')
+    const list = raw.map((item) => String(item ?? '').trim()).filter(Boolean)
+    if (!list.length) return true
+    return list.every((item) => TODO_TYPES.includes(item))
+  }).withMessage('待办类型非法'),
   query('project').optional().isString().trim().notEmpty(),
   query('code').optional().isString().trim().isLength({ max: 64 }),
 ]

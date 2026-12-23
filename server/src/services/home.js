@@ -422,7 +422,9 @@ export async function listTodos(scope, profile = null, filters = {}) {
 export async function listAggregatedTodos(scope, filters = {}, profile = null) {
   // 负责人筛选优先用人员编码（避免同名误筛），旧前端只传姓名时仍兼容。
   const owner = text(filters.owner_code) || text(filters.owner) || null
-  const type = filters.type || null
+  // 待办类型多选：兼容单个值、逗号分隔与重复参数，全部去重后按 text[] 绑定。
+  const rawTypes = filters.type == null ? [] : (Array.isArray(filters.type) ? filters.type : String(filters.type).split(','))
+  const types = [...new Set(rawTypes.map((s) => String(s ?? '').trim()).filter(Boolean))]
   const project = filters.project || null
   const code = text(filters.code) || null
   const codePattern = code ? `%${code}%` : null
@@ -435,7 +437,7 @@ export async function listAggregatedTodos(scope, filters = {}, profile = null) {
   const codes = projectCodes.length ? projectCodes
     : (scope || (await pool.query('SELECT code FROM projects')).rows.map((r) => r.code))
   const rules = await getTodoRulesMap(codes)
-  const params = [scope, owner, type, projectCodes, personRefs,
+  const params = [scope, owner, types, projectCodes, personRefs,
     JSON.stringify(rules.days), JSON.stringify(rules.statuses), codePattern]
   const { rows } = await pool.query(`
     WITH agg AS (
@@ -512,7 +514,7 @@ export async function listAggregatedTodos(scope, filters = {}, profile = null) {
         )
     )
     SELECT * FROM agg
-    WHERE ($3::text IS NULL OR type = $3)
+    WHERE (cardinality($3::text[]) = 0 OR type = ANY($3::text[]))
       AND ($8::text IS NULL OR ref_code ILIKE $8 OR ref_no ILIKE $8 OR ref ILIKE $8)
     ORDER BY CASE type WHEN '问题' THEN 1 WHEN '计划' THEN 2 ELSE 3 END,
              due_date NULLS LAST, owner NULLS LAST, ref`, params)

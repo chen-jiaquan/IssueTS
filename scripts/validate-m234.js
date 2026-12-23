@@ -46,16 +46,22 @@ if (failures.length === 0) {
   for (const token of ['listIssues', 'openDetail', 'detailOpen', '详情加载中', '请先登录后再查看问题', '详情加载失败', 'saveEdit', 'upload', 'subscribe', 'STATUS_CODES', 'PRIORITY_CODES', 'm2-text-filter', '输入描述或方案关键字', '输入单据编码或编号']) {
     if (!issue.includes(token)) failures.push(`IssuePanel 缺少：${token}`)
   }
-  for (const token of ['query.code', 'displayCode(row)', 'matchesCode(row', '未找到编号', "mode: 'edit'", '编号 {{ displayCode(row) }}', '@input="onCodeInput"', '@keyup.enter="loadNow"', 'ref="editPanel"', 'revealEditForm', 'scrollIntoView']) {
-    if (!todo.includes(token)) failures.push(`TodoPanel 缺少编号过滤/业务编号/编辑入口：${token}`)
+  for (const token of ['query.code', 'displayCode(row)', 'matchesCode(row', '未找到编号', "mode: 'edit'", '编号 {{ displayCode(row) }}', '@input="onCodeInput"', '@keyup.enter="loadNow"', 'ref="editPanel"', 'revealEditForm', 'scrollIntoView', 'TODO_TYPES', 'toggleFilterType', 'filters.types', 'query.type = filters.types.join', 'matchesType(row, types)', '待办类型（可多选']) {
+    if (!todo.includes(token)) failures.push(`TodoPanel 缺少编号过滤/待办类型多选/业务编号/编辑入口：${token}`)
   }
   const miniTodoJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.js'), 'utf8')
   const miniTodoWxml = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'todo', 'todo.wxml'), 'utf8')
-  for (const token of ['onCode', 'query.code', 'displayCode', 'matchesCode', '未找到编号', "mode: 'edit'", '按编号过滤中…', 'clearTimeout(codeTimer)', 'codeTimer = setTimeout']) {
-    if (!miniTodoJs.includes(token)) failures.push(`小程序待办缺少编号过滤/编辑入口：${token}`)
+  for (const token of ['onCode', 'query.code', 'displayCode', 'matchesCode', '未找到编号', "mode: 'edit'", '按编号过滤中…', 'clearTimeout(codeTimer)', 'codeTimer = setTimeout', 'onFilterType', 'typeChips', 'query.type = types.join', 'matchesType(row, types)']) {
+    if (!miniTodoJs.includes(token)) failures.push(`小程序待办缺少编号过滤/待办类型多选/编辑入口：${token}`)
   }
-  if (!miniTodoWxml.includes('编号 {{item.displayCode}}')) {
-    failures.push('小程序待办列表未显示业务编号')
+  if (!miniTodoWxml.includes('编号 {{item.displayCode}}') || !miniTodoWxml.includes('待办类型（可多选')) {
+    failures.push('小程序待办列表未显示业务编号或待办类型多选控件')
+  }
+  const homeService = fs.readFileSync(path.join(root, 'server', 'src', 'services', 'home.js'), 'utf8')
+  const statsSchema = fs.readFileSync(path.join(root, 'server', 'src', 'schemas', 'stats.js'), 'utf8')
+  if (!homeService.includes('cardinality($3::text[]) = 0 OR type = ANY($3::text[])')
+    || !statsSchema.includes('export const TODO_TYPES =')) {
+    failures.push('后端聚合待办未支持待办类型多选过滤')
   }
 
   // M3 方法 + WBS 树 + 负载矩阵。
