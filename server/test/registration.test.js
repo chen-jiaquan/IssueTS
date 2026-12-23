@@ -32,6 +32,7 @@ const {
   isLockedPlanDateStatus, shouldClearPlanVersions, resolveUpdatedPlanStatus, batchSavePlans, comparePlanOrder,
 } = await import('../src/services/projectPlans.js')
 const { assertProjectsVisible } = await import('../src/middleware/scope.js')
+const { assertLoginCompany, assertLoginProject } = await import('../src/services/auth.js')
 const { denyReadonlyFields } = await import('../src/middleware/rbac.js')
 const { monitorTargets } = await import('../src/services/monitor.js')
 const {
@@ -1177,13 +1178,14 @@ test('登录支持用户编码和人员姓名', async () => {
     method: 'POST', body: { username: 'pm', password: 'Pass@123' },
   })
   assert.equal(byCode.status, 200, JSON.stringify(byCode.data))
-  assert.deepEqual(byCode.data.data.map((p) => p.code), ['ACTIVE1'])
+  assert.equal(byCode.data.data.is_admin, false)
+  assert.deepEqual(byCode.data.data.projects.map((p) => p.code), ['ACTIVE1'])
 
   const byName = await request('/api/auth/login-projects', {
     method: 'POST', body: { username: '项目负责人', password: 'Pass@123' },
   })
   assert.equal(byName.status, 200, JSON.stringify(byName.data))
-  assert.deepEqual(byName.data.data.map((p) => p.code), ['ACTIVE1'])
+  assert.deepEqual(byName.data.data.projects.map((p) => p.code), ['ACTIVE1'])
 
   const wrong = await request('/api/auth/login-projects', {
     method: 'POST', body: { username: '项目负责人', password: 'Wrong@123' },
@@ -1195,12 +1197,28 @@ test('登录支持用户编码和人员姓名', async () => {
     method: 'POST', body: { username: 'PM', password: 'Pass@123' },
   })
   assert.equal(upper.status, 200, JSON.stringify(upper.data))
-  assert.deepEqual(upper.data.data.map((p) => p.code), ['ACTIVE1'])
+  assert.deepEqual(upper.data.data.projects.map((p) => p.code), ['ACTIVE1'])
 
   const upperWrongPwd = await request('/api/auth/login-projects', {
     method: 'POST', body: { username: 'PM', password: 'Wrong@123' },
   })
   assert.equal(upperWrongPwd.status, 401)
+
+  // 管理员标记下发，且允许空公司/空项目登录；非管理员空公司/空项目仍被拒绝。
+  const admin = db.state.users.find((u) => u.username === 'admin')
+  admin.password_hash = bcrypt.hashSync('Admin@123', 10)
+  const adminOptions = await request('/api/auth/login-projects', {
+    method: 'POST', body: { username: 'admin', password: 'Admin@123' },
+  })
+  assert.equal(adminOptions.status, 200, JSON.stringify(adminOptions.data))
+  assert.equal(adminOptions.data.data.is_admin, true)
+  assert.deepEqual(adminOptions.data.data.projects.map((p) => p.code), ['ACTIVE1'])
+
+  // 管理员可不选公司与项目；普通用户仍强制选择。
+  await assertLoginCompany(admin, '', '')
+  await assertLoginProject(admin, '')
+  await assert.rejects(() => assertLoginCompany(user, '', ''), /请选择登录公司/)
+  await assert.rejects(() => assertLoginProject(user, ''), /请选择登录项目/)
 })
 
 test('人员姓名对应多个账号时提示使用编码登录', async () => {

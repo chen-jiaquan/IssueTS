@@ -34,6 +34,7 @@ Page({
     filteredProjects: [],
     companyIndex: 0,
     projectIndex: 0,
+    isAdmin: false,
     optionsLoading: false,
     optionsMessage: '',
     optionsError: false,
@@ -58,46 +59,56 @@ Page({
       this.setData({
         company: '', project: '',
         companyOptions: [], projectOptions: [], filteredProjects: [],
-        companyIndex: 0, projectIndex: 0, optionsMessage: '', optionsError: false,
+        companyIndex: 0, projectIndex: 0, isAdmin: false,
+        optionsMessage: '', optionsError: false,
       })
       return
     }
     this.setData({ optionsLoading: true, optionsMessage: '可选项目加载中…', optionsError: false })
     requestWithCaseFallback('/auth/login-projects', username, password).then(({ data, username: resolved }) => {
       if (resolved !== username) this.setData({ username: resolved })
-      const list = Array.isArray(data) ? data : []
+      // 兼容尚未重启的后端：旧接口直接返回项目数组，新接口返回 { is_admin, projects }。
+      const payload = data && !Array.isArray(data) ? data : {}
+      const list = Array.isArray(payload.projects) ? payload.projects : (Array.isArray(data) ? data : [])
+      const isAdmin = !Array.isArray(data) && Boolean(payload.is_admin)
       // 与 web 一致：公司按项目列表顺序去重，项目按所选公司过滤；
-      // 多个公司/项目时默认自动带出排在最前的项，已选且仍有效则保留。
+      // 普通用户默认自动带出排在最前的项；管理员保持公司与项目为空，按需选择。
       const companyOptions = [...new Set(list.map((p) => String(p.company_name || '').trim()).filter(Boolean))]
-      let company = String(this.data.company || '')
-      let project = String(this.data.project || '')
-      if (!company && project) {
-        const selected = list.find((p) => String(p.code || '') === project)
-        if (selected && String(selected.company_name || '').trim()) {
-          company = String(selected.company_name).trim()
+      let company = isAdmin ? '' : String(this.data.company || '')
+      let project = isAdmin ? '' : String(this.data.project || '')
+      if (!isAdmin) {
+        if (!company && project) {
+          const selected = list.find((p) => String(p.code || '') === project)
+          if (selected && String(selected.company_name || '').trim()) {
+            company = String(selected.company_name).trim()
+          }
+        }
+        if (!company || !companyOptions.includes(company)) company = companyOptions[0] || ''
+        const filteredAfter = company ? list.filter((p) => String(p.company_name || '').trim() === company) : list
+        if (!project || !filteredAfter.some((p) => String(p.code || '') === project)) {
+          project = filteredAfter.length ? String(filteredAfter[0].code || '') : ''
         }
       }
-      if (!company || !companyOptions.includes(company)) company = companyOptions[0] || ''
-      const filteredAfter = company ? list.filter((p) => String(p.company_name || '').trim() === company) : list
-      if (!project || !filteredAfter.some((p) => String(p.code || '') === project)) {
-        project = filteredAfter.length ? String(filteredAfter[0].code || '') : ''
-      }
+      const filteredForPicker = company ? list.filter((p) => String(p.company_name || '').trim() === company) : list
       const companyIndex = Math.max(0, companyOptions.indexOf(company))
-      const projectIndex = Math.max(0, filteredAfter.findIndex((p) => String(p.code || '') === project))
+      const projectIndex = isAdmin ? 0 : Math.max(0, filteredForPicker.findIndex((p) => String(p.code || '') === project))
       this.setData({
         companyOptions,
         projectOptions: list,
-        filteredProjects: filteredAfter.map((p) => Object.assign({}, p, {
+        filteredProjects: filteredForPicker.map((p) => Object.assign({}, p, {
           label: `${p.code || ''} ${p.name || p.code || ''}`.trim(),
         })),
         company,
         project,
         companyIndex,
         projectIndex,
+        isAdmin,
         optionsLoading: false,
         optionsError: false,
         optionsMessage: list.length
-          ? `已匹配 ${companyOptions.length} 家公司 / ${list.length} 个项目，已默认带出首项`
+          ? (isAdmin
+            ? `已匹配 ${companyOptions.length} 家公司 / ${list.length} 个项目，管理员可不选公司和项目`
+            : `已匹配 ${companyOptions.length} 家公司 / ${list.length} 个项目，已默认带出首项`)
           : '该账号暂无可选项目',
       })
     }).catch((err) => {
@@ -105,7 +116,7 @@ Page({
       this.setData({
         company: '', project: '',
         companyOptions: [], projectOptions: [], filteredProjects: [],
-        companyIndex: 0, projectIndex: 0,
+        companyIndex: 0, projectIndex: 0, isAdmin: false,
         optionsLoading: false,
         optionsError: badCredentials,
         optionsMessage: badCredentials ? CREDENTIALS_HINT : `可选项目加载失败：${err.message}`,
@@ -127,11 +138,13 @@ Page({
       ? this.data.projectOptions.filter((p) => String(p.company_name || '').trim() === company)
       : this.data.projectOptions)
       .map((p) => Object.assign({}, p, { label: `${p.code || ''} ${p.name || p.code || ''}`.trim() }))
-    const project = this.data.project && filtered.some((p) => String(p.code || '') === this.data.project)
-      ? this.data.project : (filtered.length ? String(filtered[0].code || '') : '')
+    const project = this.data.isAdmin ? '' : (
+      this.data.project && filtered.some((p) => String(p.code || '') === this.data.project)
+        ? this.data.project : (filtered.length ? String(filtered[0].code || '') : '')
+    )
     this.setData({
       company, companyIndex: index, filteredProjects: filtered, project,
-      projectIndex: Math.max(0, filtered.findIndex((p) => String(p.code || '') === project)),
+      projectIndex: this.data.isAdmin ? 0 : Math.max(0, filtered.findIndex((p) => String(p.code || '') === project)),
     })
   },
   onProject(e) {
@@ -139,7 +152,7 @@ Page({
     const selected = this.data.filteredProjects[index]
     const project = selected ? String(selected.code || '') : ''
     let company = this.data.company
-    if (project && !company && selected && String(selected.company_name || '').trim()) {
+    if (!this.data.isAdmin && project && !company && selected && String(selected.company_name || '').trim()) {
       company = String(selected.company_name).trim()
     }
     this.setData({ project, projectIndex: index, company })

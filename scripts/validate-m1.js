@@ -42,14 +42,15 @@ if (failures.length === 0) {
   for (const token of ['forceLogoutAndLogin', '强制下线并登录', 'needChangePwd', 'cancelChangePassword', 'doRegister', 'doApply', 'registrationOptions', 'options.roles']) {
     if (!login.includes(token)) failures.push(`LoginPanel 缺少：${token}`)
   }
-  // 登录页项目/公司按人员匹配下拉（对齐 web LoginView）、兼容用户编码大小写，并明确提示密码错误。
-  for (const token of ['loadLoginProjects', 'loginCompanyOptions', 'filteredLoginProjects', 'credentialsReady', 'withCaseFallback', 'api.loginProjects({ username: name, password })', 'companyNames[0]', 'filtered[0].code', '已默认带出首项', 'isCredentialsError', 'CREDENTIALS_HINT', 'm2-msg-error']) {
+  // 登录页项目/公司按人员匹配下拉（对齐 web LoginView）、兼容用户编码大小写，并明确提示密码错误；
+  // 管理员不自动带出公司和项目，旧后端数组响应仍兼容。
+  for (const token of ['loadLoginProjects', 'loginCompanyOptions', 'filteredLoginProjects', 'credentialsReady', 'withCaseFallback', 'api.loginProjects({ username: name, password })', 'companyNames[0]', 'filtered[0].code', '已默认带出首项', 'loginIsAdmin', 'is_admin', '管理员可不选公司和项目', 'isCredentialsError', 'CREDENTIALS_HINT', 'm2-msg-error']) {
     if (!login.includes(token)) failures.push(`LoginPanel 缺少：${token}`)
   }
   const miniLogin = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'login', 'login.js'), 'utf8')
   const miniLoginWxml = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'login', 'login.wxml'), 'utf8')
   const miniLoginWxss = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'login', 'login.wxss'), 'utf8')
-  for (const token of ['requestWithCaseFallback', "'/auth/login-projects'", 'companyOptions', 'filteredProjects', 'optionsMessage', 'companyOptions[0]', 'filteredAfter[0].code', 'filtered[0].code', '已默认带出首项', 'isCredentialsError', 'CREDENTIALS_HINT', 'wx.showToast']) {
+  for (const token of ['requestWithCaseFallback', "'/auth/login-projects'", 'companyOptions', 'filteredProjects', 'optionsMessage', 'companyOptions[0]', 'filteredAfter[0].code', 'filtered[0].code', '已默认带出首项', 'isAdmin', 'is_admin', '管理员可不选公司和项目', 'isCredentialsError', 'CREDENTIALS_HINT', 'wx.showToast']) {
     if (!miniLogin.includes(token)) failures.push(`小程序登录页缺少：${token}`)
   }
   if (!miniLoginWxml.includes('optionsError') || !miniLoginWxml.includes('messageError')
@@ -57,8 +58,12 @@ if (failures.length === 0) {
     failures.push('小程序登录页缺少密码错误醒目提示样式')
   }
   const webLogin = fs.readFileSync(path.join(root, 'web', 'src', 'views', 'LoginView.vue'), 'utf8')
-  for (const token of ['companyNames[0]', 'filteredProjectOptions.value[0].code', 'list[0].code', '用户名或密码错误，请重新输入']) {
-    if (!webLogin.includes(token)) failures.push(`web LoginView 缺少默认带出首项或密码错误提示：${token}`)
+  for (const token of ['companyNames[0]', 'filteredProjectOptions.value[0].code', 'isAdminLogin', 'is_admin', '用户名或密码错误，请重新输入']) {
+    if (!webLogin.includes(token)) failures.push(`web LoginView 缺少默认带出/管理员跳过或密码错误提示：${token}`)
+  }
+  const authRoute = fs.readFileSync(path.join(root, 'server', 'src', 'routes', 'auth.js'), 'utf8')
+  if (!authRoute.includes('is_admin: isSystemAdminRole(user.role_code, user.role_name)')) {
+    failures.push('后端 /login-projects 未下发 is_admin 管理员标记')
   }
   if (!auth.includes('40301')) failures.push('auth 缺少强制改密错误码')
 }

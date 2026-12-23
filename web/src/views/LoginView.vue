@@ -21,6 +21,7 @@ const rules = {
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
 }
 const projectOptions = ref([])
+const isAdminLogin = ref(false)
 const companyOptions = computed(() =>
   [...new Set(projectOptions.value.map((p) => p.company_name).filter(Boolean))])
 const filteredProjectOptions = computed(() =>
@@ -43,16 +44,28 @@ async function loadProjectOptions() {
     projectOptions.value = []
     form.company = ''
     form.project = ''
+    isAdminLogin.value = false
     return
   }
   const key = `${form.username}\u0000${form.password}`
   if (key === lastOptionsKey) return
   lastOptionsKey = key
   try {
-    const list = await loginProjects(form.username, form.password)
-    // 公司按项目列表顺序去重，项目按公司过滤；多个公司/项目时默认带出排在最前的项。
+    const res = await loginProjects(form.username, form.password)
+    // 兼容尚未重启的后端：旧接口直接返回项目数组，新接口返回 { is_admin, projects }。
+    const payload = res && !Array.isArray(res) ? res : null
+    const list = Array.isArray(payload?.projects) ? payload.projects : (Array.isArray(res) ? res : [])
+    const isAdmin = Boolean(payload?.is_admin)
+    // 公司按项目列表顺序去重，项目按公司过滤；
+    // 普通用户多个公司/项目时默认带出排在最前的项；管理员保持为空，按需选择。
     const companyNames = [...new Set(list.map((p) => String(p.company_name || '').trim()).filter(Boolean))]
     projectOptions.value = list
+    isAdminLogin.value = isAdmin
+    if (isAdmin) {
+      form.company = ''
+      form.project = ''
+      return
+    }
     if (!form.company && form.project) {
       const selected = list.find((p) => p.code === form.project)
       if (selected?.company_name) form.company = String(selected.company_name).trim()
@@ -65,6 +78,7 @@ async function loadProjectOptions() {
     projectOptions.value = []
     form.company = ''
     form.project = ''
+    isAdminLogin.value = false
   }
 }
 watch(() => [form.username, form.password], () => {
@@ -72,6 +86,7 @@ watch(() => [form.username, form.password], () => {
   optionsTimer = setTimeout(loadProjectOptions, 300)
 })
 watch(() => form.company, () => {
+  if (isAdminLogin.value) { form.project = ''; return }
   const list = filteredProjectOptions.value
   if (form.project && list.some((p) => p.code === form.project)) return
   form.project = list.length ? String(list[0].code || '') : ''

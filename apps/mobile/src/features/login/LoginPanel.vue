@@ -24,6 +24,7 @@ const options = ref<{ roles: Array<{ code: string; name: string }>; projects: Ar
 // 登录可选项目/公司：与 web 一致，账号密码就绪后按人员匹配，项目按公司过滤。
 const credentialsReady = computed(() => Boolean(login.username.trim() && login.password))
 const loginProjectOptions = ref<Project[]>([])
+const loginIsAdmin = ref(false)
 const loginCompanyOptions = computed(() =>
   [...new Set(loginProjectOptions.value.map((p) => String(p.company_name || '').trim()).filter(Boolean))])
 const filteredLoginProjects = computed(() =>
@@ -63,6 +64,7 @@ async function loadLoginProjects(): Promise<void> {
     login.company = ''
     login.project = ''
     loginProjectOptions.value = []
+    loginIsAdmin.value = false
     loginOptionsMessage.value = ''
     loginOptionsError.value = false
     return
@@ -71,39 +73,48 @@ async function loadLoginProjects(): Promise<void> {
   if (key === lastOptionsKey) return
   lastOptionsKey = key
   try {
-    const { data: list, username: resolved } = await withCaseFallback(username, password,
+    const { data: res, username: resolved } = await withCaseFallback(username, password,
       (name) => api.loginProjects({ username: name, password }))
     if (resolved !== username) {
       login.username = resolved
       lastOptionsKey = `${resolved}\u0000${password}`
     }
+    // 兼容尚未重启的后端：旧接口直接返回项目数组，新接口返回 { is_admin, projects }。
+    const payload = res && !Array.isArray(res) ? (res as { is_admin?: boolean; projects?: Project[] }) : null
+    const all = Array.isArray(payload?.projects) ? payload.projects : (Array.isArray(res) ? res : [])
+    const isAdmin = Boolean(payload?.is_admin)
     // 与 web 一致：公司按项目列表顺序去重，项目按所选公司过滤；
-    // 多个公司/项目时默认自动带出排在最前的项，已选且仍有效则保留。
-    const all = Array.isArray(list) ? list : []
+    // 普通用户默认自动带出排在最前的项；管理员保持公司与项目为空，按需选择。
     const companyNames = [...new Set(all.map((p) => String(p.company_name || '').trim()).filter(Boolean))]
     loginProjectOptions.value = all
-    let company = String(login.company || '')
-    let project = String(login.project || '')
-    if (!company && project) {
-      const selected = all.find((p) => String(p.code || '') === project)
-      if (selected?.company_name) company = String(selected.company_name).trim()
-    }
-    if (!company || !companyNames.includes(company)) company = companyNames[0] || ''
-    const filtered = company ? all.filter((p) => String(p.company_name || '').trim() === company) : all
-    if (!project || !filtered.some((p) => String(p.code || '') === project)) {
-      project = filtered.length ? String(filtered[0].code || '') : ''
+    loginIsAdmin.value = isAdmin
+    let company = isAdmin ? '' : String(login.company || '')
+    let project = isAdmin ? '' : String(login.project || '')
+    if (!isAdmin) {
+      if (!company && project) {
+        const selected = all.find((p) => String(p.code || '') === project)
+        if (selected?.company_name) company = String(selected.company_name).trim()
+      }
+      if (!company || !companyNames.includes(company)) company = companyNames[0] || ''
+      const filtered = company ? all.filter((p) => String(p.company_name || '').trim() === company) : all
+      if (!project || !filtered.some((p) => String(p.code || '') === project)) {
+        project = filtered.length ? String(filtered[0].code || '') : ''
+      }
     }
     login.company = company
     login.project = project
     loginOptionsError.value = false
     loginOptionsMessage.value = all.length
-      ? `已匹配 ${companyNames.length} 家公司 / ${all.length} 个项目，已默认带出首项`
+      ? (isAdmin
+        ? `已匹配 ${companyNames.length} 家公司 / ${all.length} 个项目，管理员可不选公司和项目`
+        : `已匹配 ${companyNames.length} 家公司 / ${all.length} 个项目，已默认带出首项`)
       : '该账号暂无可选项目'
   } catch (err) {
     const badCredentials = isCredentialsError(err)
     login.company = ''
     login.project = ''
     loginProjectOptions.value = []
+    loginIsAdmin.value = false
     loginOptionsError.value = badCredentials
     loginOptionsMessage.value = badCredentials ? CREDENTIALS_HINT : `可选项目加载失败：${(err as Error).message}`
   }
@@ -113,12 +124,13 @@ watch(() => [login.username, login.password], () => {
   optionsTimer = setTimeout(() => { void loadLoginProjects() }, 300)
 })
 watch(() => login.company, () => {
+  if (loginIsAdmin.value) { login.project = ''; return }
   const list = filteredLoginProjects.value
   if (login.project && list.some((p) => p.code === login.project)) return
   login.project = list.length ? String(list[0].code || '') : ''
 })
 function onLoginProjectChange(): void {
-  if (!login.company && login.project) {
+  if (!loginIsAdmin.value && !login.company && login.project) {
     const selected = loginProjectOptions.value.find((p) => p.code === login.project)
     if (selected?.company_name) login.company = String(selected.company_name).trim()
   }

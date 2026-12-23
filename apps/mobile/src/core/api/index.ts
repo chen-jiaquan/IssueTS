@@ -52,6 +52,13 @@ export interface LoginResult {
   idleTimeoutMinutes?: number
 }
 
+// POST /api/auth/login-projects：新后端返回 { is_admin, projects }，兼容旧后端项目数组。
+export interface LoginProjectsPayload {
+  is_admin?: boolean
+  projects?: Project[]
+}
+export type LoginProjectsResult = LoginProjectsPayload | Project[]
+
 export interface RegistrationInput {
   name: string
   password: string
@@ -89,7 +96,9 @@ const mock = {
       mustChangePassword: false,
     }
   },
-  async loginProjects(_input: { username: string; password: string }): Promise<Project[]> { return [] },
+  async loginProjects(_input: { username: string; password: string }): Promise<LoginProjectsResult> {
+    return { is_admin: false, projects: [] }
+  },
   async me(): Promise<CurrentUser> { return {} as CurrentUser },
   async changePassword(_input: { old_password: string; new_password: string }): Promise<{ mustChangePassword: boolean }> {
     return { mustChangePassword: false }
@@ -148,10 +157,10 @@ export const api = {
     ? mock.login(input)
     : request<LoginResult>('/auth/login', { method: 'POST', body: input, auth: false }),
 
-  // POST /api/auth/login-projects —— 校验账号密码后返回可见项目。
-  loginProjects: (input: { username: string; password: string }): Promise<Project[]> => USE_MOCK
+  // POST /api/auth/login-projects —— 校验账号密码后返回可见项目及是否管理员。
+  loginProjects: (input: { username: string; password: string }): Promise<LoginProjectsResult> => USE_MOCK
     ? mock.loginProjects(input)
-    : request<Project[]>('/auth/login-projects', { method: 'POST', body: input, auth: false }),
+    : request<LoginProjectsResult>('/auth/login-projects', { method: 'POST', body: input, auth: false }),
 
   // GET /api/auth/me
   me: (): Promise<CurrentUser> => USE_MOCK
