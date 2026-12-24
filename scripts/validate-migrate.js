@@ -129,9 +129,11 @@ if (failures.length === 0) {
   if (!home.includes('api.summary(query)') || !home.includes('api.homeAlerts(query)')) {
     failures.push('首页统计口径未传入 KPI/预警接口')
   }
-  if (!navigation.includes('manualTodoId') || !todo.includes('manualTodoId') || !home.includes('manualTodoId')) {
+  if (!navigation.includes('manualTodoId') || !todo.includes('manualTodoId')) {
     failures.push('手工待办未使用聚合行 ref/ref_no 作为编号')
   }
+  // 首页已去掉「待办事项」区块，手工待办编号操作仅保留在待办页签。
+  if (home.includes('manualTodoId')) failures.push('首页仍包含待办事项的手工待办编号逻辑')
   if (!todo.includes('row.title') || !home.includes('row.title')) {
     failures.push('聚合待办未回退显示后端 title 字段')
   }
@@ -180,9 +182,12 @@ if (failures.length === 0) {
     }
   }
 
-  // 面板功能点。
-  for (const token of ['listProjects', 'homeAlerts', 'listNotices', 'listAggregatedTodos', 'toggleMeetingFlag']) {
+  // 面板功能点：首页保留 KPI/预警/通知公告/会议看板，不再加载与展示首页「待办事项」。
+  for (const token of ['listProjects', 'homeAlerts', 'listNotices', 'listTodos', 'toggleMeetingFlag']) {
     if (!home.includes(token)) failures.push(`HomePanel 缺少：${token}`)
+  }
+  for (const token of ['待办事项', 'loadTodos', 'listAggregatedTodos', 'createManualTodo', '新增手工待办', 'todoGroups']) {
+    if (home.includes(token)) failures.push(`HomePanel 仍残留首页待办事项：${token}`)
   }
   for (const token of ['listAggregatedTodos', 'createTodo', 'updateTodo', 'owner_code', 'start_date', 'meeting_board', 'DASH_TODO']) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少：${token}`)

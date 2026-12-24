@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// 首页工作台（手机端）：KPI / 统计页签 / 预警 / 通知公告 / 聚合待办 / 会议看板标记。
+// 首页工作台（手机端）：KPI / 统计页签 / 预警 / 通知公告 / 会议看板标记。
 // 窄屏适配：卡片 + 折叠面板 + 横向滚动页签，不使用宽表格。
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, extendedApi, tokens } from '../../core/api'
 import type { MobileNavigationRequest } from '../../core/navigation'
-import { manualTodoId, todoTargetId } from '../../core/navigation'
+import { todoTargetId } from '../../core/navigation'
 import { platform } from '../../platform'
 import type { AggregatedTodo, DictRecord, HomeAlert, HomeSummary, Issue, Notice, Plan, Project } from '../../core/dto'
 
@@ -21,13 +21,11 @@ const STAT_TABS: { key: StatTab; label: string }[] = [
 ]
 const PLAN_STATUS_ORDER = ['未开始', '进行中', '已解决', '暂停', '关闭']
 const PLAN_DONE_STATUSES = ['已解决', '关闭']
-const TODO_TYPES: TodoType[] = ['问题', '计划', '手工']
 const LEVELS: { key: HomeAlert['level']; label: string }[] = [
   { key: 'high', label: '高' },
   { key: 'mid', label: '中' },
   { key: 'low', label: '低' },
 ]
-const PRIOS: NonNullable<AggregatedTodo['prio']>[] = ['C', 'H', 'M', 'L']
 
 const message = ref('')
 function note(text: string): void {
@@ -78,18 +76,6 @@ const noticeFormOpen = ref(false)
 const noticeEditingId = ref<string | number | null>(null)
 const noticeForm = reactive({ title: '', content: '', type: '' })
 
-// 聚合待办
-const todos = ref<AggregatedTodo[]>([])
-const todoTab = ref<TodoType>('手工')
-const todoFormOpen = ref(false)
-const todoForm = reactive({
-  text: '',
-  projects: '',
-  owner: '',
-  due: '',
-  prio: 'M' as NonNullable<AggregatedTodo['prio']>,
-})
-
 function dictName(d: DictRecord): string {
   const v = d.name ?? d.label ?? d.code ?? d.key ?? d.value ?? d.id
   return v === undefined || v === null ? '' : String(v)
@@ -128,15 +114,6 @@ const alertGroups = computed(() => LEVELS.map((l) => ({
   items: alerts.value.filter((a) => a.level === l.key
     && (!filter.project || !a.project || a.project === filter.project)),
 })).filter((g) => g.items.length))
-
-const todoGroups = computed(() => {
-  const groups: Record<TodoType, AggregatedTodo[]> = { 问题: [], 计划: [], 手工: [] }
-  for (const row of todos.value) {
-    const type: TodoType = row.type === '问题' || row.type === '计划' ? row.type : '手工'
-    if (inScope(row)) groups[type].push(row)
-  }
-  return groups
-})
 
 function meetingTarget(row: AggregatedTodo): { kind: MeetingKind; id: string | number } | null {
   const type: TodoType = row.type === '问题' || row.type === '计划' ? row.type : '手工'
@@ -204,15 +181,6 @@ async function loadNoticeTypes(): Promise<void> {
     fail('通知类型加载', e)
   }
 }
-async function loadTodos(): Promise<void> {
-  try {
-    const query = filter.project ? { project: filter.project } : {}
-    const list = await extendedApi.listAggregatedTodos(query)
-    todos.value = Array.isArray(list) ? list : []
-  } catch (e) {
-    fail('待办加载', e)
-  }
-}
 async function loadPlans(): Promise<void> {
   try {
     const query = filter.project ? { project: filter.project } : {}
@@ -229,7 +197,7 @@ async function loadPlans(): Promise<void> {
   }
 }
 async function reloadAll(): Promise<void> {
-  await Promise.all([loadStats(), loadNotices(), loadTodos(), loadPlans()])
+  await Promise.all([loadStats(), loadNotices(), loadPlans()])
   note('数据已刷新')
 }
 function resetProject(): void {
@@ -256,22 +224,15 @@ function openAlert(a: HomeAlert): void {
   emit('navigate', { kind, id, text: a.text })
   note(`已跳转到${kind === 'plan' ? '计划' : '问题'} ${id ?? '-'}（${a.project || '未指定项目'}）`)
 }
-function openTodo(row: AggregatedTodo): void {
-  if (row.type === '手工') {
-    note('手工待办请在待办页签编辑')
-    return
-  }
-  const kind: MobileNavigationRequest['kind'] = row.type === '问题' ? 'issue' : 'plan'
-  const id = todoTargetId(row, row.type === '问题' ? '问题' : '计划')
-  emit('navigate', { kind, id, text: row.text || row.desc || row.title || row.ref_no || '' })
-  note(`已跳转到${row.type} ${id ?? '-'}`)
-}
 function openMeeting(kind: MeetingKind, row: AggregatedTodo): void {
   if (kind === 'todo') {
     note('手工会议事项请在待办页签编辑')
     return
   }
-  openTodo(row)
+  const type = kind === 'issue' ? '问题' : '计划'
+  const id = todoTargetId(row, type)
+  emit('navigate', { kind, id, text: row.text || row.desc || row.title || row.ref_no || '' })
+  note(`已跳转到${type} ${id ?? '-'}`)
 }
 
 // ---------- 通知公告 ----------
@@ -319,62 +280,7 @@ async function removeNotice(row: Notice): Promise<void> {
   }
 }
 
-// ---------- 待办 ----------
-function onDoneChange(row: AggregatedTodo, e: Event): void {
-  void toggleDone(row, (e.target as HTMLInputElement).checked)
-}
-async function toggleDone(row: AggregatedTodo, checked: boolean): Promise<void> {
-  const id = manualTodoId(row)
-  if (id === undefined || id === null) {
-    note('该待办缺少编号，无法更新完成状态')
-    return
-  }
-  try {
-    await extendedApi.updateTodo(id, { ...row, done: checked })
-    note(checked ? '已标记完成' : '已取消完成')
-    await loadTodos()
-  } catch (e) {
-    fail('待办更新', e)
-  }
-}
-function openTodoForm(): void {
-  const d = new Date()
-  const p = (n: number) => String(n).padStart(2, '0')
-  todoForm.text = ''
-  todoForm.projects = filter.project
-  todoForm.owner = ''
-  todoForm.due = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
-  todoForm.prio = 'M'
-  todoFormOpen.value = true
-}
-async function createManualTodo(): Promise<void> {
-  if (!todoForm.text.trim()) {
-    note('待办内容必填')
-    return
-  }
-  if (!todoForm.due) {
-    note('截止日期必填，否则聚合待办不展示该记录')
-    return
-  }
-  try {
-    const body: Partial<AggregatedTodo> = {
-      type: '手工',
-      text: todoForm.text.trim(),
-      projects: todoForm.projects.split(/[,，、]/).map((s) => s.trim()).filter(Boolean),
-      owner: todoForm.owner.trim() || undefined,
-      due: todoForm.due || undefined,
-      prio: todoForm.prio,
-      done: false,
-      meeting_board: false,
-    }
-    await extendedApi.createTodo(body)
-    note('手工待办已新增')
-    todoFormOpen.value = false
-    await loadTodos()
-  } catch (e) {
-    fail('待办新增', e)
-  }
-}
+// ---------- 会议看板标记 ----------
 function onMeetingChange(row: AggregatedTodo, e: Event): void {
   void toggleMeeting(row, (e.target as HTMLInputElement).checked)
 }
@@ -388,7 +294,7 @@ async function toggleMeeting(row: AggregatedTodo, checked: boolean): Promise<voi
     await extendedApi.toggleMeetingFlag(target.kind, target.id, checked)
     row.meeting_board = checked
     note(checked ? '已加入会议看板' : '已移出会议看板')
-    if (statTab.value === 'meeting') await loadTodos()
+    if (statTab.value === 'meeting') await loadPlans()
   } catch (e) {
     fail('会议看板标记更新', e)
   }
@@ -466,9 +372,9 @@ onMounted(() => {
     </div>
 
     <div v-show="statTab === 'meeting'" class="m6-stat">
-      <p v-if="!meetingItems.length" class="m2-empty">暂无标记为会议看板的事项（可在下方待办中开启标记）。</p>
+      <p v-if="!meetingItems.length" class="m2-empty">暂无标记为会议看板的事项。</p>
       <div v-for="item in meetingItems" :key="`${item.kind}-${item.row.id ?? item.row.seq ?? item.row.plan_id}`" class="m6-card">
-        <div class="m6-card-main">{{ item.row.text || item.row.desc || field(item.row, 'title') || '未命名事项' }}</div>
+        <div class="m6-card-main">{{ item.row.text || item.row.desc || item.row.title || field(item.row, 'title') || '未命名事项' }}</div>
         <div class="m6-card-meta">{{ item.type }} · {{ item.row.project || '全员' }} · 负责人 {{ item.row.owner || '—' }}</div>
         <label class="m6-switch">会议看板
           <input type="checkbox" :checked="!!item.row.meeting_board" @change="onMeetingChange(item.row, $event)">
@@ -517,55 +423,6 @@ onMounted(() => {
       </div>
     </details>
 
-    <!-- 待办事项：按 问题/计划/手工 分类 -->
-    <details class="m6-fold" open>
-      <summary>待办事项（{{ todos.length }}）</summary>
-      <div class="m6-tabs m6-scroll-x">
-        <button
-          v-for="t in TODO_TYPES"
-          :key="t"
-          class="m6-tab"
-          :class="{ 'm6-tab--active': todoTab === t }"
-          @click="todoTab = t"
-        >{{ t }}（{{ todoGroups[t].length }}）</button>
-      </div>
-      <div class="m2-actions">
-        <button @click="openTodoForm">新增手工待办</button>
-      </div>
-      <div v-if="todoFormOpen" class="m2-detail">
-        <label>内容<input v-model="todoForm.text" maxlength="512" placeholder="请输入待办内容" /></label>
-        <label>项目<input v-model="todoForm.projects" placeholder="多个项目用逗号分隔，留空为全员" /></label>
-        <label>负责人<input v-model="todoForm.owner" placeholder="选填" /></label>
-        <label>截止日期<input v-model="todoForm.due" type="date" required /></label>
-        <label>优先级
-          <select v-model="todoForm.prio">
-            <option v-for="p in PRIOS" :key="p" :value="p">{{ p }}</option>
-          </select>
-        </label>
-        <div class="m2-actions">
-          <button @click="createManualTodo">保存</button>
-          <button @click="todoFormOpen = false">取消</button>
-        </div>
-      </div>
-      <p v-if="!todoGroups[todoTab].length" class="m2-empty">暂无{{ todoTab }}待办（演示数据为空）。</p>
-      <div v-for="(row, i) in todoGroups[todoTab]" :key="row.id ?? i" class="m6-card" :class="{ 'm6-card--done': row.done }">
-        <div class="m6-card-main">{{ row.text || row.desc || row.title || row.ref_no || '未命名待办' }}</div>
-        <div class="m6-card-meta">
-          {{ projectsOf(row).join('、') || '全员' }} · 负责人 {{ row.owner || '—' }}
-          <template v-if="row.due"> · 截止 {{ field(row, 'due') }}</template>
-          <template v-if="row.prio"> · {{ row.prio }}</template>
-        </div>
-        <div class="m6-card-ops">
-          <button class="m6-link" @click="openTodo(row)">查看</button>
-          <label v-if="todoTab === '手工'" class="m6-switch">完成
-            <input type="checkbox" :checked="!!row.done" @change="onDoneChange(row, $event)">
-          </label>
-          <label class="m6-switch">会议看板
-            <input type="checkbox" :checked="!!row.meeting_board" @change="onMeetingChange(row, $event)">
-          </label>
-        </div>
-      </div>
-    </details>
   </div>
 </template>
 
@@ -597,7 +454,6 @@ onMounted(() => {
 .m6-alert-group { margin: 6px 0; }
 .m6-group-title { font-size: 12px; color: var(--muted, #6b7280); margin: 6px 0; }
 .m6-card { border: 1px solid var(--border, #e5e7eb); border-radius: 6px; padding: 8px; margin-bottom: 6px; background: var(--surface, #fff); }
-.m6-card--done { opacity: .6; }
 .m6-card-main { font-size: 13px; line-height: 1.5; }
 .m6-card-meta { font-size: 12px; color: var(--muted, #6b7280); margin-top: 2px; line-height: 1.5; }
 .m6-card-ops { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; }
