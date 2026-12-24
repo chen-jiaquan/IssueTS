@@ -1,5 +1,12 @@
-/* 登录页样式沿用 app.wxss 通用类，补充公司/项目下拉布局 */
+/* 登录页样式沿用 app.wxss 通用类，补充模式切换、表单与强制改密布局 */
+.tabs { display: flex; background: #fff; border: 1rpx solid #e5e7eb; border-radius: 12rpx; overflow: hidden; margin-bottom: 20rpx; }
+.tab { flex: 1; text-align: center; padding: 20rpx 0; font-size: 28rpx; color: #6b7280; }
+.tab-on { background: #2563eb; color: #fff; font-weight: 600; }
 .field { margin-top: 16rpx; }
 .field-label { font-size: 24rpx; color: #6b7280; margin-bottom: 8rpx; }
 .picker { border: 1rpx solid #d1d5db; border-radius: 8rpx; padding: 16rpx; background: #fff; font-size: 28rpx; }
+.steps { font-size: 26rpx; font-weight: 600; color: #2563eb; margin-bottom: 12rpx; }
+.summary-row { display: flex; padding: 10rpx 0; border-bottom: 1rpx solid #eef0f3; font-size: 26rpx; }
+.summary-label { min-width: 160rpx; color: #6b7280; }
+.pwd-card { border: 2rpx solid #f59e0b; }
 .msg-error { color: #dc2626; font-size: 26rpx; font-weight: 600; }

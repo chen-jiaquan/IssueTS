@@ -15,6 +15,14 @@ const TABS = [
 const PLAN_STATUS_ORDER = ['未开始', '进行中', '已解决', '暂停', '关闭']
 const PLAN_DONE_STATUSES = ['已解决', '关闭']
 
+function hasPerm(code) {
+  const user = app.globalData.user || {}
+  const perms = Array.isArray(user.perms) ? user.perms : []
+  const raw = user.button_permissions
+  const buttons = Array.isArray(raw) ? raw : (typeof raw === 'string' ? raw.split(',').map((s) => s.trim()) : [])
+  return perms.includes(code) || buttons.includes(code)
+}
+
 function planSummaryOf(rows) {
   // 与网页端 HomeView 口径一致：父级由下级汇总，计数与状态只取末级计划。
   const leaf = (Array.isArray(rows) ? rows : []).filter((row) => !row.has_children)
@@ -72,15 +80,29 @@ Page({
     apiBase: '',
     message: '',
     projectMessage: '',
+    // 通知公告
+    notices: [],
+    visibleNotices: [],
+    noticeTypes: ['全部'],
+    noticeTypeIndex: 0,
+    noticeOpen: true,
+    noticeMessage: '',
+    canEditNotice: false,
+    noticeFormOpen: false,
+    noticeEditingId: null,
+    noticeForm: { title: '', content: '', type: '' },
   },
   onShow() {
     this.setData({
       hasToken: !!getToken(),
       loginProject: app.globalData.loginProject || '',
       apiBase: app.globalData.apiBase,
+      canEditNotice: hasPerm('DASH_NOTICE'),
     })
     this.loadProjects()
     this.loadAll()
+    this.loadNoticeTypes()
+    this.loadNotices()
   },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }) },
   goPlans() { wx.switchTab({ url: '/pages/plan/plan' }) },
@@ -112,11 +134,13 @@ Page({
   onProject(e) {
     this.setData({ projectIndex: Number(e.detail.value) })
     this.loadAll()
+    this.loadNotices()
   },
   resetProject() {
     const index = this.data.projects.findIndex((item) => item.code === (app.globalData.loginProject || ''))
     this.setData({ projectIndex: index >= 0 ? index : 0 })
     this.loadAll()
+    this.loadNotices()
   },
   selectedProject() {
     const item = this.data.projects[this.data.projectIndex]
@@ -169,6 +193,115 @@ Page({
       })
     }).catch((err) => {
       this.setData({ message: `加载失败：${err.message}` })
+    })
+  },
+
+  // ---------- 通知公告 ----------
+  loadNoticeTypes() {
+    if (!getToken()) return
+    request('/archives/notice-types').then((list) => {
+      const names = (Array.isArray(list) ? list : [])
+        .map((item) => String(item && (item.name || item.label || item.code || '')).trim())
+        .filter(Boolean)
+      this.setData({ noticeTypes: ['全部'].concat([...new Set(names)]) })
+    }).catch(() => { /* 字典不可用时仍按通知自带类型过滤 */ })
+  },
+  loadNotices() {
+    if (!getToken()) {
+      this.setData({ notices: [], visibleNotices: [], noticeMessage: '请先登录后再加载通知公告' })
+      return
+    }
+    request('/notices', { query: { project: this.selectedProject() } }).then((list) => {
+      const notices = Array.isArray(list) ? list : []
+      const currentTypes = this.data.noticeTypes.filter((t) => t && t !== '全部')
+      const types = ['全部'].concat([...new Set(currentTypes.concat(notices.map((n) => String(n.type || '未分类'))))])
+      this.setData({ notices, noticeTypes: types, noticeMessage: '' })
+      this.applyNotices()
+    }).catch((err) => {
+      this.setData({ notices: [], visibleNotices: [], noticeMessage: `通知公告加载失败：${err.message}` })
+    })
+  },
+  applyNotices() {
+    const project = this.selectedProject()
+    const type = this.data.noticeTypes[this.data.noticeTypeIndex] || '全部'
+    const visibleNotices = this.data.notices.filter((n) => {
+      const ps = Array.isArray(n.projects) ? n.projects : (n.project ? [n.project] : [])
+      if (project && ps.length && !ps.includes(project)) return false
+      return type === '全部' || (n.type || '未分类') === type
+    })
+    this.setData({ visibleNotices })
+  },
+  toggleNoticeOpen() {
+    this.setData({ noticeOpen: !this.data.noticeOpen })
+  },
+  onNoticeType(e) {
+    this.setData({ noticeTypeIndex: Number(e.detail.value) })
+    this.applyNotices()
+  },
+  openNoticeForm(e) {
+    if (!this.data.canEditNotice) {
+      wx.showToast({ title: '无通知编辑权限', icon: 'none' })
+      return
+    }
+    const row = e && e.currentTarget && e.currentTarget.dataset.notice
+    this.setData({
+      noticeFormOpen: true,
+      noticeEditingId: row && row.id ? row.id : null,
+      noticeForm: {
+        title: row && row.title ? row.title : '',
+        content: row && row.content ? row.content : '',
+        type: row && row.type ? row.type : '',
+      },
+    })
+  },
+  closeNoticeForm() {
+    this.setData({ noticeFormOpen: false })
+  },
+  onNoticeField(e) {
+    this.setData({ [`noticeForm.${e.currentTarget.dataset.field}`]: e.detail.value })
+  },
+  onNoticeTypePicker(e) {
+    const index = Number(e.detail.value)
+    const types = this.data.noticeTypes
+    const value = types[index] === '全部' ? '' : types[index]
+    this.setData({ [`noticeForm.type`]: value })
+  },
+  saveNotice() {
+    const form = this.data.noticeForm
+    if (!String(form.title || '').trim()) { wx.showToast({ title: '标题必填', icon: 'none' }); return }
+    const body = {
+      title: String(form.title).trim(),
+      content: form.content || '',
+      type: form.type || undefined,
+    }
+    const editingId = this.data.noticeEditingId
+    const req = editingId
+      ? request(`/notices/${encodeURIComponent(editingId)}`, { method: 'PUT', data: body })
+      : request('/notices', { method: 'POST', data: body })
+    req.then(() => {
+      this.setData({ noticeFormOpen: false, noticeMessage: '通知已保存' })
+      wx.showToast({ title: '通知已保存', icon: 'success' })
+      this.loadNotices()
+    }).catch((err) => {
+      this.setData({ noticeMessage: `通知保存失败：${err.message}` })
+    })
+  },
+  removeNotice(e) {
+    const row = e && e.currentTarget && e.currentTarget.dataset.notice
+    if (!this.data.canEditNotice) { wx.showToast({ title: '无通知编辑权限', icon: 'none' }); return }
+    if (!row || !row.id) { wx.showToast({ title: '该通知缺少编号，无法删除', icon: 'none' }); return }
+    wx.showModal({
+      title: '删除通知',
+      content: `确认删除「${row.title || '未命名通知'}」？`,
+      success: (res) => {
+        if (!res.confirm) return
+        request(`/notices/${encodeURIComponent(row.id)}`, { method: 'DELETE' }).then(() => {
+          wx.showToast({ title: '通知已删除', icon: 'success' })
+          this.loadNotices()
+        }).catch((err) => {
+          this.setData({ noticeMessage: `通知删除失败：${err.message}` })
+        })
+      },
     })
   },
 })

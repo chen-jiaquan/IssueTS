@@ -1,5 +1,11 @@
 <view class="container">
-  <view class="card">
+  <view class="tabs">
+    <view class="tab {{mode === 'login' ? 'tab-on' : ''}}" data-mode="login" bindtap="switchMode">登录</view>
+    <view class="tab {{mode === 'register' ? 'tab-on' : ''}}" data-mode="register" bindtap="switchMode">用户注册</view>
+    <view class="tab {{mode === 'apply' ? 'tab-on' : ''}}" data-mode="apply" bindtap="switchMode">项目申请</view>
+  </view>
+
+  <view wx:if="{{mode === 'login'}}" class="card">
     <view class="title">账号登录</view>
     <view class="msg">个人主体小程序不支持 web-view 内嵌 H5；本页通过 wx.request 直接调用现有后端 /api/auth/login。</view>
     <input class="input" placeholder="用户编码或姓名" value="{{username}}" bindinput="onUsername" />
@@ -20,6 +26,77 @@
     <button class="btn btn-block" loading="{{loading}}" bindtap="doLogin" style="margin-top:24rpx">登录</button>
     <view wx:if="{{message}}" class="sub {{messageError ? 'msg-error' : ''}}" style="margin-top:16rpx">{{message}}</view>
   </view>
+
+  <view wx:elif="{{mode === 'register'}}" class="card">
+    <view class="title">用户注册</view>
+    <view class="sub">名称、岗位、所属项目、所属公司、手机号、邮箱、密码必填；人员编码由系统自动生成，提交后进入人员档案待审核。</view>
+    <input class="input" placeholder="姓名" value="{{regName}}" data-field="regName" bindinput="onRegField" style="margin-top:16rpx" />
+    <input class="input" placeholder="登录密码（6-64 位）" password value="{{regPassword}}" data-field="regPassword" bindinput="onRegField" style="margin-top:12rpx" />
+    <view class="field">
+      <view class="field-label">岗位</view>
+      <picker mode="selector" range="{{roleOptions}}" range-key="label" value="{{roleIndex}}" bindchange="onRegRole">
+        <view class="picker">{{roleOptions[roleIndex].label || '请选择岗位'}}</view>
+      </picker>
+    </view>
+    <view class="field">
+      <view class="field-label">所属项目</view>
+      <picker mode="selector" range="{{regProjectOptions}}" range-key="label" value="{{regProjectIndex}}" bindchange="onRegProject">
+        <view class="picker">{{regProjectOptions[regProjectIndex].label || '请选择所属项目'}}</view>
+      </picker>
+    </view>
+    <input class="input" placeholder="所属公司（按项目自动带出，可修改）" value="{{regCompany}}" data-field="regCompany" bindinput="onRegField" style="margin-top:12rpx" />
+    <input class="input" placeholder="所属组（选填）" value="{{regGroup}}" data-field="regGroup" bindinput="onRegField" style="margin-top:12rpx" />
+    <input class="input" placeholder="手机号" value="{{regPhone}}" data-field="regPhone" bindinput="onRegField" style="margin-top:12rpx" />
+    <input class="input" placeholder="邮箱" value="{{regEmail}}" data-field="regEmail" bindinput="onRegField" style="margin-top:12rpx" />
+    <button class="btn btn-block" loading="{{regLoading}}" bindtap="doRegister" style="margin-top:24rpx">提交注册</button>
+  </view>
+
+  <view wx:elif="{{mode === 'apply'}}" class="card">
+    <view class="title">项目申请</view>
+    <view class="steps">步骤 {{applyStep + 1}} / 3：{{applyStep === 0 ? '项目信息' : (applyStep === 1 ? '负责人信息' : '确认提交')}}</view>
+    <view wx:if="{{applyStep === 0}}">
+      <view class="sub">项目编码提交后按系统编码规则自动生成；提交后项目档案标记为“申请中”，管理员审核通过后生效。</view>
+      <input class="input" placeholder="项目名称" value="{{applyName}}" data-field="applyName" bindinput="onApplyField" style="margin-top:16rpx" />
+      <input class="input" placeholder="公司名称" value="{{applyCompany}}" data-field="applyCompany" bindinput="onApplyField" style="margin-top:12rpx" />
+      <input class="input" placeholder="申请时间（YYYY-MM-DDTHH:mm:ss）" value="{{applyAt}}" data-field="applyAt" bindinput="onApplyField" style="margin-top:12rpx" />
+    </view>
+    <view wx:elif="{{applyStep === 1}}">
+      <view class="sub">请填写项目负责人信息，人员编码由系统自动生成。</view>
+      <input class="input" placeholder="项目经理姓名" value="{{applyManagerName}}" data-field="applyManagerName" bindinput="onApplyField" style="margin-top:16rpx" />
+      <input class="input" placeholder="登录密码（6-64 位）" password value="{{applyPassword}}" data-field="applyPassword" bindinput="onApplyField" style="margin-top:12rpx" />
+      <input class="input" placeholder="手机号" value="{{applyManagerPhone}}" data-field="applyManagerPhone" bindinput="onApplyField" style="margin-top:12rpx" />
+      <input class="input" placeholder="邮箱" value="{{applyManagerEmail}}" data-field="applyManagerEmail" bindinput="onApplyField" style="margin-top:12rpx" />
+    </view>
+    <view wx:else>
+      <view class="summary-row"><text class="summary-label">项目名称</text><text>{{applyName}}</text></view>
+      <view class="summary-row"><text class="summary-label">公司名称</text><text>{{applyCompany}}</text></view>
+      <view class="summary-row"><text class="summary-label">申请时间</text><text>{{applyAt}}</text></view>
+      <view class="summary-row"><text class="summary-label">项目经理</text><text>{{applyManagerName}}（编码自动生成）</text></view>
+      <view class="summary-row"><text class="summary-label">登录密码</text><text>已设置</text></view>
+      <view class="summary-row"><text class="summary-label">手机号</text><text>{{applyManagerPhone}}</text></view>
+      <view class="summary-row"><text class="summary-label">邮箱</text><text>{{applyManagerEmail}}</text></view>
+    </view>
+    <view class="row" style="margin-top:20rpx">
+      <button wx:if="{{applyStep > 0}}" class="btn btn-secondary" bindtap="prevApplyStep">上一步</button>
+      <button wx:if="{{applyStep < 2}}" class="btn" bindtap="nextApplyStep">下一步</button>
+      <button wx:else class="btn" loading="{{applyLoading}}" bindtap="submitApply">提交</button>
+    </view>
+  </view>
+
+  <view wx:if="{{message && mode !== 'login'}}" class="card">
+    <view class="sub {{messageError ? 'msg-error' : ''}}">{{message}}</view>
+  </view>
+
+  <view wx:if="{{needChangePwd}}" class="card pwd-card">
+    <view class="title">首次登录请修改初始密码</view>
+    <view class="msg">为保障账号安全，请先设置自己的密码后再使用系统；取消将返回登录页，下次登录仍会提示修改。</view>
+    <input class="input" placeholder="原密码" password value="{{changeOldPassword}}" data-field="changeOldPassword" bindinput="onChangePwdField" />
+    <input class="input" placeholder="新密码（6-64 位）" password value="{{changeNewPassword}}" data-field="changeNewPassword" bindinput="onChangePwdField" style="margin-top:12rpx" />
+    <input class="input" placeholder="确认新密码" password value="{{changeConfirmPassword}}" data-field="changeConfirmPassword" bindinput="onChangePwdField" style="margin-top:12rpx" />
+    <button class="btn btn-block" loading="{{changeLoading}}" bindtap="doChangePassword" style="margin-top:20rpx">确认修改</button>
+    <button class="btn btn-secondary btn-block" bindtap="cancelChangePassword" style="margin-top:12rpx">取消，返回登录</button>
+  </view>
+
   <view class="card">
     <view class="title">API 基址</view>
     <input class="input" placeholder="http://127.0.0.1:3000/api" value="{{apiBase}}" bindinput="onApiBase" />

@@ -7,3 +7,8 @@
 .tab-on { background: #2563eb; color: #fff; }
 .dist { margin: 12rpx 0; line-height: 1.8; }
 .dist-label { display: inline-block; min-width: 80rpx; color: #374151; font-weight: 600; font-size: 26rpx; }
+.btn-mini { padding: 8rpx 20rpx; font-size: 24rpx; }
+.notice-form { margin-top: 12rpx; padding: 16rpx; background: #f9fafb; border-radius: 8rpx; }
+.notice-form > .input { margin-bottom: 12rpx; }
+.notice-textarea { height: 140rpx; }
+.tag { margin-right: 8rpx; }

@@ -34,7 +34,12 @@ function request(path, options = {}) {
           return
         }
         if (res.statusCode < 200 || res.statusCode >= 300 || !payload || payload.code !== 0) {
-          reject(new Error((payload && payload.message) || `请求失败（${res.statusCode}）`))
+          const err = new Error((payload && payload.message) || `请求失败（${res.statusCode}）`)
+          // 保留业务错误码与 details，供登录页识别 40301 强制改密、409 会话冲突等。
+          err.code = payload && payload.code
+          err.statusCode = res.statusCode
+          err.details = payload && payload.details
+          reject(err)
           return
         }
         resolve(payload.data)

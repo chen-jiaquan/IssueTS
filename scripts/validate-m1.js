@@ -53,9 +53,26 @@ if (failures.length === 0) {
   for (const token of ['requestWithCaseFallback', "'/auth/login-projects'", 'companyOptions', 'filteredProjects', 'optionsMessage', 'companyOptions[0]', 'filteredAfter[0].code', 'filtered[0].code', '已默认带出首项', 'isAdmin', 'is_admin', '管理员可不选公司和项目', 'isCredentialsError', 'CREDENTIALS_HINT', 'wx.showToast']) {
     if (!miniLogin.includes(token)) failures.push(`小程序登录页缺少：${token}`)
   }
+  // 小程序登录页补齐注册 / 项目申请 / 40301 强制改密（与 H5/web 同契约）。
+  for (const token of ["'/registration/options'", "'/registration/duplicate'", "'/registration'", "'/project-applications'", "'/auth/change-password'", '40301', 'isMustChangePassword', 'needChangePwd', 'doRegister', 'nextApplyStep', 'submitApply', 'doChangePassword', 'cancelChangePassword', 'update_existing']) {
+    if (!miniLogin.includes(token)) failures.push(`小程序登录页缺少注册/申请/改密闭环：${token}`)
+  }
+  for (const token of ['用户注册', '项目申请', '首次登录请修改初始密码', '确认修改']) {
+    if (!miniLoginWxml.includes(token)) failures.push(`小程序登录页 WXML 缺少：${token}`)
+  }
   if (!miniLoginWxml.includes('optionsError') || !miniLoginWxml.includes('messageError')
     || !miniLoginWxml.includes('msg-error') || !miniLoginWxss.includes('.msg-error')) {
     failures.push('小程序登录页缺少密码错误醒目提示样式')
+  }
+  const miniApi = fs.readFileSync(path.join(root, 'miniprogram-app', 'utils', 'api.js'), 'utf8')
+  if (!miniApi.includes('err.code = payload && payload.code')) failures.push('小程序 request 未透传业务错误码（40301/409）')
+  const miniHome = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'index', 'index.js'), 'utf8')
+  const miniHomeWxml = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'index', 'index.wxml'), 'utf8')
+  for (const token of ["'/notices'", "'/archives/notice-types'", 'loadNotices', 'loadNoticeTypes', 'visibleNotices', 'DASH_NOTICE', 'saveNotice', 'removeNotice']) {
+    if (!miniHome.includes(token)) failures.push(`小程序首页缺少通知公告能力：${token}`)
+  }
+  if (!miniHomeWxml.includes('通知公告') || !miniHomeWxml.includes('新增通知')) {
+    failures.push('小程序首页 WXML 缺少通知公告区块')
   }
   const webLogin = fs.readFileSync(path.join(root, 'web', 'src', 'views', 'LoginView.vue'), 'utf8')
   for (const token of ['companyNames[0]', 'filteredProjectOptions.value[0].code', 'isAdminLogin', 'is_admin', '用户名或密码错误，请重新输入']) {
