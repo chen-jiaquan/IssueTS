@@ -39,7 +39,7 @@ if (failures.length === 0) {
   const dto = read('src/core/dto/index.ts')
   const auth = read('src/core/auth/index.ts')
 
-  // 缓存隔离：禁止与 web / mobile-demo 共用 .vite。
+  // 缓存隔离：禁止与 web 共用 .vite。
   if (!vite.includes("cacheDir: path.join(__dirname, 'node_modules', '.vite')")) {
     failures.push('vite.config.js 缺少独立 cacheDir')
   }

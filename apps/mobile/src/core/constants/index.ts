@@ -1,4 +1,4 @@
-// 权威常量：与 server/src/constants/issueFields.js、statDims.js 及 web/mobile-demo 对齐。
+// 权威常量：与 server/src/constants/issueFields.js、statDims.js 对齐。
 // 禁止前端自造字段/枚举；变更须以服务端为准并同步更新。
 
 export const PRIORITY_CODES = ['C', 'H', 'M', 'L'] as const
