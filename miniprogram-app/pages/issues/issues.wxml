@@ -1,0 +1,99 @@
+<view class="container">
+  <view wx:if="{{!hasToken}}" class="msg">尚未登录，请先到「登录」页登录。</view>
+  <view class="card">
+    <view class="title">问题列表</view>
+    <view class="filter-field">
+      <view class="filter-label">描述 / 方案</view>
+      <input class="input filter-input" placeholder="输入描述或方案关键字" value="{{q}}" bindinput="onQ" />
+    </view>
+    <view class="filter-field">
+      <view class="filter-label">单据编码</view>
+      <input class="input filter-input" placeholder="输入单据编码或编号" value="{{code}}" bindinput="onCode" />
+    </view>
+    <view class="row filter-pickers">
+      <picker mode="selector" range="{{projects}}" range-key="label" value="{{projectIndex}}" bindchange="onProject">
+        <view class="picker">{{projects[projectIndex].label}}</view>
+      </picker>
+      <view class="filter-multi">
+        <view class="picker" bindtap="toggleStatusDropdown">状态：{{statusLabel}}</view>
+        <view wx:if="{{statusDropdownOpen}}" class="multi-menu">
+          <view wx:for="{{statusFilterChips}}" wx:key="value" class="multi-option" data-value="{{item.value}}" bindtap="onStatusFilter">
+            <text class="multi-check">{{item.active ? '✓' : '○'}}</text>{{item.label}}
+          </view>
+          <view class="multi-clear" bindtap="clearStatusFilter">清空（全部状态）</view>
+        </view>
+      </view>
+      <view class="filter-multi">
+        <view class="picker" bindtap="togglePriorityDropdown">优先级：{{priorityLabel}}</view>
+        <view wx:if="{{priorityDropdownOpen}}" class="multi-menu">
+          <view wx:for="{{priorityFilterChips}}" wx:key="value" class="multi-option" data-value="{{item.value}}" bindtap="onPriorityFilter">
+            <text class="multi-check">{{item.active ? '✓' : '○'}}</text>{{item.value}} {{item.label}}
+          </view>
+          <view class="multi-clear" bindtap="clearPriorityFilter">清空（全部优先级）</view>
+        </view>
+      </view>
+    </view>
+    <view wx:if="{{statusDropdownOpen || priorityDropdownOpen}}" class="dropdown-mask" bindtap="closeFilterDropdowns"></view>
+    <view class="row" wx:if="{{canCreate}}">
+      <button class="btn" bindtap="openCreate">登记问题</button>
+    </view>
+    <view class="sub" style="margin-top:12rpx">{{projectMessage}}</view>
+    <view class="sub" style="margin-top:8rpx">共 {{total}} 条 · {{message}}</view>
+  </view>
+
+  <view class="card">
+    <view wx:if="{{!list.length}}" class="empty">暂无问题</view>
+    <view wx:for="{{list}}" wx:key="seq" class="list-item">
+      <view class="list-title">#{{item.seq}} {{item.code || ''}} [{{item.priority}}] {{item.desc}}</view>
+      <view class="list-meta"><text class="tag">{{item.status}}</text>{{item.owner || '未分配'}} · 日志 {{item.logs_count || 0}}</view>
+      <view class="row" style="margin-top:12rpx">
+        <button class="btn btn-mini" data-seq="{{item.seq}}" bindtap="openView">查看</button>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{formOpen}}" class="form-mask">
+    <view class="card form-dialog">
+      <view class="title">{{formMode === 'create' ? '登记问题' : formMode === 'edit' ? '编辑问题' : '查看问题'}} #{{editingSeq || ''}}</view>
+      <view wx:for="{{formFields}}" wx:key="key" class="form-field">
+        <view class="form-label">{{item.label}}{{item.required ? ' *' : ''}}</view>
+        <picker wx:if="{{item.options.length}}" mode="selector" range="{{item.options}}" range-key="label" value="{{item.optionIndex}}" data-key="{{item.key}}" data-index="{{index}}" bindchange="onFormPicker" disabled="{{formMode === 'view'}}">
+          <view class="picker">{{item.valueLabel || item.value || '请选择'}}</view>
+        </picker>
+        <switch wx:elif="{{item.type === 'boolean'}}" checked="{{item.value}}" data-key="{{item.key}}" data-index="{{index}}" bindchange="onFormSwitch" disabled="{{formMode === 'view'}}" />
+        <textarea wx:elif="{{item.key === 'desc' || item.key === 'solution' || item.type === 'textarea'}}" class="input" value="{{item.value}}" data-key="{{item.key}}" data-index="{{index}}" bindinput="onFormInput" disabled="{{formMode === 'view'}}" placeholder=" " />
+        <input wx:else class="input" value="{{item.value}}" data-key="{{item.key}}" data-index="{{index}}" bindinput="onFormInput" disabled="{{formMode === 'view'}}" placeholder=" " />
+      </view>
+      <view class="form-field">
+        <view class="form-label">跟踪记录（{{formTrack.length}}）</view>
+        <view wx:if="{{formTrack.length}}" class="track-list">
+          <view wx:for="{{formTrack}}" wx:for-item="tr" wx:for-index="ti" wx:key="ti" class="track-row">
+            <text class="track-date">{{tr.date}}</text>
+            <text class="track-text">{{tr.text}}</text>
+            <text wx:if="{{tr.by}}" class="track-by">— {{tr.by}}</text>
+            <block wx:if="{{formMode === 'edit'}}">
+              <button class="btn btn-mini" data-index="{{ti}}" bindtap="editTrackRecord">修改</button>
+              <button class="btn btn-secondary btn-mini" data-index="{{ti}}" bindtap="removeTrackRecord">删除</button>
+            </block>
+          </view>
+        </view>
+        <view wx:else class="sub">{{formMode === 'edit' ? '暂无跟踪记录，可在下方添加' : '暂无跟踪记录'}}</view>
+        <block wx:if="{{formMode === 'edit'}}">
+          <input class="input" value="{{trackDraft.date}}" placeholder="日期 YYYY-MM-DD" bindinput="onTrackDate" />
+          <input class="input" value="{{trackDraft.text}}" placeholder="填写本次跟踪记录..." bindinput="onTrackText" />
+          <input class="input" value="{{trackDraft.by}}" placeholder="记录人" bindinput="onTrackBy" />
+          <view class="row" style="margin-top:8rpx">
+            <button class="btn" bindtap="addTrackRecord">{{trackEditIndex >= 0 ? '保存修改' : '添加跟踪记录'}}</button>
+            <button wx:if="{{trackEditIndex >= 0}}" class="btn btn-secondary" bindtap="cancelTrackEdit">取消修改</button>
+          </view>
+        </block>
+      </view>
+      <view class="row" style="margin-top:16rpx">
+        <button wx:if="{{formMode !== 'view'}}" class="btn" bindtap="saveForm">保存</button>
+        <button wx:if="{{formMode === 'view' && canEdit}}" class="btn" bindtap="switchToEdit">编辑</button>
+        <button class="btn btn-secondary" bindtap="closeForm">关闭</button>
+      </view>
+      <view class="sub" style="margin-top:12rpx">{{formMessage}}</view>
+    </view>
+  </view>
+</view>

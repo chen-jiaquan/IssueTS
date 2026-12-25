@@ -35,11 +35,19 @@ npm run dev:web      # 前端 http://localhost:5173（/api 代理到 3000）
 
 验证：浏览器打开 `http://localhost:5173`，首页卡片的 `/health` 返回 `db: up` 即服务连通。
 
+### 移动端正式工程（H5 / Android / 微信小程序）
+
+正式 H5 工程在 `apps/mobile/`，`npm run dev:mobile` 默认以 Mock 模式启动（5175），仅用于无后端验布局；连接真实后端时用 `VITE_MOBILE_USE_MOCK=false MOBILE_API_TARGET=http://127.0.0.1:3000` 启动，字段口径以 `docs/API契约.md` 与 `docs/数据模型.md` 为准。
+
+0.8/0.5a 原型目录 `web/mobile-demo/` 已归档移除，历史验收记录见 `docs/移动端_Demo与0.5a验证记录.md`；后续执行步骤见 `docs/移动端分阶段执行计划.md`。
+
 ## 常用命令
 
 | 命令 | 说明 |
 |---|---|
 | `npm run dev:server` / `dev:web` | 分别启动后端/前端开发服务 |
+| `npm run dev:mobile` / `build:mobile` | 启动（5175）/ 构建正式移动端 H5 工程 |
+| `npm run validate:mobile` / `validate:m1` / `validate:m234` / `validate:migrate` | 移动端工程骨架与功能迁移校验 |
 | `npm run migrate` / `seed` | 执行数据库迁移 / 种子（生产受 `SEED_ON_BOOT` 控制） |
 | `./deploy/scripts/install.sh` | Docker 一键安装与首次初始化（详见 `docs/首次安装与初始化.md`） |
 | `npm run build` | 前端构建 → `public/`（后端同进程托管） |

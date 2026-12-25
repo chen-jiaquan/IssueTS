@@ -16,6 +16,13 @@ server/dist/
 public/
 *.tsbuildinfo
 
+# ============ Android 验证壳（Gradle 产物/缓存） ============
+.gradle/
+local.properties
+apps/mobile/android-wrapper/app/build/
+apps/mobile/android-wrapper/build/
+apps/mobile/android-wrapper/app/src/main/assets/
+
 # ============ 运行时数据（数据库/上传/日志） ============
 server/license
 pgdata/
@@ -39,10 +46,16 @@ issue-tracker-linux*/
 issue-tracker-macos*/
 *.zip
 
+# ============ 微信小程序本地配置（真实 AppID 绝不入库） ============
+miniprogram-app/project.config.json
+miniprogram-app/project.private.config.json
+
 # ============ IDE / 系统 ============
 .idea/
 .vscode/
 !.vscode/extensions.json
+# CodeBuddy 本机运行态与调试日志（PID/端口/日志，非源码，保留本机不入库）
+.codebuddy/
 Thumbs.db
 .DS_Store
 

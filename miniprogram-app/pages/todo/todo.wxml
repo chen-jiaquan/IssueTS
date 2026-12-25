@@ -1,0 +1,110 @@
+<view class="container">
+  <view wx:if="{{!hasToken}}" class="msg">尚未登录，请到「我的」页登录。</view>
+  <view class="card">
+    <view class="title">待办聚合</view>
+    <view class="row">
+      <picker mode="selector" range="{{projects}}" range-key="label" value="{{projectIndex}}" bindchange="onProject">
+        <view class="picker">项目：{{projects[projectIndex].label}}</view>
+      </picker>
+      <input class="input" value="{{code}}" bindinput="onCode" placeholder="编号" />
+    </view>
+    <view class="row" style="margin-top:12rpx">
+      <picker mode="selector" range="{{owners}}" range-key="label" value="{{ownerIndex}}" bindchange="onOwner">
+        <view class="picker">负责人：{{owners[ownerIndex].label}}</view>
+      </picker>
+    </view>
+    <view class="filter-types" style="margin-top:12rpx">
+      <view class="form-label">待办类型（可多选，不选为全部）</view>
+      <view class="chips">
+        <button wx:for="{{typeChips}}" wx:key="value" class="chip {{item.active ? 'chip--active' : ''}}" data-value="{{item.value}}" bindtap="onFilterType">{{item.label}}</button>
+      </view>
+    </view>
+    <view wx:if="{{canEditTodo}}" class="row" style="margin-top:12rpx">
+      <button class="btn" bindtap="openCreate">新增手工待办</button>
+    </view>
+    <view class="sub" style="margin-top:12rpx">{{optionMessage}}</view>
+    <view class="sub" style="margin-top:12rpx">共 {{totalCount}} 条 · {{message}}</view>
+  </view>
+
+  <view class="card">
+    <view wx:if="{{!visibleTodos.length}}" class="empty">暂无待办</view>
+    <view wx:for="{{visibleTodos}}" wx:key="index" class="list-item">
+      <view class="list-title">编号 {{item.displayCode}} {{item.title || item.text || '未命名待办'}}</view>
+      <view class="list-meta"><text class="tag">{{item.type || '手工'}}</text>{{item.owner || '未分配'}} · 截止 {{item.due_date || item.due || '—'}}<text wx:if="{{item.meeting_board}}"> · 会议看板</text></view>
+      <view class="row" style="margin-top:12rpx">
+        <button class="btn btn-mini" data-row="{{item}}" data-index="{{index}}" bindtap="viewRecord">查看</button>
+      </view>
+      <view wx:if="{{detailIndex === index}}" class="todo-detail">
+        <view class="sub">编号：{{item.displayCode}} · 类型：{{item.type || '手工'}} · 优先级：{{item.prio || '—'}}</view>
+        <view class="sub">负责人：{{item.owner || '未分配'}} · 截止：{{item.due_date || item.due || '—'}}</view>
+        <view class="sub">会议看板：{{item.meeting_board ? '是' : '否'}} · 状态：{{item.done ? '已完成' : '未完成'}}</view>
+        <view class="row" style="margin-top:12rpx">
+          <button wx:if="{{canEditTodo}}" class="btn btn-mini" data-row="{{item}}" bindtap="openEdit">编辑</button>
+          <button wx:if="{{item.type === '问题' || item.type === '计划'}}" class="btn btn-secondary btn-mini" data-row="{{item}}" bindtap="goViewRecord">跳转到{{item.type}}详情</button>
+          <button class="btn btn-secondary btn-mini" bindtap="closeDetail">收起明细</button>
+        </view>
+      </view>
+    </view>
+    <button wx:if="{{moreLabel}}" class="btn btn-secondary btn-block" bindtap="toggleExpand" style="margin-top:12rpx">{{expanded ? '收起' : moreLabel}}</button>
+  </view>
+
+  <view wx:if="{{formOpen}}" class="form-mask">
+    <view class="card form-dialog">
+      <view class="title">{{formMode === 'create' ? '新增手工待办' : '编辑手工待办'}}</view>
+      <view class="form-field">
+        <view class="form-label">内容 *</view>
+        <input class="input" value="{{formText}}" data-key="text" bindinput="onFormText" placeholder="请输入待办内容" maxlength="512" />
+      </view>
+      <view class="form-field">
+        <view class="form-label">项目{{formMode === 'create' ? ' *' : '（可多选，留空为全员）'}}</view>
+        <view class="chips">
+          <button wx:for="{{projectChips}}" wx:key="code" class="chip {{item.active ? 'chip--active' : ''}}" data-code="{{item.code}}" bindtap="toggleProject">{{item.label}}</button>
+        </view>
+      </view>
+      <view class="form-field">
+        <view class="form-label">负责人</view>
+        <picker mode="selector" range="{{formOwners}}" range-key="label" value="{{formOwnerIndex}}" bindchange="onFormOwner">
+          <view class="picker">{{formOwners[formOwnerIndex].label}}</view>
+        </picker>
+      </view>
+      <view class="form-field">
+        <view class="form-label">开始日期</view>
+        <picker mode="date" value="{{formStart}}" bindchange="onFormStart">
+          <view class="picker">{{formStart || '请选择'}}</view>
+        </picker>
+      </view>
+      <view class="form-field">
+        <view class="form-label">待办类型</view>
+        <picker mode="selector" range="{{typeOptions}}" range-key="label" value="{{formTypeIndex}}" bindchange="onFormType">
+          <view class="picker">{{formType}}</view>
+        </picker>
+      </view>
+      <view class="form-field">
+        <view class="form-label">截止日期</view>
+        <picker mode="date" value="{{formDue}}" bindchange="onFormDue">
+          <view class="picker">{{formDue || '请选择'}}</view>
+        </picker>
+      </view>
+      <view class="form-field">
+        <view class="form-label">优先级</view>
+        <picker mode="selector" range="{{prioOptions}}" range-key="label" value="{{formPrioIndex}}" bindchange="onFormPrio">
+          <view class="picker">{{formPrio}}</view>
+        </picker>
+      </view>
+      <view class="form-field">
+        <view class="form-label">已完成</view>
+        <switch checked="{{formDone}}" bindchange="onFormDone" />
+      </view>
+      <view class="form-field">
+        <view class="form-label">会议看板</view>
+        <switch checked="{{formMeeting}}" bindchange="onFormMeeting" />
+      </view>
+      <view wx:if="{{formCompleted}}" class="sub">实际完成：{{formCompleted}}</view>
+      <view class="row" style="margin-top:16rpx">
+        <button class="btn" bindtap="saveForm">保存</button>
+        <button class="btn btn-secondary" bindtap="closeForm">取消</button>
+      </view>
+      <view wx:if="{{formMessage}}" class="sub" style="margin-top:12rpx">{{formMessage}}</view>
+    </view>
+  </view>
+</view>

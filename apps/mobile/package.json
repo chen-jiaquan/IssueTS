@@ -1,0 +1,23 @@
+{
+  "name": "issuets-mobile",
+  "version": "1.0.2",
+  "private": true,
+  "type": "module",
+  "description": "IssueTS 移动端正式工程骨架（分层架构 + 三端编译目标；iOS DEFERRED）",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.5"
+  }
+}

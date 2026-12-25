@@ -1,0 +1,141 @@
+<view class="container">
+  <view wx:if="{{!hasToken}}" class="msg">尚未登录，请到「我的」页登录。</view>
+  <view class="card">
+    <view class="title">人员负载</view>
+    <view class="row">
+      <view class="picker project-picker" bindtap="openProjectPicker">项目：{{projectText}}</view>
+    </view>
+    <view class="row" style="margin-top:12rpx">
+      <input class="input" placeholder="开始 YYYY-MM-DD" value="{{from}}" bindinput="onFrom" style="flex:1" />
+      <input class="input" placeholder="结束 YYYY-MM-DD" value="{{to}}" bindinput="onTo" style="flex:1" />
+    </view>
+    <view class="row" style="margin-top:12rpx">
+      <picker mode="selector" range="{{granularities}}" range-key="label" value="{{granularityIndex}}" bindchange="onGranularity">
+        <view class="picker">粒度：{{granularities[granularityIndex].label}}</view>
+      </picker>
+      <picker mode="selector" range="{{dimensions}}" range-key="label" value="{{dimensionIndex}}" bindchange="onDimension">
+        <view class="picker">维度：{{dimensions[dimensionIndex].label}}</view>
+      </picker>
+      <button class="btn" bindtap="loadMatrix">查询</button>
+    </view>
+    <view class="sub" style="margin-top:12rpx">当前项目：{{projectText}}</view>
+    <view class="sub" style="margin-top:8rpx">{{projectMessage}}</view>
+    <view class="sub" style="margin-top:8rpx">{{message}}</view>
+  </view>
+
+  <view class="card">
+    <view wx:if="{{!rows.length}}" class="empty">暂无负载数据</view>
+    <scroll-view wx:else scroll-x class="matrix-scroll">
+      <view class="matrix-table">
+        <view class="matrix-row matrix-head">
+          <view class="matrix-cell matrix-person">人员</view>
+          <view wx:for="{{displayCols}}" wx:key="key" class="matrix-cell">
+            <view>{{item.label}}</view>
+            <view wx:if="{{item.sub}}" class="col-sub">{{item.sub}}</view>
+          </view>
+          <view class="matrix-cell matrix-sum">合计</view>
+        </view>
+        <view wx:for="{{rows}}" wx:for-item="row" wx:key="person" class="matrix-row">
+          <view class="matrix-cell matrix-person">{{row.person}}</view>
+          <view wx:for="{{row.cells}}" wx:for-item="cell" wx:key="col" class="matrix-cell {{cell.cls}}">{{cell.text}}</view>
+          <view class="matrix-cell matrix-sum">{{row.total}}</view>
+        </view>
+        <view class="matrix-row matrix-foot">
+          <view class="matrix-cell matrix-person">合计</view>
+          <view wx:for="{{displayCols}}" wx:key="key" class="matrix-cell matrix-sum">{{item.total}}</view>
+          <view class="matrix-cell matrix-sum">{{grandTotal}}</view>
+        </view>
+      </view>
+    </scroll-view>
+    <view wx:if="{{rows.length}}" class="legend">
+      <view><i class="lv-low"></i>低于 80%</view>
+      <view><i class="lv-mid"></i>80-100%</view>
+      <view><i class="lv-high"></i>超 100-150%</view>
+      <view><i class="lv-over"></i>严重超 150%</view>
+      <view><i class="lv-none"></i>无排工</view>
+    </view>
+  </view>
+
+  <view wx:if="{{projectPickerOpen}}" class="modal-mask" bindtap="cancelProjectPicker">
+    <view class="modal" catchtap="noop">
+      <view class="title">项目（多选）</view>
+      <view class="sub">选择后自动带出所选项目计划的最早/最晚日期</view>
+      <scroll-view scroll-y class="project-list">
+        <view class="project-option {{allDraftChecked ? 'active' : ''}}" bindtap="toggleAllDraft">
+          <text>全部项目</text><text class="project-check">{{allDraftChecked ? '✓' : ''}}</text>
+        </view>
+        <view
+          wx:for="{{projectDrafts}}"
+          wx:key="code"
+          class="project-option {{item.checked ? 'active' : ''}}"
+          data-code="{{item.code}}"
+          bindtap="toggleProjectDraft"
+        >
+          <text>{{item.label}}</text><text class="project-check">{{item.checked ? '✓' : ''}}</text>
+        </view>
+      </scroll-view>
+      <view class="row" style="margin-top:16rpx">
+        <button class="btn btn-secondary" bindtap="cancelProjectPicker">取消</button>
+        <button class="btn" bindtap="confirmProjectPicker">确定</button>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{planEditOpen}}" class="modal-mask" bindtap="closePlanEdit">
+    <view class="modal plan-edit" catchtap="noop">
+      <view class="title">编辑计划</view>
+      <view wx:if="{{planEditLoading}}" class="sub">{{planEditMessage}}</view>
+      <scroll-view wx:else scroll-y class="plan-edit-scroll">
+        <view class="form-field">
+          <view class="form-label">任务名称 *</view>
+          <input class="input" value="{{planEditForm.title}}" data-key="title" bindinput="onPlanEditInput" placeholder="请输入任务名称" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">编号</view>
+          <input class="input" value="{{planEditForm.seq_no}}" data-key="seq_no" bindinput="onPlanEditInput" placeholder="WBS 编号" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">负责人</view>
+          <input class="input" value="{{planEditForm.owner}}" data-key="owner" bindinput="onPlanEditInput" placeholder="负责人姓名" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">状态</view>
+          <input class="input" value="{{planEditForm.status}}" data-key="status" bindinput="onPlanEditInput" placeholder="未开始" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">开始日期</view>
+          <input class="input" value="{{planEditForm.start_date}}" data-key="start_date" bindinput="onPlanEditInput" placeholder="YYYY-MM-DD" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">结束日期</view>
+          <input class="input" value="{{planEditForm.end_date}}" data-key="end_date" bindinput="onPlanEditInput" placeholder="YYYY-MM-DD" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">工时</view>
+          <input class="input" type="digit" value="{{planEditForm.hours}}" data-key="hours" bindinput="onPlanEditInput" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">人天</view>
+          <input class="input" type="digit" value="{{planEditForm.man_days}}" data-key="man_days" bindinput="onPlanEditInput" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">完成率（%）</view>
+          <input class="input" type="digit" value="{{planEditForm.completion_rate}}" data-key="completion_rate" bindinput="onPlanEditInput" />
+        </view>
+        <view class="form-field">
+          <view class="form-label">备注</view>
+          <textarea class="input" value="{{planEditForm.note}}" data-key="note" bindinput="onPlanEditInput" placeholder="备注" />
+        </view>
+        <view class="form-field form-switch">
+          <view class="form-label">会议看板</view>
+          <switch checked="{{planEditForm.meeting_board}}" data-key="meeting_board" bindchange="onPlanEditToggle" />
+        </view>
+      </scroll-view>
+      <view wx:if="{{planEditMessage && !planEditLoading}}" class="sub">{{planEditMessage}}</view>
+      <view class="row" style="margin-top:16rpx">
+        <button class="btn btn-secondary" bindtap="closePlanEdit">取消</button>
+        <button wx:if="{{!planEditLoading}}" class="btn" bindtap="savePlanEdit">保存</button>
+      </view>
+    </view>
+  </view>
+</view>

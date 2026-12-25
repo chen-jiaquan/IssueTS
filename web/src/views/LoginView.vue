@@ -21,6 +21,7 @@ const rules = {
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
 }
 const projectOptions = ref([])
+const isAdminLogin = ref(false)
 const companyOptions = computed(() =>
   [...new Set(projectOptions.value.map((p) => p.company_name).filter(Boolean))])
 const filteredProjectOptions = computed(() =>
@@ -41,22 +42,43 @@ onMounted(async () => {
 async function loadProjectOptions() {
   if (!form.username || !form.password) {
     projectOptions.value = []
+    form.company = ''
+    form.project = ''
+    isAdminLogin.value = false
     return
   }
   const key = `${form.username}\u0000${form.password}`
   if (key === lastOptionsKey) return
   lastOptionsKey = key
   try {
-    const list = await loginProjects(form.username, form.password)
+    const res = await loginProjects(form.username, form.password)
+    // 兼容尚未重启的后端：旧接口直接返回项目数组，新接口返回 { is_admin, projects }。
+    const payload = res && !Array.isArray(res) ? res : null
+    const list = Array.isArray(payload?.projects) ? payload.projects : (Array.isArray(res) ? res : [])
+    const isAdmin = Boolean(payload?.is_admin)
+    // 公司按项目列表顺序去重，项目按公司过滤；
+    // 普通用户多个公司/项目时默认带出排在最前的项；管理员保持为空，按需选择。
+    const companyNames = [...new Set(list.map((p) => String(p.company_name || '').trim()).filter(Boolean))]
     projectOptions.value = list
-    if (form.company && !companyOptions.value.includes(form.company)) form.company = ''
+    isAdminLogin.value = isAdmin
+    if (isAdmin) {
+      form.company = ''
+      form.project = ''
+      return
+    }
     if (!form.company && form.project) {
       const selected = list.find((p) => p.code === form.project)
-      if (selected?.company_name) form.company = selected.company_name
+      if (selected?.company_name) form.company = String(selected.company_name).trim()
     }
-    if (form.project && !filteredProjectOptions.value.some((p) => p.code === form.project)) form.project = ''
+    if (!form.company || !companyOptions.value.includes(form.company)) form.company = companyNames[0] || ''
+    if (!form.project || !filteredProjectOptions.value.some((p) => p.code === form.project)) {
+      form.project = filteredProjectOptions.value.length ? String(filteredProjectOptions.value[0].code || '') : ''
+    }
   } catch {
     projectOptions.value = []
+    form.company = ''
+    form.project = ''
+    isAdminLogin.value = false
   }
 }
 watch(() => [form.username, form.password], () => {
@@ -64,7 +86,10 @@ watch(() => [form.username, form.password], () => {
   optionsTimer = setTimeout(loadProjectOptions, 300)
 })
 watch(() => form.company, () => {
-  if (form.project && !filteredProjectOptions.value.some((p) => p.code === form.project)) form.project = ''
+  if (isAdminLogin.value) { form.project = ''; return }
+  const list = filteredProjectOptions.value
+  if (form.project && list.some((p) => p.code === form.project)) return
+  form.project = list.length ? String(list[0].code || '') : ''
 })
 
 // 演示账号一键填充：仅开发环境提供；生产构建移除，避免公开管理员口令。
@@ -99,7 +124,9 @@ async function submit() {
   } catch (err) {
     const detail = err.body?.details
     if (detail?.code !== 'SESSION_CONFLICT') {
-      ElMessage.error(err.message || '登录失败')
+      ElMessage.error(String(err?.message || '').includes('用户名或密码错误')
+        ? '用户名或密码错误，请重新输入'
+        : (err.message || '登录失败'))
     } else {
       const lines = (detail.sessions || []).map((s) =>
         `项目：${s.project || 'ALL'}，登录时间：${new Date(s.login_at).toLocaleString('zh-CN', { hour12: false })}`)

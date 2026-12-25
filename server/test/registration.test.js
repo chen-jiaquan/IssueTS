@@ -32,6 +32,9 @@ const {
   isLockedPlanDateStatus, shouldClearPlanVersions, resolveUpdatedPlanStatus, batchSavePlans, comparePlanOrder,
 } = await import('../src/services/projectPlans.js')
 const { assertProjectsVisible } = await import('../src/middleware/scope.js')
+const { assertLoginCompany, assertLoginProject } = await import('../src/services/auth.js')
+const { aggregateTodoQuery } = await import('../src/schemas/stats.js')
+const { validationResult } = await import('express-validator')
 const { denyReadonlyFields } = await import('../src/middleware/rbac.js')
 const { monitorTargets } = await import('../src/services/monitor.js')
 const {
@@ -253,8 +256,13 @@ function createDb() {
     if (s.startsWith('SELECT u.id, u.username') && s.includes('FROM users u LEFT JOIN roles')
       && s.includes('btrim(u.person)')) {
       const key = String(params[0] ?? '').trim()
-      const rows = state.users.filter((u) => u.username === key || String(u.person ?? '').trim() === key)
-        .sort((a, b) => Number(b.username === key) - Number(a.username === key) || a.id - b.id)
+      const lowerKey = key.toLowerCase()
+      const rows = state.users.filter((u) =>
+        String(u.username ?? '').toLowerCase() === lowerKey
+        || String(u.person ?? '').trim().toLowerCase() === lowerKey)
+        .sort((a, b) => Number(b.username === key) - Number(a.username === key)
+          || Number(String(b.person ?? '').trim() === key) - Number(String(a.person ?? '').trim() === key)
+          || a.id - b.id)
       return rowsOf(rows.map((u) => ({
         ...userRow(u), role_name: state.roles.find((r) => r.code === u.role_code)?.name ?? null,
         password_hash: u.password_hash,
@@ -1224,18 +1232,47 @@ test('登录支持用户编码和人员姓名', async () => {
     method: 'POST', body: { username: 'pm', password: 'Pass@123' },
   })
   assert.equal(byCode.status, 200, JSON.stringify(byCode.data))
-  assert.deepEqual(byCode.data.data.map((p) => p.code), ['ACTIVE1'])
+  assert.equal(byCode.data.data.is_admin, false)
+  assert.deepEqual(byCode.data.data.projects.map((p) => p.code), ['ACTIVE1'])
 
   const byName = await request('/api/auth/login-projects', {
     method: 'POST', body: { username: '项目负责人', password: 'Pass@123' },
   })
   assert.equal(byName.status, 200, JSON.stringify(byName.data))
-  assert.deepEqual(byName.data.data.map((p) => p.code), ['ACTIVE1'])
+  assert.deepEqual(byName.data.data.projects.map((p) => p.code), ['ACTIVE1'])
 
   const wrong = await request('/api/auth/login-projects', {
     method: 'POST', body: { username: '项目负责人', password: 'Wrong@123' },
   })
   assert.equal(wrong.status, 401)
+
+  // 用户编码大小写容错：密码仍严格校验。
+  const upper = await request('/api/auth/login-projects', {
+    method: 'POST', body: { username: 'PM', password: 'Pass@123' },
+  })
+  assert.equal(upper.status, 200, JSON.stringify(upper.data))
+  assert.deepEqual(upper.data.data.projects.map((p) => p.code), ['ACTIVE1'])
+
+  const upperWrongPwd = await request('/api/auth/login-projects', {
+    method: 'POST', body: { username: 'PM', password: 'Wrong@123' },
+  })
+  assert.equal(upperWrongPwd.status, 401)
+
+  // 管理员标记下发，且允许空公司/空项目登录；非管理员空公司/空项目仍被拒绝。
+  const admin = db.state.users.find((u) => u.username === 'admin')
+  admin.password_hash = bcrypt.hashSync('Admin@123', 10)
+  const adminOptions = await request('/api/auth/login-projects', {
+    method: 'POST', body: { username: 'admin', password: 'Admin@123' },
+  })
+  assert.equal(adminOptions.status, 200, JSON.stringify(adminOptions.data))
+  assert.equal(adminOptions.data.data.is_admin, true)
+  assert.deepEqual(adminOptions.data.data.projects.map((p) => p.code), ['ACTIVE1'])
+
+  // 管理员可不选公司与项目；普通用户仍强制选择。
+  await assertLoginCompany(admin, '', '')
+  await assertLoginProject(admin, '')
+  await assert.rejects(() => assertLoginCompany(user, '', ''), /请选择登录公司/)
+  await assert.rejects(() => assertLoginProject(user, ''), /请选择登录项目/)
 })
 
 test('人员姓名对应多个账号时提示使用编码登录', async () => {
@@ -1593,6 +1630,33 @@ test('首页聚合待办的问题行返回单据编码用于展示', async () =>
   assert.ok(queryCall.sql.includes('NULLIF(i.code::text'))
   assert.ok(queryCall.sql.includes('AS ref_code'))
   assert.equal((queryCall.sql.match(/NULL::text AS ref_code/g) || []).length, 2)
+})
+
+test('首页聚合待办支持按编号模糊筛选', async () => {
+  await listAggregatedTodos(['ACTIVE1'], { code: 'ISS-2026' })
+  const queryCall = db.calls.find((c) => c.sql.startsWith('WITH agg AS ('))
+  assert.ok(queryCall)
+  assert.ok(queryCall.sql.includes('ref_code ILIKE $8'))
+  assert.ok(queryCall.sql.includes('ref_no ILIKE $8'))
+  assert.ok(queryCall.sql.includes('ref ILIKE $8'))
+  assert.ok(queryCall.params.includes('%ISS-2026%'))
+})
+
+test('聚合待办待办类型支持多选过滤并校验值域', async () => {
+  await listAggregatedTodos(['ACTIVE1'], { type: '问题,计划' })
+  const byCsv = db.calls.find((c) => c.sql.startsWith('WITH agg AS ('))
+  assert.ok(byCsv)
+  assert.ok(byCsv.sql.includes('cardinality($3::text[])=0 OR type=ANY($3::text[])'))
+  assert.deepEqual(byCsv.params[2], ['问题', '计划'])
+
+  await listAggregatedTodos(['ACTIVE1'], { type: ['手工', '计划'] })
+  const byArray = db.calls.find((c, i) => i > db.calls.indexOf(byCsv) && c.sql.startsWith('WITH agg AS ('))
+  assert.ok(byArray)
+  assert.deepEqual(byArray.params[2], ['手工', '计划'])
+
+  const badReq = { query: { type: '问题,未知类型' } }
+  await Promise.all(aggregateTodoQuery.map((chain) => chain.run(badReq)))
+  assert.equal(validationResult(badReq).isEmpty(), false)
 })
 
 test('工作台提醒写入时直接绑定数组，不再二次包装', async () => {

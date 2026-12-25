@@ -15,8 +15,10 @@ const BASE_SELECT = `
 export async function findUsersByAccount(account) {
   const key = String(account ?? '').trim()
   if (!key) return []
+  // 账号大小写容错：精确匹配优先，大小写不一致时仍可匹配；密码始终由 bcrypt 严格校验。
   const { rows } = await pool.query(
-    `${BASE_SELECT} WHERE u.username = $1 OR btrim(u.person) = $1 ORDER BY (u.username = $1) DESC, u.id`, [key])
+    `${BASE_SELECT} WHERE lower(u.username) = lower($1) OR lower(btrim(u.person)) = lower($1)
+     ORDER BY (u.username = $1) DESC, (btrim(u.person) = $1) DESC, u.id`, [key])
   return rows
 }
 

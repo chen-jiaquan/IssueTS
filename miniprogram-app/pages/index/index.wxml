@@ -1,0 +1,142 @@
+<view class="container">
+  <view wx:if="{{!hasToken}}" class="msg">
+    尚未登录，请先登录后再刷新数据。
+    <button class="btn" style="margin-top:12rpx" bindtap="goLogin">去登录</button>
+  </view>
+
+  <view class="card">
+    <view class="title">首页工作台</view>
+    <view class="row">
+      <picker mode="selector" range="{{projects}}" range-key="label" value="{{projectIndex}}" bindchange="onProject">
+        <view class="picker">统计口径：{{projects[projectIndex].label}}</view>
+      </picker>
+      <button class="btn" bindtap="resetProject">重置</button>
+      <button class="btn btn-secondary" bindtap="loadProjects">刷新项目</button>
+    </view>
+    <view class="sub" style="margin-top:12rpx">按本人负责/开发/提交的问题统计，随项目筛选自动刷新。</view>
+    <view class="sub">{{projectMessage}}</view>
+  </view>
+
+  <view class="card">
+    <scroll-view scroll-x class="tabs">
+      <view wx:for="{{tabs}}" wx:key="key" class="tab {{activeTab === item.key ? 'tab-on' : ''}}" data-key="{{item.key}}" bindtap="switchTab">{{item.label}}</view>
+    </scroll-view>
+  </view>
+
+  <view wx:if="{{activeTab === 'issue'}}" class="card">
+    <view class="row kpi-row">
+      <view class="kpi"><text class="kpi-num">{{summary.projectCount}}</text><text class="kpi-label">可见项目</text></view>
+      <view class="kpi"><text class="kpi-num">{{summary.issueTotal}}</text><text class="kpi-label">问题总数</text></view>
+      <view class="kpi"><text class="kpi-num kpi-danger">{{summary.overdueCount}}</text><text class="kpi-label">逾期未关闭</text></view>
+      <view class="kpi"><text class="kpi-num">{{resolvedRate}}%</text><text class="kpi-label">已解决占比</text></view>
+    </view>
+    <view class="dist">
+      <text class="dist-label">状态</text>
+      <text wx:for="{{statusTags}}" wx:key="label" class="tag">{{item.label}} {{item.value}}</text>
+    </view>
+    <view class="dist">
+      <text class="dist-label">优先级</text>
+      <text wx:for="{{priorityTags}}" wx:key="code" class="tag">{{item.label}} {{item.value}}</text>
+    </view>
+  </view>
+
+  <view wx:if="{{activeTab === 'meeting'}}" class="card">
+    <view class="title">会议看板</view>
+    <view class="sub">计划 / 问题 / 手工待办中标记为会议看板的事项，随统计口径刷新。</view>
+    <view wx:if="{{!meetingItems.length}}" class="empty">暂无标记为会议看板的事项</view>
+    <view wx:for="{{meetingItems}}" wx:key="index" class="list-item">
+      <view class="list-title">{{item.title}}</view>
+      <view class="list-meta">{{item.meta}}</view>
+    </view>
+  </view>
+
+  <view wx:if="{{activeTab === 'plan'}}" class="card">
+    <view class="row kpi-row">
+      <view class="kpi"><text class="kpi-num">{{planSummary.total}}</text><text class="kpi-label">计划总数（末级）</text></view>
+      <view class="kpi"><text class="kpi-num">{{planSummary.byStatus['进行中']}}</text><text class="kpi-label">进行中</text></view>
+      <view class="kpi"><text class="kpi-num kpi-danger">{{planSummary.overdue}}</text><text class="kpi-label">逾期未完成</text></view>
+      <view class="kpi"><text class="kpi-num">{{planSummary.rate}}%</text><text class="kpi-label">平均完成率</text></view>
+    </view>
+    <view class="dist">
+      <text class="dist-label">状态</text>
+      <text wx:for="{{planSummary.statusTags}}" wx:key="label" class="tag">{{item.label}} {{item.value}}</text>
+    </view>
+    <button class="btn btn-secondary btn-block" bindtap="goPlans" style="margin-top:12rpx">打开项目计划</button>
+  </view>
+
+  <view class="card">
+    <view class="tabs section-tabs">
+      <view class="tab {{noticeSectionTab === 'notice' ? 'tab-on' : ''}}" data-tab="notice" bindtap="switchNoticeSectionTab">通知公告（{{visibleNotices.length}}）</view>
+      <view class="tab {{noticeSectionTab === 'alert' ? 'tab-on' : ''}}" data-tab="alert" bindtap="switchNoticeSectionTab">预警（{{visibleAlerts.length}}）</view>
+    </view>
+    <view wx:if="{{noticeSectionTab === 'notice'}}">
+      <picker mode="selector" range="{{noticeTypes}}" value="{{noticeTypeIndex}}" bindchange="onNoticeType">
+        <view class="picker">类型：{{noticeTypes[noticeTypeIndex]}}</view>
+      </picker>
+      <button wx:if="{{canEditNotice}}" class="btn btn-secondary btn-mini" bindtap="openNoticeForm" style="margin-top:12rpx">新增通知</button>
+      <view wx:if="{{noticeFormOpen}}" class="notice-form">
+        <input class="input" placeholder="标题" value="{{noticeForm.title}}" data-field="title" bindinput="onNoticeField" />
+        <view class="notice-field-label">项目（可多选，留空则全员可见）</view>
+        <view class="notice-chips">
+          <button wx:for="{{noticeProjectChips}}" wx:key="code" class="notice-chip {{item.active ? 'notice-chip--active' : ''}}" data-code="{{item.code}}" bindtap="toggleNoticeProject">{{item.label}}</button>
+        </view>
+        <view class="notice-field-label">接收人（可空，默认通知项目全员）</view>
+        <view class="notice-chips">
+          <button wx:for="{{noticeRecipientChips}}" wx:key="code" class="notice-chip {{item.active ? 'notice-chip--active' : ''}}" data-code="{{item.code}}" bindtap="toggleNoticeRecipient">{{item.label}}</button>
+        </view>
+        <view class="notice-field-label">所属组（可多选）</view>
+        <view class="notice-chips">
+          <button wx:for="{{noticeGroupChips}}" wx:key="name" class="notice-chip {{item.active ? 'notice-chip--active' : ''}}" data-name="{{item.name}}" bindtap="toggleNoticeGroup">{{item.name}}</button>
+        </view>
+        <view class="notice-hint">选择所属组后，该组人员均可收到通知</view>
+        <view class="notice-hint">{{noticeOptionMessage}}</view>
+        <textarea class="input notice-textarea" placeholder="内容" value="{{noticeForm.content}}" data-field="content" bindinput="onNoticeField" />
+        <picker mode="selector" range="{{noticeTypes}}" bindchange="onNoticeTypePicker">
+          <view class="picker">类型：{{noticeForm.type || '未分类'}}</view>
+        </picker>
+        <picker mode="date" value="{{noticeForm.date}}" bindchange="onNoticeDate" style="margin-top:12rpx">
+          <view class="picker">日期：{{noticeForm.date || '请选择'}}</view>
+        </picker>
+        <view class="row" style="margin-top:12rpx">
+          <view class="notice-field-label">置顶</view>
+          <switch checked="{{noticeForm.pinned}}" bindchange="onNoticePinned" />
+        </view>
+        <view class="row" style="margin-top:12rpx">
+          <button class="btn btn-mini" bindtap="saveNotice">保存</button>
+          <button class="btn btn-secondary btn-mini" bindtap="closeNoticeForm">取消</button>
+        </view>
+      </view>
+      <view wx:if="{{noticeMessage}}" class="sub" style="margin-top:12rpx">{{noticeMessage}}</view>
+      <view wx:if="{{!visibleNotices.length}}" class="empty">暂无通知公告</view>
+      <view wx:for="{{visibleNotices}}" wx:key="id" class="list-item">
+        <view class="list-title"><text wx:if="{{item.type}}" class="tag">{{item.type}}</text> {{item.title || '未命名通知'}}</view>
+        <view class="list-meta">{{item.content || '（无内容）'}}</view>
+        <view wx:if="{{item.dateText || item.created_by}}" class="list-meta">{{item.dateText || ''}} {{item.created_by ? '发布人：' + item.created_by : ''}}</view>
+        <view wx:if="{{item.recipients.length || item.groups.length}}" class="list-meta">接收范围：<text wx:for="{{item.recipients}}" wx:for-item="person" wx:key="*this">{{person}} </text><text wx:for="{{item.groups}}" wx:for-item="grp" wx:key="*this">[{{grp}}] </text></view>
+        <view wx:if="{{canEditNotice}}" class="row" style="margin-top:8rpx">
+          <button class="btn btn-mini" data-notice="{{item}}" bindtap="openNoticeForm">编辑</button>
+          <button class="btn btn-secondary btn-mini" data-notice="{{item}}" bindtap="removeNotice">删除</button>
+        </view>
+      </view>
+    </view>
+    <view wx:else>
+      <picker mode="selector" range="{{alertLevels}}" value="{{alertLevelIndex}}" bindchange="onAlertLevel">
+        <view class="picker">级别：{{alertLevels[alertLevelIndex]}}</view>
+      </picker>
+      <view wx:if="{{alertMessage}}" class="sub" style="margin-top:12rpx">{{alertMessage}}</view>
+      <view wx:if="{{!visibleAlerts.length}}" class="empty">暂无预警</view>
+      <view wx:for="{{visibleAlerts}}" wx:key="index" class="list-item">
+        <view class="list-title"><text class="tag alert-{{item.level}}">{{item.level === 'high' ? '高' : (item.level === 'mid' ? '中' : '低')}}</text> {{item.text}}</view>
+        <view class="list-meta">{{item.module === 'issue' ? '问题' : '计划'}}{{item.project ? ' · ' + item.project : ''}}</view>
+        <button class="btn btn-secondary btn-mini" data-alert="{{item}}" bindtap="openAlert" style="margin-top:8rpx">查看</button>
+      </view>
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="title">调试信息</view>
+    <view class="sub">API：{{apiBase}}</view>
+    <view class="sub">登录项目：{{loginProject || '全部项目'}}</view>
+    <view class="sub">{{message}}</view>
+  </view>
+</view>

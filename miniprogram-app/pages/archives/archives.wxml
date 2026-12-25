@@ -1,0 +1,18 @@
+<view class="container">
+  <view wx:if="{{!hasToken}}" class="msg">尚未登录，请到「我的」页登录。</view>
+  <scroll-view scroll-x class="tabs">
+    <view wx:for="{{tabs}}" wx:key="key" class="tab {{active === item.key ? 'tab-on' : ''}}" data-key="{{item.key}}" bindtap="switchTab">{{item.label}}</view>
+  </scroll-view>
+  <view class="card">
+    <view class="title">基础档案设置</view>
+    <view class="sub">登录项目：{{loginProject || '全部项目'}} · {{message}}</view>
+    <button class="btn" bindtap="load" style="margin-top:12rpx">刷新</button>
+  </view>
+  <view class="card">
+    <view wx:if="{{!rows.length}}" class="empty">暂无数据</view>
+    <view wx:for="{{rows}}" wx:key="index" class="list-item">
+      <view class="list-title">{{item.title}}</view>
+      <view wx:if="{{item.meta}}" class="list-meta">{{item.meta}}</view>
+    </view>
+  </view>
+</view>

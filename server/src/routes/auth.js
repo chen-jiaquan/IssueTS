@@ -6,6 +6,7 @@ import { pool } from '../db/pool.js'
 import { ok, fail, ERR } from '../utils/resp.js'
 import { asyncHandler } from '../middleware/error.js'
 import { validate } from '../middleware/validate.js'
+import { isSystemAdminRole } from '../middleware/scope.js'
 import { loginRules, refreshRules, changePasswordRules } from '../schemas/auth.js'
 import { authRequired, loadProfile, signAccess, signRefresh, verifyToken } from '../middleware/auth.js'
 import {
@@ -102,10 +103,14 @@ async function authenticatedUser(req) {
   }
 }
 
-// POST /api/auth/login-projects —— 校验账号密码后，只返回该账号可见的已生效项目
+// POST /api/auth/login-projects —— 校验账号密码后，返回该账号可见的已生效项目及是否系统管理员
+// is_admin 供登录页决定是否自动带出公司和项目：管理员保持为空，由用户按需选择。
 router.post('/login-projects', loginRules, validate, loginLimiter, asyncHandler(async (req, res) => {
   const user = await authenticatedUser(req)
-  ok(res, await listLoginProjects(user))
+  ok(res, {
+    is_admin: isSystemAdminRole(user.role_code, user.role_name),
+    projects: await listLoginProjects(user),
+  })
 }))
 
 // POST /api/auth/login —— 无鉴权

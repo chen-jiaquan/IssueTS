@@ -1,0 +1,15 @@
+.picker { border: 1rpx solid #d1d5db; border-radius: 8rpx; padding: 16rpx; background: #fff; font-size: 26rpx; flex: 1; min-width: 200rpx; }
+.input { flex: 1; min-width: 200rpx; }
+.filter-types { display: flex; flex-wrap: nowrap; align-items: center; gap: 12rpx; }
+.filter-types .form-label { margin-bottom: 0; flex: none; white-space: nowrap; }
+.filter-types .chips { flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; }
+.filter-types .chip { flex: 1 1 0; text-align: center; padding: 8rpx 8rpx; }
+.todo-detail { margin-top: 12rpx; padding: 12rpx; border-radius: 8rpx; background: #f9fafb; border: 1rpx solid #e5e7eb; }
+.btn-mini { padding: 8rpx 24rpx; font-size: 24rpx; margin-top: 12rpx; margin-right: 12rpx; }
+.chips { display: flex; flex-wrap: wrap; gap: 8rpx; }
+.chip { flex: 0 0 auto; background: #f3f4f6; color: #374151; border-radius: 20rpx; padding: 8rpx 18rpx; font-size: 24rpx; }
+.chip--active { background: #2563eb; color: #fff; }
+.form-mask { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.45); z-index: 100; display: flex; align-items: center; justify-content: center; padding: 24rpx; }
+.form-dialog { width: 100%; max-height: 80vh; overflow-y: auto; margin: 0; }
+.form-field { margin-bottom: 12rpx; }
+.form-label { font-size: 24rpx; color: #374151; margin-bottom: 8rpx; }
