@@ -54,6 +54,8 @@ miniprogram-app/project.private.config.json
 .idea/
 .vscode/
 !.vscode/extensions.json
+# CodeBuddy 本机运行态与调试日志（PID/端口/日志，非源码，保留本机不入库）
+.codebuddy/
 Thumbs.db
 .DS_Store
 
