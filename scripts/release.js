@@ -27,6 +27,10 @@ const ROOT_FILES = [
   '.dockerignore', '.env.example', 'README.md',
 ]
 const ROOT_DIRS = ['deploy', 'nginx', 'config', 'server', 'web']
+// H5 构建源码单独精细携带：不整目录复制 apps/，避免夹带 android-wrapper 与 Gradle 缓存。
+const MOBILE_ROOT = path.join(root, 'apps', 'mobile')
+const MOBILE_FILES = ['index.html', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.js']
+const MOBILE_DIRS = ['src']
 const BASIC_DOCS = ['docs/首次安装与初始化.md']
 const ENTERPRISE_DOCS = ['docs/API契约.md', 'docs/架构设计.md']
 const DOCS = enterprise ? [...BASIC_DOCS, ...ENTERPRISE_DOCS] : BASIC_DOCS
@@ -75,6 +79,16 @@ for (const dir of ROOT_DIRS) {
   const src = path.join(root, dir)
   if (!existsSync(src)) throw new Error(`缺少发版必需目录：${dir}`)
   copyDir(src, path.join(outDir, dir))
+}
+if (!existsSync(MOBILE_ROOT)) throw new Error('缺少发版必需目录：apps/mobile')
+const mobileDest = path.join(outDir, 'apps', 'mobile')
+mkdirSync(mobileDest, { recursive: true })
+for (const file of MOBILE_FILES) {
+  const src = path.join(MOBILE_ROOT, file)
+  if (existsSync(src)) copyFileSync(src, path.join(mobileDest, file))
+}
+for (const dir of MOBILE_DIRS) {
+  copyDir(path.join(MOBILE_ROOT, dir), path.join(mobileDest, dir))
 }
 for (const doc of DOCS) {
   const src = path.join(root, doc)

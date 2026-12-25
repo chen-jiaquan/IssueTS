@@ -55,7 +55,9 @@ npm run dev:web      # 前端 http://localhost:5173（/api 代理到 3000）
 | `npm run release:enterprise` | 同上，额外附带 `API契约.md` 与 `架构设计.md` |
 | `docker compose up -d --build` | 生产形态（postgres + redis + app + nginx 默认全部启动） |
 
-发版包按白名单复制源码与文档，排除 `.env`、证书、运行时数据与内部开发文档；`manifest.json` 记录每个文件的 SHA256。`docs/` 被 gitignore，故由脚本显式复制。最小包输出 `dist/issuets-v<版本>-source/`，企业版输出 `dist/issuets-v<版本>-source-enterprise/`，两者不会互相覆盖。命令行可覆盖版本：`node scripts/release.js --version=1.0.1`。
+生产镜像同时构建移动端 H5 到 `/app/public/m/`，手机浏览器可直接访问 `https://<域名>/m/`（Web 登录页也有「手机端」入口），与 Web 同源、共用账号权限与登录态；同源单会话约束下，手机端登录会挤掉其他端在线会话。
+
+发版包按白名单复制源码与文档（含 `apps/mobile/` 的 H5 构建源码，排除 `android-wrapper` 与 Gradle 缓存），排除 `.env`、证书、运行时数据与内部开发文档；`manifest.json` 记录每个文件的 SHA256。`docs/` 被 gitignore，故由脚本显式复制。最小包输出 `dist/issuets-v<版本>-source/`，企业版输出 `dist/issuets-v<版本>-source-enterprise/`，两者不会互相覆盖。命令行可覆盖版本：`node scripts/release.js --version=1.0.1`。
 
 暂不配置 CI 时，按 `docs/手动发版清单.md` 逐步执行发版；执行过程中若有步骤或命令变化，需同步更新该手册。
 

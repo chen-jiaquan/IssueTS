@@ -9,6 +9,13 @@ RUN npm install --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
+# 移动端 H5 同源静态产物：/m/ 与 Web 共用后端与登录态，生产构建必须关闭 Mock。
+WORKDIR /build/apps/mobile
+COPY apps/mobile/package.json apps/mobile/package-lock.json* ./
+RUN npm install --no-audit --no-fund
+COPY apps/mobile/ ./
+RUN VITE_MOBILE_USE_MOCK=false npm run build
+
 WORKDIR /build/server
 COPY server/package.json server/package-lock.json* ./
 RUN npm install --omit=dev --no-audit --no-fund
@@ -29,6 +36,7 @@ ENV LD_LIBRARY_PATH=/usr/local/lib
 COPY --from=builder /build/server/node_modules ./server/node_modules
 COPY server/ ./server/
 COPY --from=builder /build/public ./public
+COPY --from=builder /build/apps/mobile/dist ./public/m
 COPY deploy/ ./deploy/
 
 RUN mkdir -p /app/uploads && chmod +x deploy/*.sh

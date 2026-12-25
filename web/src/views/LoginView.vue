@@ -325,6 +325,7 @@ async function submitRegister() {
         <div class="entry-links">
           <el-button link type="primary" @click="openApply">项目申请</el-button>
           <el-button link type="primary" @click="openRegister">用户注册</el-button>
+          <el-button link type="primary" tag="a" href="/m/" target="_blank" rel="noopener">手机端</el-button>
         </div>
       </el-form>
       <div class="demo" v-if="demo.length">

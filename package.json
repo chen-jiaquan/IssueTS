@@ -13,6 +13,7 @@
     "dev:mobile": "node apps/mobile/node_modules/vite/bin/vite.js --config apps/mobile/vite.config.js",
     "dev:mobile:real": "node scripts/mobile-dev.js",
     "build:mobile": "node apps/mobile/node_modules/vite/bin/vite.js build --config apps/mobile/vite.config.js",
+    "build:mobile:prod": "node -e \"const r=require('child_process').spawnSync(process.execPath,['apps/mobile/node_modules/vite/bin/vite.js','build','--config','apps/mobile/vite.config.js'],{env:{...process.env,VITE_MOBILE_USE_MOCK:'false'},stdio:'inherit'});process.exit(r.status||0)\"",
     "validate:mobile": "node scripts/validate-mobile.js",
     "android:env": "node scripts/android-dev.js env",
     "android:emu": "node scripts/android-dev.js emu",
