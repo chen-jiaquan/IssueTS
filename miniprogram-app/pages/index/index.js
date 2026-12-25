@@ -15,6 +15,32 @@ const TABS = [
 const PLAN_STATUS_ORDER = ['未开始', '进行中', '已解决', '暂停', '关闭']
 const PLAN_DONE_STATUSES = ['已解决', '关闭']
 
+function trimText(v) { return String(v == null ? '' : v).trim() }
+function lowerText(v) { return trimText(v).toLowerCase() }
+function mergeByCode(...lists) {
+  const map = new Map()
+  for (const list of lists) {
+    for (const item of list || []) {
+      const code = trimText(item && item.code)
+      if (!code) continue
+      const key = lowerText(code)
+      const prev = map.get(key) || {}
+      map.set(key, Object.assign({}, prev, item, { code: prev.code || code }))
+    }
+  }
+  return [...map.values()]
+}
+function today() {
+  return fmtDate(new Date())
+}
+// 与 web HomeView.fmtDate 一致：按本地时区展示后端 DATE/ISO 日期。
+function fmtDate(v) {
+  if (!v) return ''
+  const d = v instanceof Date ? v : new Date(String(v))
+  if (Number.isNaN(d.getTime())) return String(v).slice(0, 10)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
 function hasPerm(code) {
   const user = app.globalData.user || {}
   const perms = Array.isArray(user.perms) ? user.perms : []
@@ -90,7 +116,16 @@ Page({
     canEditNotice: false,
     noticeFormOpen: false,
     noticeEditingId: null,
-    noticeForm: { title: '', content: '', type: '' },
+    noticeForm: {
+      title: '', content: '', type: '', date: '', pinned: false,
+      projects: [], recipient_codes: [], recipients: [], groups: [],
+    },
+    noticeProjectChips: [],
+    noticeRecipientChips: [],
+    noticeGroupChips: [],
+    noticePersonMeta: [],
+    noticeProjectsMeta: [],
+    noticeOptionMessage: '',
     alerts: [],
     visibleAlerts: [],
     alertLevels: ['全部', '高', '中', '低'],
@@ -107,6 +142,7 @@ Page({
     this.loadProjects()
     this.loadAll()
     this.loadNoticeTypes()
+    this.loadNoticeOptions()
     this.loadNotices()
     this.loadAlerts()
   },
@@ -205,6 +241,108 @@ Page({
   },
 
   // ---------- 通知公告 ----------
+  // 与 web HomeView 一致：字段配置为首选来源，档案补充启用状态与所属组。
+  loadNoticeOptions() {
+    if (!getToken()) return
+    Promise.all([
+      request('/config/fields', { query: { scope: 1 } }).catch(() => ({ personnel: [], projects: [] })),
+      request('/archives/personnel', { query: {} }).catch(() => []),
+      request('/archives/projects', { query: {} }).catch(() => []),
+    ]).then(([cfg, persons, projects]) => {
+      const meta = mergeByCode((cfg && cfg.personnel) || [],
+        (Array.isArray(persons) ? persons : []).filter((p) => p.enabled !== false))
+        .filter((p) => trimText(p.code) && trimText(p.name))
+      const projMeta = mergeByCode((cfg && cfg.projects) || [], Array.isArray(projects) ? projects : [])
+        .filter((p) => trimText(p.code))
+      const groups = [...new Set(meta.map((p) => trimText(p.group)).filter(Boolean))]
+      this.setData({
+        noticePersonMeta: meta,
+        noticeProjectsMeta: projMeta,
+        noticeOptionMessage: `项目 ${projMeta.length} 个 · 接收人 ${meta.length} 人 · 所属组 ${groups.length} 个`,
+      }, () => this.syncNoticeChips())
+    }).catch((err) => {
+      this.setData({ noticeOptionMessage: `通知选项加载失败：${err.message}` })
+    })
+  },
+  recipientNameOf(code, fallback) {
+    const hit = (this.data.noticePersonMeta || []).find((p) => lowerText(p.code) === lowerText(code))
+    return trimText(hit && hit.name) || trimText(fallback) || trimText(code)
+  },
+  recipientCodeOf(name, project) {
+    const target = trimText(name)
+    if (!target) return ''
+    const proj = (this.data.noticeProjectsMeta || []).find((p) => p.code === project) || {}
+    const company = trimText(proj.company_name)
+    const candidates = (this.data.noticePersonMeta || []).filter((p) => trimText(p.name) === target && trimText(p.code))
+    if (!candidates.length) return ''
+    const score = (p) => {
+      const own = Array.isArray(p.projects) ? p.projects : []
+      return (company && trimText(p.company_name) === company ? 2 : 0)
+        + (project && own.includes(project) ? 1 : 0) + (own.includes('ALL') ? 1 : 0)
+    }
+    const sorted = [...candidates].sort((a, b) => score(b) - score(a))
+    return sorted[1] && score(sorted[0]) === score(sorted[1]) ? '' : trimText(sorted[0].code)
+  },
+  syncNoticeRecipients(fallback) {
+    const form = this.data.noticeForm
+    const codes = [...new Set((form.recipient_codes || []).map(trimText).filter(Boolean))]
+    const source = fallback === undefined ? form.recipients : fallback
+    const names = codes.length ? codes.map((code) => this.recipientNameOf(code))
+      : [...new Set((source || []).map(trimText).filter(Boolean))]
+    this.setData({ 'noticeForm.recipient_codes': codes, 'noticeForm.recipients': names })
+  },
+  syncNoticeChips() {
+    const form = this.data.noticeForm
+    const meta = this.data.noticePersonMeta || []
+    const projMeta = this.data.noticeProjectsMeta || []
+    const groups = [...new Set(meta.map((p) => trimText(p.group)).filter(Boolean))]
+    // 与 web personnelOptionsWith 一致：历史值仍保留为可选项
+    const recipients = meta.map((p) => ({ code: trimText(p.code), label: trimText(p.name) }))
+    for (const code of form.recipient_codes || []) {
+      if (!recipients.some((o) => lowerText(o.code) === lowerText(code))) {
+        recipients.push({ code, label: this.recipientNameOf(code) })
+      }
+    }
+    const projects = projMeta.map((p) => ({ code: trimText(p.code), label: trimText(p.name) || trimText(p.code) }))
+    for (const code of form.projects || []) {
+      if (!projects.some((o) => lowerText(o.code) === lowerText(code))) projects.push({ code, label: code })
+    }
+    for (const name of form.groups || []) if (!groups.includes(name)) groups.push(name)
+    this.setData({
+      noticeProjectChips: projects.map((o) => Object.assign({}, o, { active: (form.projects || []).includes(o.code) })),
+      noticeRecipientChips: recipients.map((o) => Object.assign({}, o, { active: (form.recipient_codes || []).includes(o.code) })),
+      noticeGroupChips: groups.map((name) => ({ name, active: (form.groups || []).includes(name) })),
+    })
+  },
+  toggleNoticeProject(e) {
+    const code = e.currentTarget.dataset.code
+    const selected = (this.data.noticeForm.projects || []).slice()
+    const index = selected.indexOf(code)
+    if (index >= 0) selected.splice(index, 1)
+    else selected.push(code)
+    this.setData({ 'noticeForm.projects': selected }, () => this.syncNoticeChips())
+  },
+  toggleNoticeRecipient(e) {
+    const code = e.currentTarget.dataset.code
+    const selected = (this.data.noticeForm.recipient_codes || []).slice()
+    const index = selected.indexOf(code)
+    if (index >= 0) selected.splice(index, 1)
+    else selected.push(code)
+    this.setData({ 'noticeForm.recipient_codes': selected }, () => {
+      this.syncNoticeRecipients([])
+      this.syncNoticeChips()
+    })
+  },
+  toggleNoticeGroup(e) {
+    const name = e.currentTarget.dataset.name
+    const selected = (this.data.noticeForm.groups || []).slice()
+    const index = selected.indexOf(name)
+    if (index >= 0) selected.splice(index, 1)
+    else selected.push(name)
+    this.setData({ 'noticeForm.groups': selected }, () => this.syncNoticeChips())
+  },
+  onNoticeDate(e) { this.setData({ 'noticeForm.date': e.detail.value }) },
+  onNoticePinned(e) { this.setData({ 'noticeForm.pinned': !!e.detail.value }) },
   loadNoticeTypes() {
     if (!getToken()) return
     request('/archives/notice-types').then((list) => {
@@ -237,7 +375,7 @@ Page({
       if (project && ps.length && !ps.includes(project)) return false
       return type === '全部' || (n.type || '未分类') === type
     })
-    this.setData({ visibleNotices })
+    this.setData({ visibleNotices: visibleNotices.map((n) => Object.assign({}, n, { dateText: fmtDate(n.date) })) })
   },
   switchNoticeSectionTab(e) {
     this.setData({ noticeSectionTab: e.currentTarget.dataset.tab || 'notice' })
@@ -252,6 +390,13 @@ Page({
       return
     }
     const row = e && e.currentTarget && e.currentTarget.dataset.notice
+    const rowProjects = row && Array.isArray(row.projects) ? row.projects.map(String) : []
+    const rowCodes = row && Array.isArray(row.recipient_codes) ? row.recipient_codes.map(String) : []
+    const rowRecipients = row && Array.isArray(row.recipients) ? row.recipients.map(String) : []
+    const codes = row
+      ? (rowCodes.length ? rowCodes : rowRecipients.map((n) => this.recipientCodeOf(n, rowProjects[0])).filter(Boolean))
+      : []
+    const project = this.selectedProject()
     this.setData({
       noticeFormOpen: true,
       noticeEditingId: row && row.id ? row.id : null,
@@ -259,7 +404,16 @@ Page({
         title: row && row.title ? row.title : '',
         content: row && row.content ? row.content : '',
         type: row && row.type ? row.type : '',
+        date: row ? fmtDate(row.date) : today(),
+        pinned: !!(row && row.pinned),
+        projects: row ? rowProjects : (project ? [project] : []),
+        recipient_codes: [...new Set(codes)],
+        recipients: [],
+        groups: row && Array.isArray(row.groups) ? row.groups.map(String) : [],
       },
+    }, () => {
+      this.syncNoticeRecipients(rowRecipients)
+      this.syncNoticeChips()
     })
   },
   closeNoticeForm() {
@@ -277,10 +431,21 @@ Page({
   saveNotice() {
     const form = this.data.noticeForm
     if (!String(form.title || '').trim()) { wx.showToast({ title: '标题必填', icon: 'none' }); return }
+    const codes = [...new Set((form.recipient_codes || []).map(trimText).filter(Boolean))]
+    const recipients = codes.length ? codes.map((code) => this.recipientNameOf(code))
+      : [...new Set((form.recipients || []).map(trimText).filter(Boolean))]
+    this.setData({ 'noticeForm.recipient_codes': codes, 'noticeForm.recipients': recipients })
     const body = {
       title: String(form.title).trim(),
       content: form.content || '',
       type: form.type || undefined,
+      // 与 web HomeView 提交口径一致：编码优先、姓名仅作展示；日期为空传 null。
+      projects: [...new Set((form.projects || []).map(trimText).filter(Boolean))],
+      recipient_codes: codes,
+      recipients,
+      groups: [...new Set((form.groups || []).map(trimText).filter(Boolean))],
+      date: form.date || null,
+      pinned: !!form.pinned,
     }
     const editingId = this.data.noticeEditingId
     const req = editingId

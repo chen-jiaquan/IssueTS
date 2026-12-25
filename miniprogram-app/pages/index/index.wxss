@@ -11,6 +11,11 @@
 .notice-form { margin-top: 12rpx; padding: 16rpx; background: #f9fafb; border-radius: 8rpx; }
 .notice-form > .input { margin-bottom: 12rpx; }
 .notice-textarea { height: 140rpx; }
+.notice-field-label { font-size: 24rpx; color: #374151; margin: 12rpx 0 8rpx; }
+.notice-chips { display: flex; flex-wrap: wrap; gap: 8rpx; }
+.notice-chip { flex: 0 0 auto; background: #f3f4f6; color: #374151; border-radius: 20rpx; padding: 8rpx 18rpx; font-size: 24rpx; }
+.notice-chip--active { background: #2563eb; color: #fff; }
+.notice-hint { font-size: 22rpx; color: #6b7280; margin-top: 8rpx; }
 .tag { margin-right: 8rpx; }
 .section-tabs { border: 1rpx solid #e5e7eb; border-radius: 8rpx; overflow: hidden; margin-bottom: 16rpx; }
 .alert-high { background: #fee2e2; color: #dc2626; }

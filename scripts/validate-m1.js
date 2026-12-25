@@ -74,6 +74,13 @@ if (failures.length === 0) {
   if (!miniHomeWxml.includes('通知公告') || !miniHomeWxml.includes('新增通知')) {
     failures.push('小程序首页 WXML 缺少通知公告区块')
   }
+  // 新增通知与 web HomeView 一致：项目/接收人/所属组多选、日期，提交编码+姓名+组+日期。
+  for (const token of ['loadNoticeOptions', 'syncNoticeRecipients', 'syncNoticeChips', 'toggleNoticeProject', 'toggleNoticeRecipient', 'toggleNoticeGroup', 'onNoticeDate', 'recipient_codes', 'date: form.date || null', "request('/config/fields'"]) {
+    if (!miniHome.includes(token)) failures.push(`小程序新增通知缺少 web 对齐字段能力：${token}`)
+  }
+  for (const token of ['项目（可多选', '接收人（可空', '所属组（可多选', 'mode="date"', 'bindchange="onNoticeDate"', 'toggleNoticeProject', 'toggleNoticeRecipient', 'toggleNoticeGroup']) {
+    if (!miniHomeWxml.includes(token)) failures.push(`小程序新增通知 WXML 缺少字段控件：${token}`)
+  }
   // 通知公告旁新增预警并列页签（/home/alerts 契约）。
   for (const token of ["'/home/alerts'", 'loadAlerts', 'applyAlerts', 'switchNoticeSectionTab', 'visibleAlerts', 'openAlert', 'onAlertLevel']) {
     if (!miniHome.includes(token)) failures.push(`小程序首页缺少预警页签能力：${token}`)

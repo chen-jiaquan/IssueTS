@@ -18,7 +18,9 @@ export default defineConfig({
     port: 5175,
     // 端口被占用时直接失败，禁止静默漂移到 5176 导致浏览器仍连旧 Mock 服务。
     strictPort: true,
-    host: '127.0.0.1',
+    // Android 模拟器经 10.0.2.2 访问宿主机 dev server；浏览器仍可访问 127.0.0.1。
+    host: '0.0.0.0',
+    allowedHosts: ['127.0.0.1', 'localhost', '10.0.2.2', '10.0.3.2'],
     // /api 同源代理：浏览器仍访问 5175，无跨域；真实后端地址由任务环境变量决定。
     proxy: {
       '/api': {

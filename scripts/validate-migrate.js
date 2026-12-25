@@ -193,6 +193,27 @@ if (failures.length === 0) {
   for (const token of ['noticeSectionTab', 'visibleAlerts', 'alertLevel', 'openAlert(a)', '预警（{{ visibleAlerts.length }}）']) {
     if (!home.includes(token)) failures.push(`HomePanel 缺少通知公告旁的预警页签：${token}`)
   }
+  // 新增通知字段与 web HomeView/后端 noticeBody 一致：项目/接收人/所属组多选、日期、编码优先。
+  for (const token of ['loadNoticeOptions', 'syncNoticeRecipients', 'noticeProjectOptions', 'noticeRecipientOptions', 'noticeGroupOptions', 'recipientNameOf', 'recipientCodeOf', 'date: noticeForm.date || null', '<select multiple class="m6-notice-select"', 'type="date"']) {
+    if (!home.includes(token)) failures.push(`HomePanel 新增通知缺少 web 对齐字段：${token}`)
+  }
+  const homeWxmlFields = ['项目（可多选', '接收人（可空', '所属组（可多选', '选择所属组后，该组人员均可收到通知']
+  for (const token of homeWxmlFields) {
+    if (!home.includes(token)) failures.push(`HomePanel 新增通知表单缺少字段说明：${token}`)
+  }
+  const noticeDto = read('src/core/dto/index.ts')
+  for (const token of ['date?: string | null', 'projects?: string[]', 'recipient_codes?: string[]', 'groups?: string[]']) {
+    if (!noticeDto.includes(token)) failures.push(`Notice DTO 缺少通知字段：${token}`)
+  }
+  const noticeSchema = fs.readFileSync(path.join(root, 'server', 'src', 'schemas', 'stats.js'), 'utf8')
+  const noticeBody = noticeSchema.slice(noticeSchema.indexOf('export const noticeBody'), noticeSchema.indexOf('export const todoBody'))
+  for (const token of ["body('title')", "body('projects')", "body('recipient_codes')", "body('groups')", "body('date')", 'recipient_codes.*']) {
+    if (!noticeBody.includes(token)) failures.push(`后端 noticeBody 未校验通知字段：${token}`)
+  }
+  const miniHomeWxml = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'index', 'index.wxml'), 'utf8')
+  for (const token of ['项目（可多选', '接收人（可空', '所属组（可多选', 'bindchange="onNoticeDate"']) {
+    if (!miniHomeWxml.includes(token)) failures.push(`小程序新增通知表单缺少 web 对齐字段：${token}`)
+  }
   for (const token of ['listAggregatedTodos', 'createTodo', 'updateTodo', 'owner_code', 'start_date', 'meeting_board', 'DASH_TODO']) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少：${token}`)
   }

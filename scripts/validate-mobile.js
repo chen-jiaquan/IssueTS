@@ -46,6 +46,29 @@ if (failures.length === 0) {
   // 相对资源路径：Android WebView 通过 https://appassets.androidplatform.net 加载 assets 时需要。
   if (!vite.includes("base: './'")) failures.push('vite.config.js 缺少 base: "./"（WebView 相对路径）')
 
+  // Android 调试壳：INTERNET 权限、Debug WebView 远程调试、dev/离线地址切换、本机 API 基址注入。
+  const manifest = fs.readFileSync(path.join(mobileRoot, 'android-wrapper/app/src/main/AndroidManifest.xml'), 'utf8')
+  const mainActivity = fs.readFileSync(path.join(mobileRoot, 'android-wrapper/app/src/main/java/com/issuests/mobile/MainActivity.java'), 'utf8')
+  const androidDev = fs.readFileSync(path.join(root, 'scripts/android-dev.js'), 'utf8')
+  const main = read('src/main.ts')
+  const http = read('src/core/api/http.ts')
+  if (!manifest.includes('android.permission.INTERNET')) failures.push('AndroidManifest 缺少 INTERNET 权限')
+  if (!mainActivity.includes('WebView.setWebContentsDebuggingEnabled(true)')) failures.push('MainActivity 未开启 WebView 远程调试')
+  if (!mainActivity.includes('getStringExtra("url")') || !mainActivity.includes('getStringExtra("api_base")') || !mainActivity.includes('onNewIntent')) failures.push('MainActivity 缺少 dev/离线地址切换入口或运行时切换支持')
+  if (!vite.includes("host: '0.0.0.0'") || !vite.includes("'10.0.2.2'")) failures.push('vite.config.js 未允许模拟器经 10.0.2.2 访问')
+  if (!http.includes('configureDevApiBase') || !main.includes('configureDevApiBase')) failures.push('H5 入口未支持本机 api_base 注入')
+  if (!androidDev.includes('assembleDebug') || !androidDev.includes('syncAssets') || !androidDev.includes('startActivity') || !androidDev.includes('checkPort')) failures.push('scripts/android-dev.js 缺少构建/安装/启动或前置依赖检查链路')
+  const rootPkg = fs.readFileSync(path.join(root, 'package.json'), 'utf8')
+  if (!rootPkg.includes('"dev:mobile:real"')) failures.push('package.json 缺少 dev:mobile:real 真实联调脚本')
+  const androidDebug = fs.readFileSync(path.join(root, 'scripts/android-debug.js'), 'utf8')
+  const launch = fs.readFileSync(path.join(root, '.vscode/launch.json'), 'utf8')
+  const tasks = fs.readFileSync(path.join(root, '.vscode/tasks.json'), 'utf8')
+  if (!androidDebug.includes('forwardDevtools') || !androidDebug.includes('ensureBackend') || !androidDebug.includes('ensureEmulator')) failures.push('scripts/android-debug.js 缺少一键调试编排链路')
+  if (!launch.includes('Android：一键调试 WebView（自动起环境）') || !launch.includes('"preLaunchTask": "android: debug env"')) failures.push('launch.json 缺少 Android 一键调试配置')
+  if (!tasks.includes('"label": "android: debug env"') || !tasks.includes('"label": "android: debug stop"')
+    || !tasks.includes('"isBackground": true') || !tasks.includes('ANDROID_DEBUG_READY')
+    || !androidDebug.includes("opts.watch")) failures.push('tasks.json 缺少 Android 常驻调试环境任务或未等待 ANDROID_DEBUG_READY')
+
   // 条件编译标记：Android(APP-PLUS) / 鸿蒙(APP-HARMONY) / 微信(MP-WEIXIN) / iOS 占位。
   if (!platform.includes('#ifdef APP-PLUS')) failures.push('platform 缺少 Android 条件编译标记')
   if (!platform.includes('#ifdef APP-HARMONY')) failures.push('platform 缺少鸿蒙条件编译标记')
@@ -84,6 +107,7 @@ console.log('分层结构（core/platform/ui/features）：' + (failures.some((f
 console.log('字段对齐校验：' + (failures.some((f) => f.includes('字段对齐') || f.includes('权威')) ? 'FAIL' : 'PASS'))
 console.log('缓存隔离：' + (failures.some((f) => f.includes('cacheDir')) ? 'FAIL' : 'PASS'))
 console.log('WebView 相对路径：' + (failures.some((f) => f.includes('base:')) ? 'FAIL' : 'PASS'))
+console.log('Android 调试壳（inspect / 10.0.2.2 联调 / VS Code 一键调试）：' + (failures.some((f) => f.includes('AndroidManifest') || f.includes('MainActivity') || f.includes('模拟器经') || f.includes('api_base') || f.includes('android-dev') || f.includes('android-debug') || f.includes('launch.json') || f.includes('tasks.json')) ? 'FAIL' : 'PASS'))
 console.log('Android 条件编译标记：' + (failures.some((f) => f.includes('Android 条件')) ? 'FAIL' : 'PASS'))
 console.log('鸿蒙条件编译标记：' + (failures.some((f) => f.includes('鸿蒙条件')) ? 'FAIL' : 'PASS'))
 console.log('iOS DEFERRED 占位：' + (failures.some((f) => f.includes('APP-IOS') || f.includes('DEFERRED')) ? 'FAIL' : 'PASS'))

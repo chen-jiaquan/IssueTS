@@ -1,6 +1,6 @@
 // M1 API 客户端：登录/注册/项目申请 + 后续 M2~M4 方法签名。
 // USE_MOCK=true 时走无后端演示分支；false 时使用真实 HTTP 客户端（字段/响应形状不变）。
-import { request, uploadImage as httpUploadImage, tokens, logout, configureApi, getBaseURL, onAuthEvent, ApiError } from './http'
+import { request, uploadImage as httpUploadImage, tokens, logout, configureApi, configureDevApiBase, getBaseURL, onAuthEvent, ApiError } from './http'
 import { platform } from '../../platform'
 import { extendedApi, setExtendedMock } from './extended'
 export { extendedApi } from './extended'
@@ -13,7 +13,7 @@ import type {
 // USE_MOCK 默认 true；VS Code 调试任务通过 VITE_MOBILE_USE_MOCK=false 切换到真实后端。
 export const USE_MOCK = import.meta.env.VITE_MOBILE_USE_MOCK !== 'false'
 setExtendedMock(USE_MOCK)
-export { configureApi, getBaseURL, tokens, logout, onAuthEvent, ApiError }
+export { configureApi, configureDevApiBase, getBaseURL, tokens, logout, onAuthEvent, ApiError }
 
 export interface PersonnelRecord {
   code: string

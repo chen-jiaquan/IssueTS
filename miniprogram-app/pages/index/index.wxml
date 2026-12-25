@@ -76,10 +76,31 @@
       <button wx:if="{{canEditNotice}}" class="btn btn-secondary btn-mini" bindtap="openNoticeForm" style="margin-top:12rpx">新增通知</button>
       <view wx:if="{{noticeFormOpen}}" class="notice-form">
         <input class="input" placeholder="标题" value="{{noticeForm.title}}" data-field="title" bindinput="onNoticeField" />
+        <view class="notice-field-label">项目（可多选，留空则全员可见）</view>
+        <view class="notice-chips">
+          <button wx:for="{{noticeProjectChips}}" wx:key="code" class="notice-chip {{item.active ? 'notice-chip--active' : ''}}" data-code="{{item.code}}" bindtap="toggleNoticeProject">{{item.label}}</button>
+        </view>
+        <view class="notice-field-label">接收人（可空，默认通知项目全员）</view>
+        <view class="notice-chips">
+          <button wx:for="{{noticeRecipientChips}}" wx:key="code" class="notice-chip {{item.active ? 'notice-chip--active' : ''}}" data-code="{{item.code}}" bindtap="toggleNoticeRecipient">{{item.label}}</button>
+        </view>
+        <view class="notice-field-label">所属组（可多选）</view>
+        <view class="notice-chips">
+          <button wx:for="{{noticeGroupChips}}" wx:key="name" class="notice-chip {{item.active ? 'notice-chip--active' : ''}}" data-name="{{item.name}}" bindtap="toggleNoticeGroup">{{item.name}}</button>
+        </view>
+        <view class="notice-hint">选择所属组后，该组人员均可收到通知</view>
+        <view class="notice-hint">{{noticeOptionMessage}}</view>
         <textarea class="input notice-textarea" placeholder="内容" value="{{noticeForm.content}}" data-field="content" bindinput="onNoticeField" />
         <picker mode="selector" range="{{noticeTypes}}" bindchange="onNoticeTypePicker">
           <view class="picker">类型：{{noticeForm.type || '未分类'}}</view>
         </picker>
+        <picker mode="date" value="{{noticeForm.date}}" bindchange="onNoticeDate" style="margin-top:12rpx">
+          <view class="picker">日期：{{noticeForm.date || '请选择'}}</view>
+        </picker>
+        <view class="row" style="margin-top:12rpx">
+          <view class="notice-field-label">置顶</view>
+          <switch checked="{{noticeForm.pinned}}" bindchange="onNoticePinned" />
+        </view>
         <view class="row" style="margin-top:12rpx">
           <button class="btn btn-mini" bindtap="saveNotice">保存</button>
           <button class="btn btn-secondary btn-mini" bindtap="closeNoticeForm">取消</button>
@@ -90,7 +111,8 @@
       <view wx:for="{{visibleNotices}}" wx:key="id" class="list-item">
         <view class="list-title"><text wx:if="{{item.type}}" class="tag">{{item.type}}</text> {{item.title || '未命名通知'}}</view>
         <view class="list-meta">{{item.content || '（无内容）'}}</view>
-        <view wx:if="{{item.date || item.created_by}}" class="list-meta">{{item.date || ''}} {{item.created_by ? '发布人：' + item.created_by : ''}}</view>
+        <view wx:if="{{item.dateText || item.created_by}}" class="list-meta">{{item.dateText || ''}} {{item.created_by ? '发布人：' + item.created_by : ''}}</view>
+        <view wx:if="{{item.recipients.length || item.groups.length}}" class="list-meta">接收范围：<text wx:for="{{item.recipients}}" wx:for-item="person" wx:key="*this">{{person}} </text><text wx:for="{{item.groups}}" wx:for-item="grp" wx:key="*this">[{{grp}}] </text></view>
         <view wx:if="{{canEditNotice}}" class="row" style="margin-top:8rpx">
           <button class="btn btn-mini" data-notice="{{item}}" bindtap="openNoticeForm">编辑</button>
           <button class="btn btn-secondary btn-mini" data-notice="{{item}}" bindtap="removeNotice">删除</button>

@@ -46,6 +46,14 @@ let baseURL = '/api'
 export function configureApi(options: { baseURL?: string }): void {
   if (options.baseURL) baseURL = options.baseURL.replace(/\/$/, '')
 }
+// 仅允许本机开发地址，供 Android 调试壳通过 ?api_base= 注入后端基址，避免任意外链劫持请求。
+export function configureDevApiBase(raw: string | null | undefined): boolean {
+  if (!raw) return false
+  const value = raw.trim()
+  if (!/^https?:\/\/(10\.0\.2\.2|10\.0\.3\.2|127\.0\.0\.1|localhost)(:\d+)?\/api\/?$/.test(value)) return false
+  configureApi({ baseURL: value })
+  return true
+}
 export function getBaseURL(): string { return baseURL }
 
 const TOKEN_KEY = 'access_token'

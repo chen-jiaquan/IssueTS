@@ -2,7 +2,7 @@
 // 首页工作台（手机端）：KPI / 统计页签 / 预警 / 通知公告 / 会议看板标记。
 // 窄屏适配：卡片 + 折叠面板 + 横向滚动页签，不使用宽表格。
 import { computed, onMounted, reactive, ref } from 'vue'
-import { api, extendedApi, tokens } from '../../core/api'
+import { api, extendedApi, tokens, type IssueFieldConfig } from '../../core/api'
 import type { MobileNavigationRequest } from '../../core/navigation'
 import { todoTargetId } from '../../core/navigation'
 import { platform } from '../../platform'
@@ -76,7 +76,94 @@ const noticeTypes = ref<DictRecord[]>([])
 const noticeType = ref('')
 const noticeFormOpen = ref(false)
 const noticeEditingId = ref<string | number | null>(null)
-const noticeForm = reactive({ title: '', content: '', type: '' })
+// 通知表单字段与 web HomeView 一致：项目/接收人/所属组均多选，日期为 YYYY-MM-DD。
+type PersonOption = { value: string; label: string }
+type NoticeOptionMeta = {
+  code?: string | null; name?: string; group?: string; company_name?: string
+  projects?: string[]; enabled?: boolean
+}
+const noticeForm = reactive({
+  title: '', content: '', type: '', date: '', pinned: false,
+  projects: [] as string[], recipient_codes: [] as string[], recipients: [] as string[], groups: [] as string[],
+})
+const noticeProjectOptions = ref<PersonOption[]>([])
+const noticeGroupOptions = ref<string[]>([])
+const noticeRecipientMeta = ref<NoticeOptionMeta[]>([])
+const noticeProjectMeta = ref<NoticeOptionMeta[]>([])
+
+function trimText(v: unknown): string { return String(v ?? '').trim() }
+function lowerText(v: unknown): string { return trimText(v).toLowerCase() }
+function mergeByCode<T extends { code?: string | null }>(...lists: Array<Array<T> | undefined | null>): T[] {
+  const map = new Map<string, T>()
+  for (const list of lists) {
+    for (const item of list || []) {
+      const code = trimText(item.code)
+      if (!code) continue
+      const key = lowerText(code)
+      const prev = map.get(key)
+      map.set(key, { ...(prev || {}), ...item, code: prev?.code || code } as T)
+    }
+  }
+  return [...map.values()]
+}
+function allNoticeRecipients(): PersonOption[] {
+  const map = new Map<string, PersonOption>()
+  for (const p of noticeRecipientMeta.value) {
+    const code = trimText(p.code)
+    const name = trimText(p.name)
+    if (!code || !name || p.enabled === false || map.has(lowerText(code))) continue
+    map.set(lowerText(code), { value: code, label: name })
+  }
+  return [...map.values()]
+}
+// 与 web personnelOptionsWith 一致：保留历史值，避免旧通知的接收人无法回显。
+const noticeRecipientOptions = computed<PersonOption[]>(() => {
+  const options = allNoticeRecipients()
+  const known = new Set(options.map((o) => lowerText(o.value)))
+  const extras: PersonOption[] = []
+  for (const code of noticeForm.recipient_codes) {
+    if (known.has(lowerText(code))) continue
+    known.add(lowerText(code))
+    extras.push({ value: code, label: recipientNameOf(code) || code })
+  }
+  return [...options, ...extras]
+})
+function recipientNameOf(code: string, fallback = ''): string {
+  const hit = allNoticeRecipients().find((o) => lowerText(o.value) === lowerText(code))
+  return hit?.label || trimText(fallback) || code
+}
+function recipientCodeOf(name: string, project?: string): string {
+  const target = trimText(name)
+  if (!target) return ''
+  const company = trimText(noticeProjectMeta.value.find((p) => p.code === project)?.company_name)
+  const candidates = noticeRecipientMeta.value.filter((p) => trimText(p.name) === target && trimText(p.code))
+  if (!candidates.length) return ''
+  const score = (p: NoticeOptionMeta): number => {
+    const own = Array.isArray(p.projects) ? p.projects : []
+    return (company && trimText(p.company_name) === company ? 2 : 0)
+      + (project && own.includes(project) ? 1 : 0) + (own.includes('ALL') ? 1 : 0)
+  }
+  const sorted = [...candidates].sort((a, b) => score(b) - score(a))
+  return sorted[1] && score(sorted[0]) === score(sorted[1]) ? '' : trimText(sorted[0].code)
+}
+function today(): string {
+  return fmtDate(new Date())
+}
+// 与 web HomeView.fmtDate 一致：按本地时区展示后端 DATE/ISO 日期。
+function fmtDate(v: unknown): string {
+  if (!v) return ''
+  const d = v instanceof Date ? v : new Date(String(v))
+  if (Number.isNaN(d.getTime())) return String(v).slice(0, 10)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+function syncNoticeRecipients(fallback: string[] = noticeForm.recipients): void {
+  const codes = [...new Set(noticeForm.recipient_codes.map((c) => trimText(c)).filter(Boolean))]
+  noticeForm.recipient_codes = codes
+  noticeForm.recipients = codes.length
+    ? codes.map((code) => recipientNameOf(code))
+    : [...new Set(fallback.map((n) => trimText(n)).filter(Boolean))]
+}
 
 function dictName(d: DictRecord): string {
   const v = d.name ?? d.label ?? d.code ?? d.key ?? d.value ?? d.id
@@ -109,6 +196,13 @@ const noticeTypeOptions = computed(() => {
 })
 const visibleNotices = computed(() => notices.value.filter((n) =>
   inScope(n as unknown as AggregatedTodo) && (!noticeType.value || (n.type || '未分类') === noticeType.value)))
+// 与 web HomeView 的 noticeAudience 一致：展示接收人与所属组。
+function noticeAudience(n: Notice): string {
+  const parts: string[] = []
+  if (Array.isArray(n.recipients) && n.recipients.length) parts.push(`接收人：${n.recipients.join('、')}`)
+  if (Array.isArray(n.groups) && n.groups.length) parts.push(`组：${n.groups.join('、')}`)
+  return parts.join('；')
+}
 
 const alertGroups = computed(() => LEVELS.map((l) => ({
   key: l.key,
@@ -186,6 +280,31 @@ async function loadNoticeTypes(): Promise<void> {
     fail('通知类型加载', e)
   }
 }
+// 与 web HomeView 一致：字段配置为首选来源，档案明细补充启用状态与所属组。
+async function loadNoticeOptions(): Promise<void> {
+  try {
+    const emptyConfig: IssueFieldConfig = { fields: [], dicts: {}, personnel: [], projects: [], customFields: [] }
+    const [cfg, persons, projects] = await Promise.all([
+      api.issueFieldConfig().catch(() => emptyConfig),
+      extendedApi.listArchive('personnel').catch(() => []),
+      api.listProjects().catch(() => []),
+    ])
+    const enabledPersons = (Array.isArray(persons) ? persons : [])
+      .filter((p) => (p as NoticeOptionMeta).enabled !== false) as NoticeOptionMeta[]
+    noticeRecipientMeta.value = mergeByCode<NoticeOptionMeta>(cfg.personnel || [], enabledPersons)
+      .filter((p) => !!trimText(p.code) && !!trimText(p.name))
+    noticeProjectMeta.value = mergeByCode<NoticeOptionMeta>(cfg.projects || [], Array.isArray(projects) ? projects : [])
+      .filter((p) => !!trimText(p.code))
+    noticeProjectOptions.value = noticeProjectMeta.value.map((p) => ({
+      value: String(p.code), label: trimText(p.name) || String(p.code),
+    }))
+    noticeGroupOptions.value = [...new Set(
+      noticeRecipientMeta.value.map((p) => trimText(p.group)).filter(Boolean),
+    )]
+  } catch (e) {
+    fail('通知选项加载', e)
+  }
+}
 async function loadPlans(): Promise<void> {
   try {
     const query = filter.project ? { project: filter.project } : {}
@@ -243,9 +362,22 @@ function openMeeting(kind: MeetingKind, row: AggregatedTodo): void {
 // ---------- 通知公告 ----------
 function openNotice(row?: Notice): void {
   noticeEditingId.value = row?.id ?? null
+  const rowProjects = Array.isArray(row?.projects) ? row!.projects!.map(String) : []
+  const rowCodes = Array.isArray(row?.recipient_codes) ? row!.recipient_codes!.map(String) : []
+  const rowRecipients = Array.isArray(row?.recipients) ? row!.recipients!.map(String) : []
+  const codes = row
+    ? (rowCodes.length ? rowCodes : rowRecipients.map((n) => recipientCodeOf(n, rowProjects[0])).filter(Boolean))
+    : []
   noticeForm.title = row?.title ?? ''
   noticeForm.content = row?.content ?? ''
   noticeForm.type = row?.type ?? ''
+  noticeForm.date = row ? fmtDate(row.date) : today()
+  noticeForm.pinned = !!row?.pinned
+  noticeForm.projects = row ? rowProjects : (filter.project ? [filter.project] : [])
+  noticeForm.recipient_codes = [...new Set(codes)]
+  noticeForm.recipients = []
+  syncNoticeRecipients(rowRecipients)
+  noticeForm.groups = Array.isArray(row?.groups) ? row!.groups!.map(String) : []
   noticeFormOpen.value = true
 }
 async function saveNotice(): Promise<void> {
@@ -253,11 +385,19 @@ async function saveNotice(): Promise<void> {
     note('标题必填')
     return
   }
+  syncNoticeRecipients()
   try {
     const body: Partial<Notice> = {
       title: noticeForm.title.trim(),
       content: noticeForm.content,
       type: noticeForm.type || undefined,
+      // 与 web HomeView 提交口径一致：编码优先，姓名仅作展示；日期为空传 null。
+      projects: [...new Set(noticeForm.projects.map((p) => trimText(p)).filter(Boolean))],
+      recipient_codes: [...noticeForm.recipient_codes],
+      recipients: [...noticeForm.recipients],
+      groups: [...new Set(noticeForm.groups.map((g) => trimText(g)).filter(Boolean))],
+      date: noticeForm.date || null,
+      pinned: noticeForm.pinned,
     }
     if (noticeEditingId.value === null || noticeEditingId.value === undefined) {
       await extendedApi.createNotice(body)
@@ -308,6 +448,7 @@ async function toggleMeeting(row: AggregatedTodo, checked: boolean): Promise<voi
 onMounted(() => {
   void loadProjects()
   void loadNoticeTypes()
+  void loadNoticeOptions()
   void reloadAll()
 })
 </script>
@@ -408,6 +549,22 @@ onMounted(() => {
       </div>
       <div v-if="noticeFormOpen" class="m2-detail">
         <label>标题<input v-model="noticeForm.title" maxlength="255" placeholder="请输入标题" /></label>
+        <label>项目（可多选，留空则全员可见）
+          <select multiple class="m6-notice-select" v-model="noticeForm.projects">
+            <option v-for="p in noticeProjectOptions" :key="p.value" :value="p.value">{{ p.label }}</option>
+          </select>
+        </label>
+        <label>接收人（可空，默认通知项目全员）
+          <select multiple class="m6-notice-select" v-model="noticeForm.recipient_codes" @change="syncNoticeRecipients()">
+            <option v-for="o in noticeRecipientOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+          </select>
+        </label>
+        <label>所属组（可多选）
+          <select multiple class="m6-notice-select" v-model="noticeForm.groups">
+            <option v-for="g in noticeGroupOptions" :key="g" :value="g">{{ g }}</option>
+          </select>
+        </label>
+        <span class="m6-notice-hint">选择所属组后，该组人员均可收到通知</span>
         <label>内容<textarea v-model="noticeForm.content" rows="3" placeholder="请输入内容"></textarea></label>
         <label>类型
           <select v-model="noticeForm.type">
@@ -415,6 +572,8 @@ onMounted(() => {
             <option v-for="t in noticeTypes" :key="dictName(t)" :value="dictName(t)">{{ dictName(t) }}</option>
           </select>
         </label>
+        <label>日期<input v-model="noticeForm.date" type="date" /></label>
+        <label class="m6-check"><input v-model="noticeForm.pinned" type="checkbox" /> 置顶</label>
         <div class="m2-actions">
           <button @click="saveNotice">保存</button>
           <button @click="noticeFormOpen = false">取消</button>
@@ -424,6 +583,10 @@ onMounted(() => {
       <div v-for="n in visibleNotices" :key="n.id ?? n.title" class="m6-card">
         <div class="m6-card-main"><span v-if="n.type" class="chip">{{ n.type }}</span>{{ n.title || '未命名通知' }}</div>
         <div class="m6-card-meta">{{ n.content || '（无内容）' }}</div>
+        <div class="m6-card-meta">
+          {{ fmtDate(n.date) || '未设置日期' }} · {{ n.created_by || '系统' }}
+          <template v-if="noticeAudience(n)"> · {{ noticeAudience(n) }}</template>
+        </div>
         <div class="m2-actions">
           <button @click="openNotice(n)">编辑</button>
           <button @click="removeNotice(n)">删除</button>
@@ -493,4 +656,7 @@ onMounted(() => {
 .m6-fold :deep(.m2-detail input),
 .m6-fold :deep(.m2-detail select),
 .m6-fold :deep(.m2-detail textarea) { font-size: 13px; }
+.m6-notice-select { min-height: 84px; width: 100%; }
+.m6-notice-hint { display: block; font-size: 12px; color: var(--muted, #6b7280); margin: 0 0 6px; }
+.m6-check { display: flex; flex-direction: row; align-items: center; gap: 6px; }
 </style>

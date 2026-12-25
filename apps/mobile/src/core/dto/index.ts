@@ -202,7 +202,13 @@ export interface Notice {
   title?: string
   content?: string
   type?: string
+  date?: string | null
   pinned?: boolean
+  projects?: string[]
+  recipients?: string[]
+  recipient_codes?: string[]
+  groups?: string[]
+  created_by?: string
   issue_seq?: number
   plan_id?: string
   created_at?: string
