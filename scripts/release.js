@@ -43,6 +43,13 @@ const EXCLUDES = new Set([
 ])
 const isExcluded = (name) => EXCLUDES.has(name) || name.startsWith('.env.') && name !== '.env.example' || name.endsWith('.log') || name.endsWith('.pem') || name.endsWith('.key') || name.endsWith('.crt') || name.endsWith('.zip')
 
+// Windows 检出（core.autocrlf=true）会让 .sh 带 CRLF，Linux 容器执行 entrypoint 时报
+// "no such file or directory"；发布包统一把 shell 脚本归一为 LF。
+function copyFile(src, dest) {
+  if (src.endsWith('.sh')) writeFileSync(dest, readFileSync(src, 'utf8').replace(/\r\n/g, '\n'))
+  else copyFileSync(src, dest)
+}
+
 function copyDir(src, dest) {
   mkdirSync(dest, { recursive: true })
   for (const entry of readdirSync(src, { withFileTypes: true })) {
@@ -50,7 +57,7 @@ function copyDir(src, dest) {
     const from = path.join(src, entry.name)
     const to = path.join(dest, entry.name)
     if (entry.isDirectory()) copyDir(from, to)
-    else copyFileSync(from, to)
+    else copyFile(from, to)
   }
 }
 
@@ -73,7 +80,7 @@ mkdirSync(outDir, { recursive: true })
 for (const file of ROOT_FILES) {
   const src = path.join(root, file)
   if (!existsSync(src)) throw new Error(`缺少发版必需文件：${file}`)
-  copyFileSync(src, path.join(outDir, file))
+  copyFile(src, path.join(outDir, file))
 }
 for (const dir of ROOT_DIRS) {
   const src = path.join(root, dir)
@@ -85,7 +92,7 @@ const mobileDest = path.join(outDir, 'apps', 'mobile')
 mkdirSync(mobileDest, { recursive: true })
 for (const file of MOBILE_FILES) {
   const src = path.join(MOBILE_ROOT, file)
-  if (existsSync(src)) copyFileSync(src, path.join(mobileDest, file))
+  if (existsSync(src)) copyFile(src, path.join(mobileDest, file))
 }
 for (const dir of MOBILE_DIRS) {
   copyDir(path.join(MOBILE_ROOT, dir), path.join(mobileDest, dir))

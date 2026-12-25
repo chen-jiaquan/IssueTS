@@ -4,17 +4,6 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>IssueTS 移动端</title>
-    <script>
-      // 首屏前应用本地主题，避免切换后刷新出现白屏闪烁（与网页端 theme 契约一致）。
-      (function () {
-        try {
-          var saved = localStorage.getItem('theme')
-          document.documentElement.dataset.theme = ['ocean', 'paper', 'warm'].indexOf(saved) >= 0 ? saved : 'ocean'
-        } catch (e) {
-          document.documentElement.dataset.theme = 'ocean'
-        }
-      })()
-    </script>
   </head>
   <body>
     <div id="app"></div>

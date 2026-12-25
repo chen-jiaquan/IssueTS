@@ -41,6 +41,7 @@ if (failures.length === 0) {
   const themeSwitcher = read('src/ui/ThemeSwitcher.vue')
   const css = read('src/ui/styles.css')
   const html = read('index.html')
+  const mainTs = read('src/main.ts')
 
   // 扩展 API 覆盖：通知/待办/档案/系统管理/申请审核/增强接口。
   // 导入导出与系统管理方法保留在 core API 供其他端复用，但移动端已不提供入口。
@@ -337,7 +338,9 @@ if (failures.length === 0) {
   for (const key of ['ocean', 'paper', 'warm']) {
     if (!css.includes(`:root[data-theme='${key}']`)) failures.push(`styles.css 缺少主题变量：${key}`)
   }
-  if (!html.includes("localStorage.getItem('theme')")) failures.push('index.html 首屏未应用本地主题')
+  // 主题初始化放在模块脚本而非 index.html 内联脚本，避免触发生产 CSP script-src 'self'。
+  if (!mainTs.includes("localStorage.getItem('theme')")) failures.push('main.ts 首屏未应用本地主题')
+  if (/<script(?![^>]*\bsrc=)/i.test(html)) failures.push('index.html 含内联脚本，会触发生产 CSP 拦截')
   const miniThemeJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'utils', 'theme.js'), 'utf8')
   const miniMineJs = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'mine', 'mine.js'), 'utf8')
   const miniMineWxml = fs.readFileSync(path.join(root, 'miniprogram-app', 'pages', 'mine', 'mine.wxml'), 'utf8')
