@@ -2133,3 +2133,31 @@ test('未映射排序列时按 Excel 行号写入 sort，保证导入顺序可�
   assert.equal(res.status, 200, await res.text())
   assert.deepEqual(inserts.map((params) => params[22]), [2, 3, 4, 5])
 })
+
+test('多机扩展开关默认保持单机行为，关闭运行时写 .env 时拒绝修改连接配置', async () => {
+  const { config } = await import('../src/config/index.js')
+  const { getPortConfig, updatePortConfig } = await import('../src/services/envConfig.js')
+
+  assert.equal(config.runMigrationsOnStart, true)
+  assert.equal(config.backupSchedulerEnabled, true)
+  assert.equal(config.allowRuntimeEnvWrite, true)
+  assert.equal((await getPortConfig()).allowRuntimeEnvWrite, true)
+
+  const original = config.allowRuntimeEnvWrite
+  config.allowRuntimeEnvWrite = false
+  try {
+    assert.equal((await getPortConfig()).allowRuntimeEnvWrite, false)
+    await assert.rejects(
+      () => updatePortConfig({ appPort: 3999 }),
+      (err) => err.httpStatus === 403 && err.code === 40301 && /ALLOW_RUNTIME_ENV_WRITE/.test(err.message),
+    )
+    const res = await fetch(`${baseUrl}/api/monitor/ports`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${adminToken()}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ appPort: 3999 }),
+    })
+    assert.equal(res.status, 403)
+  } finally {
+    config.allowRuntimeEnvWrite = original
+  }
+})

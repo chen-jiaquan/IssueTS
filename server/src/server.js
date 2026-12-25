@@ -6,7 +6,11 @@ import { startIdleSessionCleanup, stopIdleSessionCleanup } from './services/sess
 
 const server = app.listen(config.port, () => {
   console.log(`[server] 已启动: http://localhost:${config.port} (env=${config.env})`)
-  startBackupScheduler()
+  if (config.backupSchedulerEnabled) {
+    startBackupScheduler()
+  } else {
+    console.log('[server] 已关闭内置备份调度（BACKUP_SCHEDULER_ENABLED=false），由独立备份节点执行')
+  }
   startIdleSessionCleanup()
 })
 

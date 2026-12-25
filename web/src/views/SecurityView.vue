@@ -108,6 +108,7 @@ const portConfig = ref({
   redis: { enabled: false, host: 'localhost', port: 6379, passwordConfigured: false },
   envFile: '.env',
   restartRequired: true,
+  allowRuntimeEnvWrite: true,
 })
 const portSaving = ref(false)
 const idleTimeout = ref({ minutes: 30 })
@@ -1158,7 +1159,12 @@ async function loadPortSettings() {
   }
 }
 
+const canWriteRuntimeEnv = computed(() => portConfig.value.allowRuntimeEnvWrite !== false)
+
 async function savePortSettings() {
+  if (!canWriteRuntimeEnv.value) {
+    return ElMessage.warning('已关闭运行时改写 .env，请通过服务端环境变量维护连接配置')
+  }
   const cfg = portConfig.value
   const ports = [cfg.server.appPort, cfg.database.port, cfg.redis.port]
   if (!ports.every((p) => Number.isInteger(Number(p)) && Number(p) >= 1 && Number(p) <= 65535)) {
@@ -2056,15 +2062,17 @@ onBeforeUnmount(() => {
           <span class="tip">最后更新：{{ monitorUpdatedAt || '—' }}</span>
         </div>
         <el-card shadow="never" header="访问连接配置" style="margin-bottom: 16px">
-          <el-alert type="warning" :closable="false" show-icon style="margin-bottom: 12px"
+          <el-alert v-if="canWriteRuntimeEnv" type="warning" :closable="false" show-icon style="margin-bottom: 12px"
             title="配置按“服务监听 → PostgreSQL → Redis缓存”分组；保存后需重启后端服务生效，端口还需与实际服务监听端口一致。密码类配置不展示、不在本面板修改。" />
+          <el-alert v-else type="info" :closable="false" show-icon style="margin-bottom: 12px"
+            title="当前为只读模式（ALLOW_RUNTIME_ENV_WRITE=false）：连接配置由服务端环境变量统一维护，页面不支持改写 .env。" />
           <el-row :gutter="20">
             <el-col :xs="24" :lg="8">
               <div class="config-group-title">1. 服务监听</div>
               <el-form label-position="top" @submit.prevent>
                 <el-form-item label="服务端口 APP_PORT">
                   <el-input-number v-model="portConfig.server.appPort" :min="1" :max="65535"
-                    controls-position="right" style="width: 100%" />
+                    :disabled="!canWriteRuntimeEnv" controls-position="right" style="width: 100%" />
                 </el-form-item>
               </el-form>
               <el-descriptions :column="1" border size="small">
@@ -2077,31 +2085,31 @@ onBeforeUnmount(() => {
               <div class="config-group-title">2. PostgreSQL 数据库</div>
               <el-form label-position="top" @submit.prevent>
                 <el-form-item label="主机 POSTGRES_HOST">
-                  <el-input v-model="portConfig.database.host" placeholder="localhost" />
+                  <el-input v-model="portConfig.database.host" :disabled="!canWriteRuntimeEnv" placeholder="localhost" />
                 </el-form-item>
                 <el-row :gutter="8">
                   <el-col :span="12">
                     <el-form-item label="端口 POSTGRES_PORT">
                       <el-input-number v-model="portConfig.database.port" :min="1" :max="65535"
-                        controls-position="right" style="width: 100%" />
+                        :disabled="!canWriteRuntimeEnv" controls-position="right" style="width: 100%" />
                     </el-form-item>
                   </el-col>
                   <el-col :span="12">
                     <el-form-item label="连接池上限 PG_POOL_MAX">
                       <el-input-number v-model="portConfig.database.poolMax" :min="1" :max="200"
-                        controls-position="right" style="width: 100%" />
+                        :disabled="!canWriteRuntimeEnv" controls-position="right" style="width: 100%" />
                     </el-form-item>
                   </el-col>
                 </el-row>
                 <el-row :gutter="8">
                   <el-col :span="12">
                     <el-form-item label="库名 POSTGRES_DB">
-                      <el-input v-model="portConfig.database.name" placeholder="issue_tracker" />
+                      <el-input v-model="portConfig.database.name" :disabled="!canWriteRuntimeEnv" placeholder="issue_tracker" />
                     </el-form-item>
                   </el-col>
                   <el-col :span="12">
                     <el-form-item label="用户 POSTGRES_USER">
-                      <el-input v-model="portConfig.database.user" placeholder="issue" />
+                      <el-input v-model="portConfig.database.user" :disabled="!canWriteRuntimeEnv" placeholder="issue" />
                     </el-form-item>
                   </el-col>
                 </el-row>
@@ -2112,14 +2120,14 @@ onBeforeUnmount(() => {
               <div class="config-group-title">3. Redis 缓存（可选）</div>
               <el-form label-position="top" @submit.prevent>
                 <el-form-item label="启用 REDIS_ENABLED">
-                  <el-switch v-model="portConfig.redis.enabled" />
+                  <el-switch v-model="portConfig.redis.enabled" :disabled="!canWriteRuntimeEnv" />
                 </el-form-item>
                 <el-form-item label="主机 REDIS_HOST">
-                  <el-input v-model="portConfig.redis.host" placeholder="localhost" />
+                  <el-input v-model="portConfig.redis.host" :disabled="!canWriteRuntimeEnv" placeholder="localhost" />
                 </el-form-item>
                 <el-form-item label="端口 REDIS_PORT">
                   <el-input-number v-model="portConfig.redis.port" :min="1" :max="65535"
-                    controls-position="right" style="width: 100%" />
+                    :disabled="!canWriteRuntimeEnv" controls-position="right" style="width: 100%" />
                 </el-form-item>
               </el-form>
               <div class="tip">连接组合：{{ redisConnectionCombo }}</div>
@@ -2127,7 +2135,8 @@ onBeforeUnmount(() => {
           </el-row>
           <div class="config-footer">
             <span class="tip">配置文件：{{ portConfig.envFile }}；密码类配置请在服务端环境文件中维护</span>
-            <el-button type="primary" :loading="portSaving" @click="savePortSettings">保存连接配置</el-button>
+            <el-button type="primary" :loading="portSaving" :disabled="!canWriteRuntimeEnv"
+              @click="savePortSettings">保存连接配置</el-button>
           </div>
         </el-card>
         <el-row :gutter="16">

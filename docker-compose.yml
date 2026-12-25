@@ -44,6 +44,10 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # 多机扩展开关：单机保持默认 true；拆分多副本后仅迁移/备份节点开启前两项，并关闭页面改写 .env
+      RUN_MIGRATIONS_ON_START: ${RUN_MIGRATIONS_ON_START:-true}
+      BACKUP_SCHEDULER_ENABLED: ${BACKUP_SCHEDULER_ENABLED:-true}
+      ALLOW_RUNTIME_ENV_WRITE: ${ALLOW_RUNTIME_ENV_WRITE:-true}
     # 不对外发布 app 端口；仅允许宿主机本地排障访问，外部流量默认走 nginx。
     ports:
       - "127.0.0.1:${APP_PORT:-3000}:3000"

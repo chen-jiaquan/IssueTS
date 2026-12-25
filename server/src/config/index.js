@@ -66,6 +66,10 @@ export const config = {
   publicDir: path.resolve(__dirname, '../../../public'),
   backupDir: process.env.BACKUP_DIR || path.resolve(__dirname, '../../../backups'),
   postgresContainer: process.env.POSTGRES_CONTAINER ?? 'issuests-postgres',
+  // 多机部署扩展开关：单机默认保持原有行为；拆分为多副本/独立节点后按需关闭
+  runMigrationsOnStart: bool(process.env.RUN_MIGRATIONS_ON_START, true),
+  backupSchedulerEnabled: bool(process.env.BACKUP_SCHEDULER_ENABLED, true),
+  allowRuntimeEnvWrite: bool(process.env.ALLOW_RUNTIME_ENV_WRITE, true),
 }
 
 // 实际读取的环境文件路径，供系统设置类接口持久化端口配置。

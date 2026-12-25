@@ -57,10 +57,14 @@ export async function getPortConfig() {
     },
     envFile: path.basename(envFilePath),
     restartRequired: true,
+    allowRuntimeEnvWrite: config.allowRuntimeEnvWrite,
   }
 }
 
 export async function updatePortConfig(body = {}) {
+  if (!config.allowRuntimeEnvWrite) {
+    throw new HttpError(403, ERR.FORBIDDEN, '已关闭运行时改写 .env（ALLOW_RUNTIME_ENV_WRITE=false），请通过服务端环境变量维护连接配置')
+  }
   const appPort = validPort(body.appPort ?? body.server?.appPort ?? body.app_port, 'appPort')
   const dbHost = validText(body.dbHost ?? body.database?.host ?? body.postgresHost, 'dbHost', config.db.host)
   const dbPort = validPort(body.dbPort ?? body.database?.port ?? body.db_port, 'dbPort')
@@ -115,5 +119,6 @@ export async function updatePortConfig(body = {}) {
     },
     envFile: path.basename(envFilePath),
     restartRequired: true,
+    allowRuntimeEnvWrite: config.allowRuntimeEnvWrite,
   }
 }
