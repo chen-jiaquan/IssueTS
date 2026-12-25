@@ -1,6 +1,6 @@
 {
   "name": "issuets-mobile",
-  "version": "1.0.2",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "IssueTS 移动端正式工程骨架（分层架构 + 三端编译目标；iOS DEFERRED）",
