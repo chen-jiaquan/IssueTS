@@ -189,6 +189,10 @@ if (failures.length === 0) {
   for (const token of ['待办事项', 'loadTodos', 'listAggregatedTodos', 'createManualTodo', '新增手工待办', 'todoGroups']) {
     if (home.includes(token)) failures.push(`HomePanel 仍残留首页待办事项：${token}`)
   }
+  // 首页「通知公告 / 预警」并列页签，两端一致。
+  for (const token of ['noticeSectionTab', 'visibleAlerts', 'alertLevel', 'openAlert(a)', '预警（{{ visibleAlerts.length }}）']) {
+    if (!home.includes(token)) failures.push(`HomePanel 缺少通知公告旁的预警页签：${token}`)
+  }
   for (const token of ['listAggregatedTodos', 'createTodo', 'updateTodo', 'owner_code', 'start_date', 'meeting_board', 'DASH_TODO']) {
     if (!todo.includes(token)) failures.push(`TodoPanel 缺少：${token}`)
   }

@@ -80,17 +80,22 @@ Page({
     apiBase: '',
     message: '',
     projectMessage: '',
-    // 通知公告
+    // 通知公告 / 预警（并列页签）
+    noticeSectionTab: 'notice',
     notices: [],
     visibleNotices: [],
     noticeTypes: ['全部'],
     noticeTypeIndex: 0,
-    noticeOpen: true,
     noticeMessage: '',
     canEditNotice: false,
     noticeFormOpen: false,
     noticeEditingId: null,
     noticeForm: { title: '', content: '', type: '' },
+    alerts: [],
+    visibleAlerts: [],
+    alertLevels: ['全部', '高', '中', '低'],
+    alertLevelIndex: 0,
+    alertMessage: '',
   },
   onShow() {
     this.setData({
@@ -103,6 +108,7 @@ Page({
     this.loadAll()
     this.loadNoticeTypes()
     this.loadNotices()
+    this.loadAlerts()
   },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }) },
   goPlans() { wx.switchTab({ url: '/pages/plan/plan' }) },
@@ -135,12 +141,14 @@ Page({
     this.setData({ projectIndex: Number(e.detail.value) })
     this.loadAll()
     this.loadNotices()
+    this.loadAlerts()
   },
   resetProject() {
     const index = this.data.projects.findIndex((item) => item.code === (app.globalData.loginProject || ''))
     this.setData({ projectIndex: index >= 0 ? index : 0 })
     this.loadAll()
     this.loadNotices()
+    this.loadAlerts()
   },
   selectedProject() {
     const item = this.data.projects[this.data.projectIndex]
@@ -231,8 +239,8 @@ Page({
     })
     this.setData({ visibleNotices })
   },
-  toggleNoticeOpen() {
-    this.setData({ noticeOpen: !this.data.noticeOpen })
+  switchNoticeSectionTab(e) {
+    this.setData({ noticeSectionTab: e.currentTarget.dataset.tab || 'notice' })
   },
   onNoticeType(e) {
     this.setData({ noticeTypeIndex: Number(e.detail.value) })
@@ -303,5 +311,47 @@ Page({
         })
       },
     })
+  },
+
+  // ---------- 预警（与通知公告并列页签） ----------
+  loadAlerts() {
+    if (!getToken()) {
+      this.setData({ alerts: [], visibleAlerts: [], alertMessage: '请先登录后再加载预警' })
+      return
+    }
+    request('/home/alerts', { query: { project: this.selectedProject() } }).then((list) => {
+      this.setData({ alerts: Array.isArray(list) ? list : [], alertMessage: '' })
+      this.applyAlerts()
+    }).catch((err) => {
+      this.setData({ alerts: [], visibleAlerts: [], alertMessage: `预警加载失败：${err.message}` })
+    })
+  },
+  applyAlerts() {
+    const project = this.selectedProject()
+    const level = this.data.alertLevels[this.data.alertLevelIndex] || '全部'
+    const levelKey = { 高: 'high', 中: 'mid', 低: 'low' }[level]
+    const visibleAlerts = this.data.alerts.filter((a) => {
+      if (project && a.project && a.project !== project) return false
+      return !levelKey || a.level === levelKey
+    })
+    this.setData({ visibleAlerts })
+  },
+  onAlertLevel(e) {
+    const index = Number(e.detail.value)
+    this.setData({ alertLevelIndex: index })
+    this.applyAlerts()
+  },
+  openAlert(e) {
+    const row = e && e.currentTarget && e.currentTarget.dataset.alert
+    if (!row) return
+    if (row.module === 'issue' && row.issueSeq) {
+      app.globalData.focus = { kind: 'issue', id: row.issueSeq, mode: 'view' }
+      wx.switchTab({ url: '/pages/issues/issues' })
+    } else if (row.module === 'plan' && row.planId) {
+      app.globalData.focus = { kind: 'plan', id: row.planId, mode: 'view' }
+      wx.switchTab({ url: '/pages/plan/plan' })
+    } else {
+      wx.showToast({ title: '该预警缺少可跳转编号', icon: 'none' })
+    }
   },
 })

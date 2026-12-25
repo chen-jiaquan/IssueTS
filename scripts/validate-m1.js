@@ -74,6 +74,13 @@ if (failures.length === 0) {
   if (!miniHomeWxml.includes('通知公告') || !miniHomeWxml.includes('新增通知')) {
     failures.push('小程序首页 WXML 缺少通知公告区块')
   }
+  // 通知公告旁新增预警并列页签（/home/alerts 契约）。
+  for (const token of ["'/home/alerts'", 'loadAlerts', 'applyAlerts', 'switchNoticeSectionTab', 'visibleAlerts', 'openAlert', 'onAlertLevel']) {
+    if (!miniHome.includes(token)) failures.push(`小程序首页缺少预警页签能力：${token}`)
+  }
+  if (!miniHomeWxml.includes('预警（{{visibleAlerts.length}}）') || !miniHomeWxml.includes('switchNoticeSectionTab')) {
+    failures.push('小程序首页 WXML 缺少通知公告旁的预警页签')
+  }
   const webLogin = fs.readFileSync(path.join(root, 'web', 'src', 'views', 'LoginView.vue'), 'utf8')
   for (const token of ['companyNames[0]', 'filteredProjectOptions.value[0].code', 'isAdminLogin', 'is_admin', '用户名或密码错误，请重新输入']) {
     if (!webLogin.includes(token)) failures.push(`web LoginView 缺少默认带出/管理员跳过或密码错误提示：${token}`)

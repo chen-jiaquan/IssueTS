@@ -65,8 +65,11 @@
   </view>
 
   <view class="card">
-    <view class="title" bindtap="toggleNoticeOpen">通知公告（{{visibleNotices.length}}）{{noticeOpen ? ' ▾' : ' ▸'}}</view>
-    <view wx:if="{{noticeOpen}}">
+    <view class="tabs section-tabs">
+      <view class="tab {{noticeSectionTab === 'notice' ? 'tab-on' : ''}}" data-tab="notice" bindtap="switchNoticeSectionTab">通知公告（{{visibleNotices.length}}）</view>
+      <view class="tab {{noticeSectionTab === 'alert' ? 'tab-on' : ''}}" data-tab="alert" bindtap="switchNoticeSectionTab">预警（{{visibleAlerts.length}}）</view>
+    </view>
+    <view wx:if="{{noticeSectionTab === 'notice'}}">
       <picker mode="selector" range="{{noticeTypes}}" value="{{noticeTypeIndex}}" bindchange="onNoticeType">
         <view class="picker">类型：{{noticeTypes[noticeTypeIndex]}}</view>
       </picker>
@@ -92,6 +95,18 @@
           <button class="btn btn-mini" data-notice="{{item}}" bindtap="openNoticeForm">编辑</button>
           <button class="btn btn-secondary btn-mini" data-notice="{{item}}" bindtap="removeNotice">删除</button>
         </view>
+      </view>
+    </view>
+    <view wx:else>
+      <picker mode="selector" range="{{alertLevels}}" value="{{alertLevelIndex}}" bindchange="onAlertLevel">
+        <view class="picker">级别：{{alertLevels[alertLevelIndex]}}</view>
+      </picker>
+      <view wx:if="{{alertMessage}}" class="sub" style="margin-top:12rpx">{{alertMessage}}</view>
+      <view wx:if="{{!visibleAlerts.length}}" class="empty">暂无预警</view>
+      <view wx:for="{{visibleAlerts}}" wx:key="index" class="list-item">
+        <view class="list-title"><text class="tag alert-{{item.level}}">{{item.level === 'high' ? '高' : (item.level === 'mid' ? '中' : '低')}}</text> {{item.text}}</view>
+        <view class="list-meta">{{item.module === 'issue' ? '问题' : '计划'}}{{item.project ? ' · ' + item.project : ''}}</view>
+        <button class="btn btn-secondary btn-mini" data-alert="{{item}}" bindtap="openAlert" style="margin-top:8rpx">查看</button>
       </view>
     </view>
   </view>

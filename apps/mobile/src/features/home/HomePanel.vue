@@ -68,7 +68,9 @@ const planSummary = computed(() => {
   return { total: leaf.length, byStatus, overdue, rate: leaf.length ? Math.round(rateSum / leaf.length) : 0 }
 })
 
-// 通知公告
+// 通知公告 / 预警（并列页签）
+const noticeSectionTab = ref<'notice' | 'alert'>('notice')
+const alertLevel = ref<'' | 'high' | 'mid' | 'low'>('')
 const notices = ref<Notice[]>([])
 const noticeTypes = ref<DictRecord[]>([])
 const noticeType = ref('')
@@ -114,6 +116,9 @@ const alertGroups = computed(() => LEVELS.map((l) => ({
   items: alerts.value.filter((a) => a.level === l.key
     && (!filter.project || !a.project || a.project === filter.project)),
 })).filter((g) => g.items.length))
+const visibleAlerts = computed(() => alerts.value.filter((a) =>
+  (!filter.project || !a.project || a.project === filter.project)
+  && (!alertLevel.value || a.level === alertLevel.value)))
 
 function meetingTarget(row: AggregatedTodo): { kind: MeetingKind; id: string | number } | null {
   const type: TodoType = row.type === '问题' || row.type === '计划' ? row.type : '手工'
@@ -383,9 +388,12 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- 通知公告 -->
-    <details class="m6-fold" open>
-      <summary>通知公告（{{ notices.length }}）</summary>
+    <!-- 通知公告 / 预警（并列页签） -->
+    <div class="m6-tabs m6-scroll-x">
+      <button class="m6-tab" :class="{ 'm6-tab--active': noticeSectionTab === 'notice' }" @click="noticeSectionTab = 'notice'">通知公告（{{ visibleNotices.length }}）</button>
+      <button class="m6-tab" :class="{ 'm6-tab--active': noticeSectionTab === 'alert' }" @click="noticeSectionTab = 'alert'">预警（{{ visibleAlerts.length }}）</button>
+    </div>
+    <div v-show="noticeSectionTab === 'notice'" class="m6-fold">
       <div class="m6-chips m6-scroll-x">
         <button
           v-for="t in noticeTypeOptions"
@@ -421,7 +429,29 @@ onMounted(() => {
           <button @click="removeNotice(n)">删除</button>
         </div>
       </div>
-    </details>
+    </div>
+    <div v-show="noticeSectionTab === 'alert'" class="m6-fold">
+      <div class="m6-chips m6-scroll-x">
+        <button class="chip m6-chip" :class="{ 'm6-chip--active': alertLevel === '' }" @click="alertLevel = ''">
+          全部（{{ alertGroups.reduce((sum, g) => sum + g.items.length, 0) }}）
+        </button>
+        <button
+          v-for="g in alertGroups"
+          :key="g.key"
+          class="chip m6-chip"
+          :class="{ 'm6-chip--active': alertLevel === g.key }"
+          @click="alertLevel = g.key"
+        >{{ g.label }}（{{ g.items.length }}）</button>
+      </div>
+      <p v-if="!visibleAlerts.length" class="m2-empty">暂无预警</p>
+      <div v-for="(a, i) in visibleAlerts" :key="`${a.type}-${a.issueSeq ?? a.planId ?? i}`" class="m6-card">
+        <div class="m6-card-main">
+          <span class="chip">{{ a.level === 'high' ? '高' : (a.level === 'mid' ? '中' : '低') }}</span>{{ a.text }}
+        </div>
+        <div class="m6-card-meta">{{ a.module === 'issue' ? '问题' : '计划' }} · {{ a.project || '未指定项目' }}</div>
+        <button class="m6-link" @click="openAlert(a)">查看</button>
+      </div>
+    </div>
 
   </div>
 </template>

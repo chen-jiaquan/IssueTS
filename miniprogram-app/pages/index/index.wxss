@@ -12,3 +12,7 @@
 .notice-form > .input { margin-bottom: 12rpx; }
 .notice-textarea { height: 140rpx; }
 .tag { margin-right: 8rpx; }
+.section-tabs { border: 1rpx solid #e5e7eb; border-radius: 8rpx; overflow: hidden; margin-bottom: 16rpx; }
+.alert-high { background: #fee2e2; color: #dc2626; }
+.alert-mid { background: #fef3c7; color: #b45309; }
+.alert-low { background: #eff6ff; color: #2563eb; }
