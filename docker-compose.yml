@@ -33,8 +33,12 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
       PG_POOL_MAX: ${PG_POOL_MAX:-20}
+      # 留空使用镜像内置 PG14 客户端；避免硬编码容器名与实际 postgres 容器不一致导致备份/恢复失败
+      POSTGRES_CONTAINER: ${POSTGRES_CONTAINER:-}
       JWT_SECRET: ${JWT_SECRET}
       LICENSE_FILE_SECRET: ${LICENSE_FILE_SECRET}
+      # 加密许可文件放在已持久化的 private 卷，避免重建 app 后丢失
+      LICENSE_FILE_PATH: ${LICENSE_FILE_PATH:-/app/private/license}
       COOKIE_SECURE: ${COOKIE_SECURE:-}
       TLS_ENABLED: ${TLS_ENABLED:-false}
       # 生产默认不写入演示种子；如需初始化，设为 true 并同时提供 SEED_PASSWORD_* 强口令
@@ -48,12 +52,15 @@ services:
       RUN_MIGRATIONS_ON_START: ${RUN_MIGRATIONS_ON_START:-true}
       BACKUP_SCHEDULER_ENABLED: ${BACKUP_SCHEDULER_ENABLED:-true}
       ALLOW_RUNTIME_ENV_WRITE: ${ALLOW_RUNTIME_ENV_WRITE:-true}
+      # 备份目录与宿主机 ./backups 绑定，容器重建后备份不丢失
+      BACKUP_DIR: ${BACKUP_DIR:-/app/backups}
     # 不对外发布 app 端口；仅允许宿主机本地排障访问，外部流量默认走 nginx。
     ports:
       - "127.0.0.1:${APP_PORT:-3000}:3000"
     volumes:
       - uploads:/app/uploads
       - private:/app/private
+      - ./backups:/app/backups
 
   redis:
     image: docker.m.daocloud.io/library/redis:7-alpine
