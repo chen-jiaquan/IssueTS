@@ -15,7 +15,7 @@ import {
   batchIssues, batchDeleteIssues, assignIssue, issueLogs, uploadImage, exportIssues,
   importIssues, importFields, readImportHeaders,
 } from '@/api/issues'
-import { prioTagType as sharedPrioTagType } from '@/constants/issueMeta'
+import { prioTagType as sharedPrioTagType, prioLabel } from '@/constants/issueMeta'
 import {
   allPersonnelOptions, mergePersonnel, mergeProjects, personnelCodeOf,
   personnelNameOf, personnelOptionsFor,
@@ -76,8 +76,9 @@ const FILTER_KEYS = [
   'reporter', 'reporter_code', 'reported_at', 'owner', 'owner_code', 'plan_start', 'plan_end', 'developer', 'developer_code',
   'pending_test', 'status', 'resolved_at', 'customer_test', 'customer_test_done', 'meeting_board',
 ]
+const DEFAULT_STATUSES = ['未开始', '进行中']
 const blankFilters = () => Object.fromEntries(FILTER_KEYS.map((k) => [k, []]))
-const query = reactive({ page: 1, pageSize: 50, code: '', q: '', ...blankFilters() })
+const query = reactive({ page: 1, pageSize: 50, code: '', q: '', ...blankFilters(), status: [...DEFAULT_STATUSES] })
 query.project = [...auth.defaultProjects]
 watch(query.project, (codes) => {
   if (!auth.isSystemAdmin && !codes.length && auth.defaultProjects.length) query.project = [...auth.defaultProjects]
@@ -145,6 +146,13 @@ function bindColumnDrag() {
   })
 }
 
+// 工具栏状态/优先级多选：与表头筛选共用 query.status / query.priority
+const statusFilterOptions = computed(() => dictOf('status').map((d) => ({ value: d.value, label: d.label ?? d.value })))
+const priorityFilterOptions = computed(() => dictOf('priority').map((d) => ({
+  value: d.value,
+  label: prioLabel(d.value) ? `${d.value} ${prioLabel(d.value)}` : (d.label ?? d.value),
+})))
+
 const filterParams = () => {
   const p = { page: query.page, pageSize: query.pageSize }
   if (query.code) p.code = query.code
@@ -191,7 +199,7 @@ function applyPageSize() {
 }
 function search() { query.page = 1; load() }
 function reset() {
-  Object.assign(query, { page: 1, code: '', q: '', timeField: '', dateFrom: '', dateTo: '', ...blankFilters() })
+  Object.assign(query, { page: 1, code: '', q: '', timeField: '', dateFrom: '', dateTo: '', ...blankFilters(), status: [...DEFAULT_STATUSES] })
   Object.assign(extra, { developer: '', module: '', type: '', overdue: '', drill: '', person: '' })
   load()
 }
@@ -973,6 +981,12 @@ onMounted(async () => {
         <el-option v-for="p in projectOptions" :key="p.code" :value="p.code" :label="p.code + ' ' + p.name" />
       </el-select>
       <el-button @click="search">查询</el-button>
+      <el-select v-model="query.status" multiple collapse-tags collapse-tags-tooltip :max-collapse-tags="1" clearable placeholder="状态" style="width: 160px" @change="search">
+        <el-option v-for="o in statusFilterOptions" :key="o.value" :value="o.value" :label="o.label" />
+      </el-select>
+      <el-select v-model="query.priority" multiple collapse-tags collapse-tags-tooltip :max-collapse-tags="1" clearable placeholder="优先级" style="width: 150px" @change="search">
+        <el-option v-for="o in priorityFilterOptions" :key="o.value" :value="o.value" :label="o.label" />
+      </el-select>
       <el-input v-model="query.code" placeholder="搜索单据编码" clearable style="width: 180px" @keyup.enter="search" />
       <el-input v-model="query.q" placeholder="搜索描述/方案" clearable style="width: 220px" @keyup.enter="search" />
       <el-button type="primary" :disabled="!auth.has('ISSUE_CREATE')" @click="openCreate">登记问题</el-button>

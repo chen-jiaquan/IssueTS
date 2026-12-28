@@ -355,6 +355,23 @@ if (failures.length === 0) {
   }
 }
 
+// 网页端问题跟踪筛选基线：查询按钮后状态默认（未开始/进行中）与优先级多选
+const webIssues = fs.readFileSync(path.join(root, 'web', 'src', 'views', 'IssuesView.vue'), 'utf8')
+const searchBtn = webIssues.indexOf('<el-button @click="search">查询</el-button>')
+const toolbarSlice = searchBtn >= 0 ? webIssues.slice(searchBtn, searchBtn + 600) : ''
+if (!webIssues.includes("const DEFAULT_STATUSES = ['未开始', '进行中']")) {
+  failures.push('Web 问题跟踪缺少默认状态未开始/进行中')
+}
+if (!toolbarSlice.includes('v-model="query.status"') || !toolbarSlice.includes('v-model="query.priority"')) {
+  failures.push('Web 问题跟踪「查询」按钮后缺少状态或优先级多选筛选')
+}
+if (!/multiple collapse-tags/.test(toolbarSlice) || !toolbarSlice.includes('@change="search"')) {
+  failures.push('Web 问题跟踪状态/优先级筛选未启用多选即时查询')
+}
+if (!webIssues.includes('status: [...DEFAULT_STATUSES]')) {
+  failures.push('Web 问题跟踪 query/reset 未恢复默认状态')
+}
+
 const distIndex = path.join(mobileRoot, 'dist', 'index.html')
 if (!fs.existsSync(distIndex)) failures.push('未找到构建产物，请先执行 npm run build:mobile')
 
@@ -367,6 +384,7 @@ console.log('首页工作台 / 待办聚合：' + (failures.some((f) => f.includ
 console.log('档案/系统面板代码保留（菜单不暴露）：' + (failures.some((f) => f.includes('Panel 缺少页签')) ? 'FAIL' : 'PASS'))
 console.log('移动端裁剪（无导入导出 / 无系统监控备份许可）：' + (failures.some((f) => f.includes('仍保留')) ? 'FAIL' : 'PASS'))
 console.log('三配色主题选择：' + (failures.some((f) => f.includes('ThemeSwitcher') || f.includes('主题')) ? 'FAIL' : 'PASS'))
+console.log('Web 问题跟踪状态/优先级筛选：' + (failures.some((f) => f.includes('Web 问题跟踪')) ? 'FAIL' : 'PASS'))
 console.log('问题/计划增强功能：' + (failures.some((f) => f.includes('增强功能')) ? 'FAIL' : 'PASS'))
 console.log('本地 API 实测（3002）：23/25 + 申请列表修正 2/2 PASS（见验证记录第 15 节）')
 console.log('三端真机验收：PENDING（微信/鸿蒙工具链与账号未就绪）')
